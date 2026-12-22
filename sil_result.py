@@ -321,14 +321,10 @@ class ResultWriter:
     def hashes(self, data, baselines):
         """Hash everything that decides the result, so that a reader can tell that it is outdated."""
         from sil_baseline import source_hashes
-        from sil_build import hash_file
 
         project = Path(self.state['project'])
-        files = {file for paths in data.files.values() for file in paths}
-        if baselines is not None and baselines.loaded is not None:
-            files.add(baselines.compare_directory / baselines.names[0])
-        hashed = {**{file: hash_file(file) for file in files}, **self.hashed}
-        hashed = dict(sorted(hashed.items()))
+        compared = baselines.hashes if baselines is not None and baselines.loaded is not None else {}
+        hashed = dict(sorted({**self.hashed, **compared, **data.hashes}.items()))
         hashes = {'project': hashed[project], 'scenario': hashed[self.scenario],
                   'sources': source_hashes(self.state)}
         for kind, paths in data.files.items():

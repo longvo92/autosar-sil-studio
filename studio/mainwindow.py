@@ -1,5 +1,6 @@
 """The main window. It runs the command line, reads the result file and shows it; it judges nothing itself."""
 import json
+import os
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, Signal
@@ -408,7 +409,8 @@ class MainWindow(QMainWindow):
         self._save_state()
         scenario = self.scenario()
         folder = project_folder(self.project)
-        result = folder / 'result.silrun'
+        # Two windows may show the same project.
+        result = folder / f'result-{os.getpid()}.silrun'
         try:
             folder.mkdir(parents=True, exist_ok=True)
             # The file is our own; without removing it, the result of an earlier run could be taken for this one.
@@ -451,6 +453,14 @@ class MainWindow(QMainWindow):
                     run = Run.load(pending['result'])
                 except ValueError as exc:
                     problem = str(exc)
+                try:
+                    # All of it is in memory now.
+                    pending['result'].unlink()
+                except OSError:
+                    pass
+            if run is not None and run.metadata['scenario']['name'] != pending['scenario'].name:
+                problem = f'The result belongs to the scenario {run.metadata["scenario"]["name"]}; run again.'
+                run = None
             if run is not None and EXIT_CODES[run.verdict] != code:
                 problem = f'The engine ended with code {code} although the result says {run.verdict}; see Output.'
                 run = None

@@ -297,7 +297,7 @@ def scale_pictures(window, camera, temp, components, ticks):
     """The synthetic composition of scripts/scale_check.py; print the times of the window."""
     from scripts.scale_check import write_project
     from studio.model import Run
-    from studio.session import project_folder
+    from sil_result import write_result
 
     folder = temp / 'scale'
     folder.mkdir()
@@ -307,7 +307,9 @@ def scale_pictures(window, camera, temp, components, ticks):
     start = time.perf_counter()
     run(window, 'PASS')
     print(f'scale: {components} components, {ticks} ticks, run with build {time.perf_counter() - start:.1f} s')
-    result = project_folder(folder / 'project.json') / 'result.silrun'
+    # The window deletes its result file after reading it.
+    result = folder / 'result.silrun'
+    write_result(result, window.run_data.metadata, window.run_data.entries)
     context = dict(window.run_context)
     start = time.perf_counter()
     loaded = Run.load(result)

@@ -362,6 +362,21 @@ class TestVerdicts(WindowCase):
         self.assertEqual(window.scope.lane_keys(), [])
         self.assertIsNone(window.verdict.go_button.isVisible() or None)
 
+    def test_the_result_of_another_scenario_is_refused(self):
+        project = write_project(self.root / 'other')
+        window = self.window()
+        window.open_project(project)
+        window.add_scenario(project.parent / 'wrong.csv')
+        start = window.engine.start
+        # As if another process had written the file of this run.
+        window.engine.start = lambda arguments: start([str(project.parent / 'good.csv') if str(item).endswith(
+            'wrong.csv') else item for item in arguments])
+        self.run_scenario(window)
+        self.assert_state(window, 'ERROR')
+        self.assertIn('belongs to the scenario good.csv', window.verdict.sentence.full)
+        self.assertIsNone(window.run_data)
+        self.assertEqual(list(window.home.rglob('*.silrun')), [])
+
     def test_open_problems_are_messages(self):
         window = self.window()
         other = self.root / 'other.json'
@@ -529,6 +544,12 @@ class TestViews(WindowCase):
         self.assertEqual(scope.lane_keys(), [['signal:Out_Value', 'signal:Out_Twice'], ['signal:Out_High']])
         scope.split(0)
         self.assertEqual(len(scope.lanes), 3)
+        # The own lane of the dragged signal disappears above the target, which is not the last lane.
+        single = QMimeData()
+        single.setData(KEYS_MIME, json.dumps(['signal:Out_Value']).encode())
+        scope.drop(single, 1)
+        self.assertEqual(scope.lane_keys(), [['signal:Out_Twice', 'signal:Out_Value'], ['signal:Out_High']])
+        scope.set_run(window.run_data, [['signal:Out_Value'], ['signal:Out_Twice'], ['signal:Out_High']])
         scope.merge(1, 0)
 
         # Connections: the writer in the middle, a click on a neighbor makes it the center.

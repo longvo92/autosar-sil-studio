@@ -466,7 +466,8 @@ wrong, the fault is in that component. If an input is already wrong, move to its
 <p>Click or drag moves the cursor, a drag elsewhere pans, the wheel zooms at the pointer. Drag a signal from the list
 onto a lane, or the value axis of a lane onto another lane, to show them together. Expected values are the light
 thick line, the baseline is dashed, logged samples are points. Shaded red: mismatch; orange: changed against the
-baseline; hatched: warm-up; a yellow strip at the bottom: the input has no samples there. Logged samples are not part
+baseline; hatched: warm-up; a yellow strip at the bottom: the input has no samples there; a purple strip: the value
+is NaN or infinite. Logged samples are not part
 of the CSV export, which holds one row per tick.</p>
 <h2>Shortcuts</h2>
 <table cellpadding="3">

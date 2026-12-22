@@ -425,8 +425,9 @@ class Scope(QWidget):
                 if current is not None:
                     if target is None or current == target:
                         continue
+                    lanes = len(self.lanes)
                     self.remove_column(key)
-                    if current < target and len(self.lanes) <= target:
+                    if current < target and len(self.lanes) < lanes:
                         target -= 1
                 lane = target if target is not None and target < len(self.lanes) else None
                 self.add_column(key, lane)
@@ -487,7 +488,12 @@ class Scope(QWidget):
             shade = Spans(QBrush(color))
             shade.set_spans(spans(np.unique(np.concatenate(ticks))) * run.tick_ms)
             items.append((shade, -25))
-        lane.shades = {'warmup': warmup, 'held': strip, CHANGE: items[2][0], MISMATCH: items[3][0]}
+        # A single NaN or infinity is a gap that no pixel of a long run shows.
+        invalid = [run.invalid_ticks(column) for column in lane.columns]
+        bad = Spans(QBrush(QColor(170, 0, 150, 230)), strip=8)
+        bad.set_spans(spans(np.unique(np.concatenate(invalid))) * run.tick_ms)
+        items.append((bad, -15))
+        lane.shades = {'warmup': warmup, 'held': strip, CHANGE: items[2][0], MISMATCH: items[3][0], 'invalid': bad}
         for item, z in items:
             item.setZValue(z)
             plot.addItem(item, ignoreBounds=True)

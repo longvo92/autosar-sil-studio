@@ -241,7 +241,7 @@ The file is a ZIP with `metadata.json` and little-endian binary entries, each wi
 - with `--baseline` the entry of `changes.json`, the baseline values of the compared columns and the differing ticks;
 - logged outputs with time stamps, and per external input the spans in which it is held for lack of samples: before the first sample, in a gap of more than three usual sample periods, or for the whole run if the scenario does not set it;
 - the composition: components, writers and readers, inter-runnable variables, services with their clients, the schedule, and units and enumeration texts from the CompuMethods and data types of an ARXML project (not part of an exported manifest);
-- verdict, assumptions, messages, tick, warm-up, scenario, creation time, hashes of project, scenario, sources and log files, and the path and SHA-256 of every input file relative to the project folder.
+- verdict, assumptions, messages, tick, warm-up, scenario, creation time, hashes of project, scenario, sources and log files, taken before the files are read, and the path and SHA-256 of every input file relative to the project folder.
 
 A damaged file, a changed entry or another format version is an error, never an empty result.
 
@@ -249,7 +249,7 @@ A damaged file, a changed entry or another format version is an error, never an 
 
 `python -m studio [PROJECT.json]`, or the executable of `scripts/build_studio.py`. The window has no logic of its own for running, judging or comparing: it starts `sil.py` (the executable starts itself with `--cli`) as a child process with `--work-dir`, `--cache-dir`, `--save-result` and `--quiet`, and shows the result file. Stop ends the process tree. A run without a result file is an ERROR with the compiler or ARXML lines of the output. `studio/model.py` and `studio/session.py` do not import Qt; `sil*.py` never imports `studio`.
 
-- Work directory, build cache, last result and settings are below `%LOCALAPPDATA%\AswSilStudio` (`ASW_SIL_STUDIO_HOME` overrides it). Visible signals, lanes, zoom, cursor, units, scenario, run settings and the baseline folder are kept per project, never in the project file.
+- Work directory, build cache and settings are below `%LOCALAPPDATA%\AswSilStudio` (`ASW_SIL_STUDIO_HOME` overrides it). Visible signals, lanes, zoom, cursor, units, scenario, run settings and the baseline folder are kept per project, never in the project file.
 - A result is marked OUTDATED when an input file of it changes (checked every 1.5 s and on activation), another scenario is selected, the run settings change or a later run was stopped. New files added to a codegen or ARXML folder are not noticed until the next run.
 - Lines are drawn as steps; long ranges keep the first, smallest, largest and last value of bins that are never wider than a pixel, so no peak disappears. Lines with many changes in view are drawn one pixel wide.
 - A legacy manifest can be run only on the command line.

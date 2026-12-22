@@ -119,7 +119,7 @@ def decimate(values, start, stop, bins):
 
     A short range is drawn step by step. A long one keeps the first, smallest, largest and last value of every
     bin, so that no peak disappears. No bin is wider than a pixel, so there are up to twice as many as pixels
-    and no column of the picture stays empty. NaN makes a gap.
+    and no column of the picture stays empty. NaN makes a gap only where it fills a bin; the scope marks the others.
     """
     values = values[start:stop]
     count = len(values)
@@ -317,6 +317,14 @@ class Run:
         if key not in self._cache:
             self._cache[key] = self._shown(column, self.values(column), physical, self.available(column))
         return self._cache[key]
+
+    def invalid_ticks(self, column):
+        """The ticks in which a column holds a NaN or an infinity, not those in which it has no value."""
+        if column.kind == 'logged' or not column.is_float:
+            return np.empty(0, dtype=np.int64)
+        invalid = ~np.isfinite(self.values(column))
+        available = self.available(column)
+        return np.flatnonzero(invalid if available is None else invalid & np.asarray(available, dtype=bool))
 
     def expected(self, column, physical=True):
         item = self._expected.get(column.index)

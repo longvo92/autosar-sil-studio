@@ -290,6 +290,18 @@ class TestDrawing(unittest.TestCase):
         self.assertEqual(np.nanmax(values), 100.0)
         self.assertTrue(np.isnan(values).any())
 
+    def test_invalid_values_are_found_and_missing_ones_are_not(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from studio.model import Run
+
+        run = SimpleNamespace(values=lambda _: np.array([1, np.nan, np.inf, np.nan], dtype='<f4'),
+                              available=lambda _: None)
+        column = SimpleNamespace(kind='signal', is_float=True)
+        self.assertEqual(Run.invalid_ticks(run, column).tolist(), [1, 2, 3])
+        run.available = lambda _: [True, True, True, False]
+        self.assertEqual(Run.invalid_ticks(run, column).tolist(), [1, 2])
+
     def test_spans(self):
         from studio.model import merge_spans, spans
 
@@ -341,7 +353,8 @@ class TestSession(unittest.TestCase):
             {'arxml': [], 'root': 'code gen', 'scenario': 'base.csv'}), encoding='utf-8')
         for path, text in ((self.root / 'base.csv', 'time_ms,set.a\n'), (self.root / 'map.csv', 'Side,Interface\n'),
                            (self.root / 'drive.json', '{"log": "d.blf"}'), (self.root / 'other.json', '{"a": 1}'),
-                           (codegen / 'Sample_scenario.csv', 'time_ms,set.a\n')):
+                           (codegen / 'Sample_scenario.csv', 'time_ms,set.a\n'),
+                           (self.root / 'signals.csv', 'time_ms,Torque,Torque.expected\n')):
             path.write_text(text, encoding='utf-8')
         data = read_project(self.root / 'project.json')
         found = find_scenarios(self.root / 'project.json', data)
@@ -396,6 +409,13 @@ class TestSession(unittest.TestCase):
         for item in ('--save-result', '--quiet', '--warmup-ms', '200', '--policy', '--cflag=/DX=1', '--baseline'):
             self.assertIn(item, arguments)
         self.assertNotIn('--save-baseline', arguments)
+        # A log scenario has its own warm-up, and the command line rejects the option.
+        log = self.root / 'drive.json'
+        log.write_text('{"log": "d.blf"}', encoding='utf-8')
+        arguments = run_arguments(self.root / 'project.json', log, 'r.silrun', settings)
+        self.assertNotIn('--warmup-ms', arguments)
+        self.assertIn('--policy', arguments)
+        self.assertEqual(settings.warmup_ms, '200')
 
 
 if __name__ == '__main__':

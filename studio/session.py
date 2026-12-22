@@ -18,6 +18,8 @@ NO_COMPILER = ('CMake was not found', 'CMAKE_C_COMPILER not set', 'No CMAKE_C_CO
                'Compiler or build tool unavailable', 'could not find any instance of Visual Studio',
                'unable to find a build program', 'is not a full path to an existing compiler tool')
 BUILD_ERROR = re.compile(r'(\b(fatal )?error [A-Z]+[0-9]+\b|:[0-9]+(:[0-9]+)?: (fatal )?error:|\bLINK : fatal error)')
+# What the columns of a CSV scenario start with.
+SCENARIO_FIELDS = ('set.', 'expect.', 'status.', 'out.')
 ARXML_PROBLEM = re.compile(r'\.arxml:[0-9]+: ')
 
 
@@ -77,6 +79,9 @@ class RunSettings:
 def run_arguments(project, scenario, result, settings, *, baseline=None, save_baseline=None):
     """The arguments of one run of the command line."""
     folder = project_folder(project)
+    if Path(scenario).suffix.lower() == '.json' and is_log_scenario(Path(scenario)):
+        # It takes its warm-up from its own file; the command line rejects the option.
+        settings = RunSettings('', settings.policy, settings.cflags)
     if settings.policy and not Path(settings.policy).is_absolute():
         # A relative path means the project folder, not wherever the application was started.
         settings = RunSettings(settings.warmup_ms, str(Path(project).parent / settings.policy), settings.cflags)
@@ -100,13 +105,23 @@ def read_project(path):
     return data
 
 
+def is_log_scenario(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and 'log' in data
+
+
 def is_scenario(path):
     """Whether a file in a project or codegen folder looks like a scenario."""
     try:
         if path.suffix.lower() == '.csv':
             with path.open(encoding='utf-8-sig', newline='') as stream:
                 header = next(csv.reader(stream), [])
-            return bool(header) and header[0] == 'time_ms'
+            # The export of the scope also starts with time_ms.
+            return (bool(header) and header[0] == 'time_ms'
+                    and all(name.startswith(SCENARIO_FIELDS) for name in header[1:]))
         if path.suffix.lower() == '.json':
             if path.stat().st_size > 100_000:
                 return False

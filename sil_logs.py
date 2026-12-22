@@ -218,8 +218,10 @@ def external_inputs(definitions, functions, signals, problems):
     return inputs, outputs
 
 
-def dbc_entries(scenario, spec, problems):
+def dbc_entries(scenario, spec, problems, hashes):
     """Return (file name, channel or None, database) of every DBC that can be read."""
+    from sil_scenarios import hash_file
+
     check(isinstance(spec, list) and spec, 'Missing dbc list')
     cantools = require('cantools', 'A log scenario')
     result, paths = [], []
@@ -236,6 +238,7 @@ def dbc_entries(scenario, spec, problems):
         paths.append(path)
         try:
             check(path.is_file(), 'the file does not exist')
+            hashes[path] = hash_file(path)
             database = cantools.database.load_file(str(path), database_format='dbc', strict=False)
         except Exception as exc:  # cantools raises many types
             problems.add(f'Cannot read DBC {entry["file"]}: {exc}')
@@ -441,13 +444,14 @@ def read_spec(scenario, spec):
     return log, definitions, times['start_ms'], duration, times['warmup_ms']
 
 
-def write_log_dataset(scenario, spec, dataset, fields, model, tick):
+def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes):
     """Write the replay dataset of one log scenario and return what the run has to know about it."""
-    from sil_scenarios import ScenarioData
+    from sil_scenarios import ScenarioData, hash_file
 
     check(model is not None, 'A log scenario needs a composition project')
     log, definitions_path, start, duration, warmup = read_spec(scenario, spec)
     require('can', 'A log scenario')
+    hashes.update({path: hash_file(path) for path in (log, definitions_path) if path.is_file()})
     definitions, functions = load_definitions(definitions_path)
     signals = dict(model['signals'])
     problems = Problems()
@@ -455,7 +459,7 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick):
     for service in services:
         problems.add(f'Service {service} has no response; add it to "responses" or "default" of the project')
     inputs, outputs = external_inputs(definitions, functions, signals, problems)
-    databases, dbc_paths = dbc_entries(scenario, spec['dbc'], problems)
+    databases, dbc_paths = dbc_entries(scenario, spec['dbc'], problems, hashes)
     units_of_dbc = {}
     chosen = candidates(inputs, databases, problems, units=units_of_dbc)
     # What cannot be found on the output side is listed with the run and never an error.
@@ -554,7 +558,7 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick):
 
     write_rows(dataset, fields, columns, changes, count)
     files = {'log': [log], 'dbc': dbc_paths, 'definitions': [definitions_path]}
-    return ScenarioData(list(columns), count, warmup, False, notes, files, log=True, logged=logged, held=held)
+    return ScenarioData(list(columns), count, warmup, False, notes, files, hashes, log=True, logged=logged, held=held)
 
 
 def write_rows(dataset, fields, columns, changes, count):

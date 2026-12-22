@@ -1,5 +1,8 @@
 """The result file of a run (--save-result), and that it changes neither verdicts nor baselines."""
+import contextlib
+import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
@@ -7,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -370,6 +374,26 @@ class TestResult(unittest.TestCase):
         self.assertEqual(metadata['columns'][held['column']]['name'], 'In_Value')
         self.assertEqual(held['spans'], [[30.0, 80.0]])
         self.assertIn('drive.blf', [Path(item['path']).name for item in metadata['inputs']])
+
+        # A file that changes while the program is built keeps the hash of the content that was used.
+        import sil
+
+        definitions = folder / 'signals.csv'
+        before, load = hashlib.sha256(definitions.read_bytes()).hexdigest(), sil.load_executable
+
+        def edit_meanwhile(*args):
+            definitions.write_text(definitions.read_text() + '\n')
+            return load(*args)
+
+        path = folder / 'late.silrun'
+        command = ['sil.py', str(self.root / 'a/project.json'), '--stage', 'replay', '--work-dir',
+                   str(self.root / 'wa'), '--scenario', str(folder / 'drive.json'), '--save-result', str(path)]
+        with mock.patch.object(sil, 'load_executable', edit_meanwhile), mock.patch.object(sys, 'argv', command), \
+                contextlib.redirect_stdout(io.StringIO()):
+            sil.main()
+        hashed = {Path(item['path']).name: item['sha256'] for item in read(path)[0]['inputs']}
+        self.assertEqual(hashed['signals.csv'], before)
+        self.assertNotEqual(hashlib.sha256(definitions.read_bytes()).hexdigest(), before)
 
 
 class TestDescriptionFromArxml(unittest.TestCase):

@@ -353,16 +353,18 @@ class Baselines:
             files = dict.fromkeys(zip(lowered, scenarios))
             check(len(files) == len(set(lowered)), 'Different scenarios of this run have the same name; they would '
                                                    'share one baseline')
-            self.loaded = [load_baseline(compare_directory / name) for name in names]
+            paths = [compare_directory / name for name in names]
+            self.hashes = {path: hash_file(path) for path in paths if path.is_file()}
+            self.loaded = [load_baseline(path) for path in paths]
             self.names = names
             (work / 'changes.json').unlink(missing_ok=True)
 
     def describe(self, index, rows, ticks, data, assumptions):
         if self.sources is None:
             self.sources = source_hashes(self.state)
-        hashes = {'scenario': hash_file(self.scenarios[index]), 'sources': self.sources}
+        hashes = {'scenario': data.hashes[self.scenarios[index]], 'sources': self.sources}
         for kind, paths in data.files.items():
-            hashes[kind] = [hash_file(path) for path in paths]
+            hashes[kind] = [data.hashes[path] for path in paths]
         return {'format': FORMAT, 'tool': 'asw-sil', 'tick_ms': self.state['tick'], 'ticks': ticks,
                 'warmup_ms': data.warmup, 'schedule': self.state['model']['schedule'],
                 'columns': [{key: column[key] for key in COLUMN_KEYS} for column in self.columns],

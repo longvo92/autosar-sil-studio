@@ -17,7 +17,7 @@ from sil_codegen import generate_code, load_manifest
 from sil_contract import ReplayField, SourceGroup, check
 from sil_headers import STANDARD_HEADERS
 from sil_model import parse_composition
-from sil_scenarios import read_json
+from sil_scenarios import hash_file, read_json
 from sil_sources import explicit_paths, follow
 from sil_symbols import Unit, check_isolated, plan_isolation, rename_header
 
@@ -63,14 +63,6 @@ def find_ctest():
     ctest = cmake.with_name('ctest' + cmake.suffix)
     check(ctest.is_file(), f'CTest was not found next to {cmake}')
     return str(ctest)
-
-
-def hash_file(path):
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def hash_data(data):
