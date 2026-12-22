@@ -50,6 +50,30 @@ A port that a composition leaves unconnected becomes an input or a stub. To give
 
 CSV remains the default. `--batch` accepts a JSON list of scenario paths, `--policy` defines per-signal comparisons, and BLF scenarios use an optional `python-can` adapter. `--coverage` enables optional LLVM coverage on direct Clang builds. See the [contracts](docs/TECHNICAL_DECISIONS.md) for the JSON formats and tool requirements.
 
+## Use generated code
+
+Point an ARXML project at unchanged Embedded Coder output. Nothing is written into those folders.
+
+```json
+{
+  "root": "../codegen/MySystem",
+  "arxml": ["arxml"],
+  "composition": "/Components/MySystem",
+  "codegen": ["."],
+  "schedule": [
+    {"instance": "Controller", "event": "InitEvent", "order": 0},
+    {"instance": "Controller", "event": "StepEvent", "order": 1}
+  ],
+  "scenario": "scenario.csv"
+}
+```
+
+`root` holds the composition ARXML export and the `*_autosar_rtw` folders; `scenario` stays next to the project file. Each component finds its folder by the component ARXML inside it, and shared utilities come from `slprj/autosar/_sharedutils`. The build supplies the RTE, the AUTOSAR standard headers and empty memory maps; `stub` folders are ignored.
+
+List every init and timing event in `schedule`, in execution order. To answer an unconnected service such as DEM, add `"responses": {"Controller_Port_Operation": {"status": 0}}`. An event missing from `schedule` is reported with its AUTOSAR path, and `--export-manifest` shows the service names.
+
+Limits: the code must be generated for the word sizes of the host; PIM, implicit communication, queued S/R and asynchronous C/S are rejected; components that define the same global symbol do not link yet.
+
 ## What to expect
 
 | ms | Sample | Bias | Service status | Result | Why |

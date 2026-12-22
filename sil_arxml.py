@@ -7,6 +7,7 @@ import re
 from xml.parsers import expat
 
 from sil_contract import check, float32_number, identifier, integer, keys, mapping, number
+from sil_folders import CodegenFolders, code_spec, differences, folder_in, shared_utilities
 from sil_types import BUILTIN_TYPES
 
 
@@ -27,14 +28,20 @@ UNSUPPORTED_FEATURES = {'PR-PORT-PROTOTYPE', 'QUEUED-RECEIVER-COM-SPEC', 'QUEUED
                         'DATA-RECEIVE-POINT-BY-VALUES',
                         'ASYNCHRONOUS-SERVER-CALL-POINT', 'ASYNCHRONOUS-SERVER-CALL-RESULT-POINT',
                         'PER-INSTANCE-MEMORY', 'AR-TYPED-PER-INSTANCE-MEMORY'}
-IRV_DECLARATIONS = ('EXPLICIT-INTER-RUNNABLE-VARIABLES', 'IMPLICIT-INTER-RUNNABLE-VARIABLES')
-IRV_ACCESSES = ('READ-LOCAL-VARIABLES', 'WRITTEN-LOCAL-VARIABLES')
+IMPLICIT_IRVS = 'IMPLICIT-INTER-RUNNABLE-VARIABLES'
+LOCAL_ACCESSES = (('READ-LOCAL-VARIABLES', 'read'), ('WRITTEN-LOCAL-VARIABLES', 'write'))
 UNSUPPORTED_VALUE = 'Unsupported ARXML initial value; use the explicit sidecar for aggregate initialization'
 DECIMAL_TEXT = re.compile(r'[+-]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?')
 # Exporters round factors such as 0.1 or 1/3, so an integer raw value may be missed by this much.
 RAW_TOLERANCE = Fraction(1, 10 ** 6)
 # Errors that belong to one input item; anything else is a defect of the importer itself.
 ITEM_ERRORS = (ValueError, TypeError, KeyError)
+C_IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z_0-9]*')
+# A macro of one of these names would change the meaning of the code that includes Rte_Type.h.
+C_KEYWORDS = frozenset((
+    'auto break case char const continue default do double else enum extern float for goto if inline int long '
+    'register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while '
+    '_Alignas _Alignof _Atomic _Bool _Complex _Generic _Imaginary _Noreturn _Static_assert _Thread_local').split())
 
 
 class ArxmlError(ValueError):
@@ -213,6 +220,8 @@ class ImplementationTypes:
         self.definitions, self.owners, self.resolved = {}, {}, {}
         self.active, self.failed = set(), set()
         self.maps = {}
+        # Data types and elements that the imported interfaces and behaviors use, in order of first use.
+        self.used = {}
         for root in index.roots:
             for entry in root.descendants('DATA-TYPE-MAP'):
                 problems.attempt(self.add_map, entry)
@@ -222,13 +231,29 @@ class ImplementationTypes:
         impl = entry.one('IMPLEMENTATION-DATA-TYPE-REF')
         self.maps.setdefault(app.text(), []).append(impl)
 
+    def use(self, node):
+        if node in self.used:
+            return
+        self.used[node] = None
+        if node.tag.startswith('APPLICATION-'):
+            for element in (*node.items('ELEMENTS'), node.one('ELEMENT', required=False)):
+                if element:
+                    self.problems.attempt(self.use_element, element)
+
+    def use_element(self, element):
+        ref = element.one('TYPE-TREF', required=False)
+        if ref:
+            self.use(self.index.resolve(ref, DATA_TYPES))
+
     def reference(self, ref):
         node = self.index.resolve(ref, DATA_TYPES)
+        self.use(node)
         if node.tag != 'IMPLEMENTATION-DATA-TYPE':
             references = self.maps.get(node.path, [])
             if len({r.text() for r in references}) != 1:
                 ref.fail(f'Missing or ambiguous implementation mapping for {node.path}')
             node = self.index.resolve(references[0], ('IMPLEMENTATION-DATA-TYPE',))
+            self.use(node)
         return self.implementation(node)
 
     def scalar(self, node):
@@ -243,6 +268,7 @@ class ImplementationTypes:
         return result
 
     def element_type(self, node):
+        self.use(node)
         refs = list(node.descendants('IMPLEMENTATION-DATA-TYPE-REF'))
         category = node.text('CATEGORY')
         if len(refs) == 1 and category == 'TYPE_REFERENCE':
@@ -535,25 +561,23 @@ def unsupported_modes(node):
         for child in parent.children:
             if child.tag in UNSUPPORTED_FEATURES or ('PER-INSTANCE-MEMORY' in child.tag and child.children):
                 found.append((child, f'Unsupported feature {child.tag}'))
-            elif child.tag in IRV_DECLARATIONS and child.children:
+            elif child.tag == IMPLICIT_IRVS and child.children:
                 found.append((child, f'Unsupported feature {child.tag}'))
-            elif child.tag in IRV_ACCESSES and child.children:
-                found.append((child, f'Unsupported feature {child.tag} (inter-runnable variables)'))
             elif child.tag in ('IS-QUEUED', 'SW-IMPL-POLICY') and child.text().upper() in ('TRUE', 'QUEUED'):
                 found.append((child, f'Unsupported queued communication {child.tag}'))
             else:
                 walk(child)
 
     walk(node)
-    # Accesses to a reported declaration are consequences of it.
-    if any(child.tag in IRV_DECLARATIONS for child, _ in found):
-        found = [(child, message) for child, message in found if child.tag not in IRV_ACCESSES]
     return found
 
 
 class Importer:
-    def __init__(self, index, config, path, problems):
+    def __init__(self, index, config, path, problems, base, inputs):
         self.index, self.config, self.path, self.problems = index, config, path, problems
+        # ARXML files, sources and codegen folders are relative to base: the root or the project folder.
+        self.base = base
+        self.folders = CodegenFolders(base, config.get('codegen', []), read_xml, LEAF_TYPES, inputs)
         self.types = ImplementationTypes(index, problems)
         self.ports, self.parents, self.instances, self.leaves = {}, {}, {}, {}
         self.members_cache = {}
@@ -568,7 +592,11 @@ class Importer:
         self.initial_values = {}
         # Problems that a sidecar value replaces, until the signal of the port and element is known.
         self.unsupported = {}
-        self.manifest = {'components': {}, 'signals': {}, 'services': {}, 'schedule': []}
+        # Inter-runnable variables of every instance, waiting for their sidecar values.
+        self.irvs = []
+        self.failed_irvs = False
+        self.manifest = {**({'root': config['root']} if 'root' in config else {}),
+                         'components': {}, 'signals': {}, 'services': {}, 'schedule': []}
 
     def find(self, key):
         while self.parents[key] != key:
@@ -730,13 +758,71 @@ class Importer:
                 ref.fail('Invalid synchronous client access')
             self.called.add((port.key, self.member(port, ref.one('TARGET-REQUIRED-OPERATION-REF')).path))
 
+    def read_irvs(self, instance, behavior):
+        """Return the explicit inter-runnable variables by node; None marks one with a problem."""
+        variables = {}
+        for node in behavior.items('EXPLICIT-INTER-RUNNABLE-VARIABLES'):
+            entry = {}
+            if self.problems.attempt(self.add_irv, instance, node, entry):
+                variables[node] = entry
+            else:
+                variables[node] = None
+                self.failed_irvs = True
+        return variables
+
+    def add_irv(self, instance, node, entry):
+        if node.tag != 'VARIABLE-DATA-PROTOTYPE':
+            node.fail(f'Unsupported inter-runnable variable {node.tag}')
+        type_name = self.types.reference(node.one('TYPE-TREF'))
+        if self.values.scalar(type_name)[1] is None:
+            node.fail(f'Unsupported aggregate inter-runnable variable type {type_name}')
+        entry.update(type=type_name, access=[])
+        value = node.one('INIT-VALUE', required=False)
+        if value is None:
+            return
+        try:
+            entry['initial'] = self.values.raw(node, type_name, value)
+        except UnsupportedInitial as exc:
+            self.unsupported.setdefault(('irv', instance, node.path), []).append(exc.error)
+
+    def add_local_access(self, runnable, access, kind, variables):
+        if access.tag != 'VARIABLE-ACCESS':
+            access.fail('Unsupported variable access')
+        ref = access.one('ACCESSED-VARIABLE').one('LOCAL-VARIABLE-REF')
+        target = self.index.resolve(ref, ('VARIABLE-DATA-PROTOTYPE',))
+        if target not in variables:
+            ref.fail(f'{target.path} is not an explicit inter-runnable variable of this component')
+        if variables[target] is None:
+            raise Skip
+        entry = [runnable.name, kind]
+        if entry in variables[target]['access']:
+            access.fail(f'Duplicate {kind} access of {target.path}')
+        variables[target]['access'].append(entry)
+
+    def read_internal_types(self, behavior):
+        """Resolve types that no port uses, so that Rte_Type.h defines them for the code that does."""
+        for container in ('CONSTANT-MEMORYS', 'STATIC-MEMORYS'):
+            for memory in behavior.items(container):
+                self.problems.attempt(self.add_memory, memory)
+        for included in behavior.items('INCLUDED-DATA-TYPE-SETS'):
+            for ref in included.items('DATA-TYPE-REFS'):
+                self.problems.attempt(self.types.reference, ref)
+
+    def add_memory(self, memory):
+        self.types.reference(memory.one('TYPE-TREF'))
+
     def behavior(self, component, scope):
-        """Return the scheduled and served runnables of a leaf, and whether all of its events were understood."""
+        """Return the scheduled and served runnables of a leaf, its inter-runnable variables, and whether
+        all of its events were understood."""
         behaviors = component.items('INTERNAL-BEHAVIORS')
         if len(behaviors) != 1 or behaviors[0].tag != 'SWC-INTERNAL-BEHAVIOR':
             component.fail('Expected one SWC internal behavior')
         behavior = behaviors[0]
+        self.read_internal_types(behavior)
         runnables = behavior.items('RUNNABLES')
+        variables = self.read_irvs('__'.join(scope), behavior)
+        # Accesses next to a rejected implicit declaration are consequences of it.
+        implicit = bool(behavior.items(IMPLICIT_IRVS))
         unsupported = set()
         for runnable in runnables:
             if runnable.tag != 'RUNNABLE-ENTITY':
@@ -744,6 +830,9 @@ class Importer:
                 unsupported.add(runnable)
             else:
                 self.problems.attempt(self.validate_accesses, runnable, scope)
+                for container, kind in () if implicit else LOCAL_ACCESSES:
+                    for access in runnable.items(container):
+                        self.problems.attempt(self.add_local_access, runnable, access, kind, variables)
         scheduled, servers, triggered = {}, {}, set()
         complete = True
         for event in behavior.items('EVENTS'):
@@ -752,7 +841,7 @@ class Importer:
         if complete and set(runnables) - unsupported != triggered:
             self.problems.add(component.error('Unresolved runnable event'))
             complete = False
-        return scheduled, servers, complete
+        return scheduled, servers, variables, complete
 
     def add_event(self, event, scope, runnables, unsupported, scheduled, servers, triggered):
         if event.tag not in ('INIT-EVENT', 'TIMING-EVENT', 'OPERATION-INVOKED-EVENT'):
@@ -795,10 +884,14 @@ class Importer:
     def build_components(self):
         specs, mapped = {}, False
         try:
-            specs = mapping(self.config['instances'])
+            specs = mapping(self.config.get('instances', {}))
             # An unresolved prototype leaves the leaf list incomplete, so there is nothing to compare with.
-            if not self.failed_prototypes and set(specs) != set(self.leaves):
-                raise ArxmlError(f'{self.path}: Instance source mapping must match leaf instances {sorted(self.leaves)}')
+            if not self.failed_prototypes:
+                unknown = set(specs) - set(self.leaves)
+                # With codegen folders an instance without an entry is found by its component type.
+                if unknown or ('codegen' not in self.config and set(specs) != set(self.leaves)):
+                    raise ArxmlError(f'{self.path}: Instance source mapping must match leaf instances '
+                                     f'{sorted(self.leaves)}')
             mapped = not self.failed_prototypes
         except ITEM_ERRORS as exc:
             self.problems.add(exc)
@@ -806,13 +899,33 @@ class Importer:
         for instance, (scope, component) in self.leaves.items():
             if not self.problems.attempt(self.build_instance, instance, scope, component, specs, pending):
                 self.incomplete_events.add(instance)
+                # Its variables are unknown, so their sidecar values cannot be judged.
+                self.failed_irvs = True
         self.problems.attempt(self.build_schedule, pending, mapped)
+
+    def add_code(self, component, entry, sources):
+        keys(entry, (), ('codegen', 'shared_utils'))
+        if 'codegen' in entry:
+            folder, exported = self.folders.named(entry['codegen'], component.path)
+        else:
+            folder, exported = self.folders.match(component.path)
+        changed = differences(component, exported)
+        if changed:
+            exported.fail(f'Component differs from the composition export {component.file} in {", ".join(changed)}; '
+                          'code and architecture do not belong together')
+        shared = (folder_in(self.base, entry['shared_utils'], 'shared utilities folder') if 'shared_utils' in entry
+                  else shared_utilities(folder, self.base))
+        sources.update(code_spec(folder, component.name, shared, self.base))
 
     def build_instance(self, instance, scope, component, specs, pending):
         sources = {}
-        if instance in specs and self.problems.attempt(keys, specs[instance], ('sources',), ('header',)):
-            sources = specs[instance]
-        scheduled, servers, events_complete = self.behavior(component, scope)
+        entry = specs.get(instance)
+        explicit = isinstance(entry, dict) and 'codegen' in entry
+        if explicit or ('codegen' in self.config and not (isinstance(entry, dict) and 'sources' in entry)):
+            self.problems.attempt(self.add_code, component, {} if entry is None else entry, sources)
+        elif instance in specs and self.problems.attempt(keys, entry, ('sources',), ('header',)):
+            sources = entry
+        scheduled, servers, variables, events_complete = self.behavior(component, scope)
         if not events_complete:
             self.incomplete_events.add(instance)
         pending.update({(instance, name): event for name, event in scheduled.items()})
@@ -826,6 +939,25 @@ class Importer:
                                                   events_complete)
         if complete and used_servers != servers.keys():
             component.fail('Unresolved server event')
+        entries = [(node, entry) for node, entry in variables.items() if entry is not None]
+        if entries:
+            spec['irv'] = {node.name: entry for node, entry in entries}
+            self.irvs.extend((instance, node, entry) for node, entry in entries)
+
+    def add_irv_initial(self, instance, node, entry, initials, names):
+        name = f'{instance}_{node.name}'
+        if name in names:
+            node.fail(f'Ambiguous connection name {name}')
+        names.add(name)
+        replaced = self.unsupported.pop(('irv', instance, node.path), ())
+        if name not in initials:
+            for error in replaced:
+                self.problems.add(error)
+            return
+        value = initials.pop(name)
+        if 'initial' in entry and self.values.comparable(value, entry['type']) != entry['initial']:
+            node.fail('Sidecar conflicts with ARXML initial value')
+        entry['initial'] = value
 
     def add_endpoints(self, port, spec, servers, used_servers, events_complete):
         for member, detail in self.members(port.interface):
@@ -899,8 +1031,11 @@ class Importer:
         leaf_scopes = {scope for scope, _ in self.leaves.values()}
         initials = mapping(self.config.get('initials', {})).copy()
         results = [self.problems.attempt(self.add_group, ports, leaf_scopes, initials) for ports in groups.values()]
+        names = set(self.manifest['signals'])
+        results.extend(self.problems.attempt(self.add_irv_initial, instance, node, entry, initials, names)
+                       for instance, node, entry in self.irvs)
         # A rejected group has not consumed its sidecar values or created its services.
-        complete = all(results)
+        complete = all(results) and not self.failed_irvs
         if complete and initials:
             self.problems.add(ArxmlError(f'{self.path}: Unknown initial signals {sorted(initials)}'))
         self.problems.attempt(self.add_responses, complete)
@@ -992,6 +1127,53 @@ class Importer:
                 member.fail(f'Ambiguous connection name {name}')
             target[name] = spec
 
+    def constants(self):
+        """Return the values named by the text tables of the used types."""
+        methods = {}
+        for node in self.types.used:
+            self.problems.attempt(self.add_method, node, methods)
+        values = {}
+        for method in methods:
+            self.problems.attempt(self.add_constants, method, values)
+        return {name: value for name, (value, _) in values.items()}
+
+    def add_method(self, node, methods):
+        method = self.values.own_compu_method(node)
+        if method is not None:
+            methods[method] = None
+
+    def add_constants(self, method, values):
+        category = method.one('CATEGORY', required=False)
+        forward = method.one('COMPU-INTERNAL-TO-PHYS', required=False)
+        if category is None or category.text() != 'TEXTTABLE' or forward is None:
+            return
+        named = {}
+        for scale in forward.items('COMPU-SCALES'):
+            limits = [scale.one(tag, required=False) for tag in ('LOWER-LIMIT', 'UPPER-LIMIT')]
+            if None in limits or any(limit.attrs.get('INTERVAL-TYPE', 'CLOSED') != 'CLOSED' for limit in limits):
+                continue
+            lower, upper = map(exact_number, limits)
+            if lower != upper:
+                continue
+            constant = scale.one('COMPU-CONST', required=False)
+            candidates = (scale.one('SYMBOL', required=False),
+                          constant.one('VT', required=False) if constant else None,
+                          scale.one('SHORT-LABEL', required=False))
+            name = next((node.text() for node in candidates if node and C_IDENTIFIER.fullmatch(node.text())
+                         and node.text() not in C_KEYWORDS), None)
+            if name is None or name in ('TRUE', 'FALSE'):
+                continue
+            if lower.denominator != 1 or not -2147483648 <= lower <= 4294967295:
+                scale.fail(f'Unsupported value of enumeration constant {name}')
+            # A name that one table gives two values is ambiguous, so it defines no constant.
+            named[name] = int(lower) if named.get(name, int(lower)) == int(lower) else None
+        for name, value in named.items():
+            if value is None:
+                continue
+            previous = values.setdefault(name, (value, method))
+            if previous[0] != value:
+                method.fail(f'Enumeration constant {name} is {value} here and {previous[0]} in {previous[1].path}')
+
     def run(self):
         # Unreadable files or broken type maps would surface later as unrelated unresolved references.
         self.problems.raise_found()
@@ -1012,31 +1194,52 @@ class Importer:
                 for errors in self.unsupported.values():
                     for error in errors:
                         self.problems.add(error)
+        constants = self.constants()
         self.problems.raise_found()
         if self.types.definitions:
             self.manifest['types'] = self.types.definitions
+        if constants:
+            self.manifest['constants'] = constants
         if 'scenario' in self.config:
             self.manifest['scenario'] = self.config['scenario']
         return self.manifest
 
 
-def add_file(path, name, files):
-    file = (path.parent / name).resolve()
-    check(file.suffix.lower() == '.arxml' and file.is_file() and path.parent in file.parents,
-          f'Invalid ARXML file {name}')
-    check(file not in files, 'Duplicate ARXML file')
-    files.append(file)
+def add_file(base, name, files):
+    """Add one ARXML file, or all of those directly in a folder."""
+    entry = (base / name).resolve()
+    members = [entry]
+    if entry.is_dir():
+        members = sorted((member.resolve() for member in entry.iterdir()
+                          if member.suffix.lower() == '.arxml' and member.is_file()), key=lambda member: member.name)
+        check(members, f'No ARXML file in folder {name}')
+    for file in members:
+        check(file.suffix.lower() == '.arxml' and file.is_file() and base in file.parents, f'Invalid ARXML file {name}')
+        check(file not in files, 'Duplicate ARXML file')
+        files.append(file)
 
 
-def import_arxml(config, path):
+def import_arxml(config, path, inputs=None):
+    """Return the composition manifest of an ARXML project; inputs collects the ARXML files it reads."""
+    inputs = set() if inputs is None else inputs
     try:
-        keys(config, ('arxml', 'composition', 'instances', 'schedule'), ('scenario', 'initials', 'responses'))
+        keys(config, ('arxml', 'composition', 'schedule'),
+             ('instances', 'scenario', 'initials', 'responses', 'root', 'codegen'))
+        check('instances' in config or 'codegen' in config, f'Invalid manifest object {config}')
         check(isinstance(config['arxml'], list) and config['arxml'], 'Missing ARXML files')
+        check('codegen' not in config or (isinstance(config['codegen'], list) and config['codegen']),
+              'Missing codegen folders')
+        base = path.parent.resolve()
+        if 'root' in config:
+            check(isinstance(config['root'], str) and (base / config['root']).is_dir(),
+                  f'Invalid root folder {config["root"]}')
+            base = (base / config['root']).resolve()
         files = []
         problems = Problems(path, files)
         for name in config['arxml']:
-            problems.attempt(add_file, path, name, files)
-        return Importer(Index(files, problems), config, path, problems).run()
+            problems.attempt(add_file, base, name, files)
+        inputs.update(files)
+        return Importer(Index(files, problems), config, path, problems, base, inputs).run()
     except ArxmlError:
         raise
     except ITEM_ERRORS as exc:

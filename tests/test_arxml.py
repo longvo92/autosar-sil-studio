@@ -316,7 +316,7 @@ class TestArxml(unittest.TestCase):
                 defect()
                 self.import_problems(expected)
 
-    def test_inter_runnable_variables_are_rejected(self):
+    def test_unsupported_inter_runnable_variables_are_rejected(self):
         def declaration(tag):
             return f'<{tag}><VARIABLE-DATA-PROTOTYPE><SHORT-NAME>State</SHORT-NAME></VARIABLE-DATA-PROTOTYPE></{tag}>'
 
@@ -324,17 +324,22 @@ class TestArxml(unittest.TestCase):
             return f'<{tag}><VARIABLE-ACCESS><SHORT-NAME>State</SHORT-NAME></VARIABLE-ACCESS></{tag}>'
 
         explicit, implicit = 'EXPLICIT-INTER-RUNNABLE-VARIABLES', 'IMPLICIT-INTER-RUNNABLE-VARIABLES'
-        for declared, accessed, named in ((explicit, 'READ-LOCAL-VARIABLES', explicit),
-                                          (implicit, 'WRITTEN-LOCAL-VARIABLES', implicit),
-                                          (None, 'READ-LOCAL-VARIABLES', 'READ-LOCAL-VARIABLES'),
-                                          (None, 'WRITTEN-LOCAL-VARIABLES', 'WRITTEN-LOCAL-VARIABLES')):
+        rejected = rf'components\.arxml:\d+: Unsupported feature {implicit}( |$)'
+        no_variable = r'components\.arxml:\d+: Expected one ACCESSED-VARIABLE'
+        # Explicit variables are supported, so a declaration without a type and an access without a variable
+        # are defects of their own. An implicit declaration is rejected and hides its accesses.
+        for declared, accessed, expected in (
+                (implicit, 'WRITTEN-LOCAL-VARIABLES', [rejected]),
+                (explicit, 'READ-LOCAL-VARIABLES', [r'components\.arxml:\d+: Expected one TYPE-TREF', no_variable]),
+                (None, 'READ-LOCAL-VARIABLES', [no_variable]),
+                (None, 'WRITTEN-LOCAL-VARIABLES', [no_variable])):
             with self.subTest(declared=declared, accessed=accessed):
                 self.restore()
                 if declared:
                     self.mutate('components.arxml', '<EVENTS><TIMING-EVENT>',
                                 declaration(declared) + '<EVENTS><TIMING-EVENT>')
                 self.mutate('components.arxml', '<SERVER-CALL-POINTS>', access(accessed) + '<SERVER-CALL-POINTS>')
-                self.import_problems([rf'components\.arxml:\d+: Unsupported feature {named}( |$)'])
+                self.import_problems(expected)
         self.restore()
         self.mutate('components.arxml', '<EVENTS><TIMING-EVENT>', f'<{implicit}/><EVENTS><TIMING-EVENT>')
         load_manifest(self.path)

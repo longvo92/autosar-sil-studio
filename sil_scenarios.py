@@ -167,6 +167,9 @@ def assumption_lines(assumptions, columns):
     lines = []
     for entry in assumptions:
         kind, name, fields = entry['kind'], entry['name'], entry['fields']
+        if kind == 'irv':
+            lines.append(f'inter-runnable variable {name} is never written, held at {entry["value"]}')
+            continue
         if entry['unconnected']:
             lines.append(f'unconnected {kind} {name}')
         missing = [(label, value) for column, label, value in fields if column not in supplied]

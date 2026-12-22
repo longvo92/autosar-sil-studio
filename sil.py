@@ -15,6 +15,7 @@ from sil_composition import generate_composition
 from sil_contract import check
 from sil_replay import JunitReport, replay_workspace
 from sil_scenarios import assumption_lines, dataset_name, prepare_datasets, scenario_paths, write_dataset
+from sil_sources import explicit_paths
 
 
 DEFAULT_PROJECT = Path('examples/demo/project.json')
@@ -113,7 +114,7 @@ def main():
         path = (args.project or DEFAULT_PROJECT).resolve()
         cfg = load_manifest(path)
         if 'components' in cfg:
-            generate_composition(cfg, path)
+            generate_composition(cfg, path, [folder for folder in explicit_paths(args.cflag or []) if folder.is_dir()])
         else:
             generate_legacy(cfg, path)
         with args.export_manifest.open('x', encoding='utf-8') as stream:

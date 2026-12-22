@@ -5,6 +5,7 @@ import math
 from sil_contract import (Event, ProjectCode, ReplayField, SourceGroup, TYPE_HEADER,
                           check, identifier, number, source_paths, unique_object)
 from sil_composition import generate_composition
+from sil_sources import explicit_paths
 from sil_arxml import import_arxml
 from sil_scenarios import dataset_name, policies, prepare_datasets, scenario_paths
 
@@ -44,9 +45,10 @@ def generate_legacy(cfg, path):
                        [Event(fn, period) for fn, period in tasks])
 
 
-def load_manifest(path):
+def load_manifest(path, inputs=None):
+    """Return the resolved manifest; inputs collects the ARXML files that an import reads."""
     cfg = json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_object)
-    return import_arxml(cfg, path) if 'arxml' in cfg else cfg
+    return import_arxml(cfg, path, inputs) if 'arxml' in cfg else cfg
 
 
 def cmake_quote(value):
@@ -59,7 +61,8 @@ def cmake_quote(value):
 
 def generate_code(path, build, policy=None, cflags=(), ldflags=()):
     cfg = load_manifest(path)
-    project = generate_composition(cfg, path) if 'components' in cfg else generate_legacy(cfg, path)
+    include_dirs = [folder for folder in explicit_paths(cflags) if folder.is_dir()]
+    project = generate_composition(cfg, path, include_dirs) if 'components' in cfg else generate_legacy(cfg, path)
     code, fields = project.code, project.fields
     code[:0] = ['#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)',
                 '#define _CRT_SECURE_NO_WARNINGS', '#endif']
@@ -136,12 +139,20 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
         target = f'sil_component_{index}'
         cmake.append(f'add_library({target} OBJECT')
         cmake.extend('  ' + cmake_quote(f.as_posix()) for f in group.sources)
+        folders = ''.join(f' {cmake_quote(folder.as_posix())}' for folder in group.includes)
         cmake.extend([')', f'target_include_directories({target} PRIVATE '
-                      f'"${{CMAKE_CURRENT_SOURCE_DIR}}/{group.include_dir}" "${{CMAKE_CURRENT_SOURCE_DIR}}")',
+                      f'"${{CMAKE_CURRENT_SOURCE_DIR}}/{group.include_dir}" "${{CMAKE_CURRENT_SOURCE_DIR}}"{folders})',
                       f'set_target_properties({target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)',
                       f'target_sources(sil_demo PRIVATE $<TARGET_OBJECTS:{target}>)'])
         if cflags:
             cmake.append(f'target_compile_options({target} PRIVATE ' + ' '.join(map(cmake_quote, cflags)) + ')')
+        if group.foreign:
+            cmake.extend(['if(MSVC)', f'  target_compile_options({target} PRIVATE /we4013)', 'else()',
+                          f'  target_compile_options({target} PRIVATE -Werror=implicit-function-declaration)',
+                          'endif()'])
+    if any(group.foreign for group in project.groups):
+        # Generated code calls the C math library, which is separate outside Windows.
+        cmake.extend(['if(NOT WIN32)', '  target_link_libraries(sil_demo PRIVATE m)', 'endif()'])
     (build / 'CMakeLists.txt').write_text('\n'.join(cmake) + '\n', encoding='utf-8')
     default = str((path.parent / cfg['scenario']).resolve()) if 'scenario' in cfg else None
     return project, tick, default, [*project.headers, 'main.c', 'CMakeLists.txt']

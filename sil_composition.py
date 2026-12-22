@@ -1,6 +1,8 @@
 """Generate instance-scoped native RTE code from the typed composition IR."""
-from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, TYPE_HEADER
+from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, check
+from sil_headers import STANDARD_HEADERS, rte_type_header
 from sil_model import parse_composition
+from sil_sources import follow
 from sil_types import value_leaves, value_text
 
 
@@ -120,32 +122,63 @@ def assumption_metadata(model):
                               for suffix, value in value_leaves(output))
             entries.append({'kind': 'operation', 'name': service.name, 'unconnected': service.unconnected,
                             'fields': fields})
+    for component in model.components:
+        for irv in component.irvs:
+            if {kind for _, kind, _ in irv.accesses} == {'read'}:
+                entries.append({'kind': 'irv', 'name': f'{component.instance}.{irv.name}', 'unconnected': False,
+                                'value': value_text(irv.value), 'fields': []})
     return entries
 
 
-def generate_typed(model):
+def generate_typed(model, include_dirs=()):
     types = model.types
-    headers = {'Rte_Type.h': [*TYPE_HEADER, *types.declarations]}
-    code = ['#include "Rte_Type.h"', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>']
+    headers = {**STANDARD_HEADERS, 'Rte_Type.h': rte_type_header(types.declarations, model.constants)}
+    # System headers come first, so that no enumeration constant of Rte_Type.h can change them.
+    code = ['#include <float.h>', '#include <math.h>', '#include <stdio.h>', '#include <stdlib.h>',
+            '#include <string.h>', '#include "Rte_Type.h"']
     fields, groups, component_headers, symbols = {}, [], {}, {}
     symbol_index = 0
+    shared, unresolved = {}, []
 
-    def declare(instance, name, args=None):
+    def support(sources, folders, directory, foreign, *generated):
+        """Supply the memory maps of one group and collect the includes that nothing provides."""
+        reached = follow(sources, [*folders, *include_dirs],
+                         generated={*STANDARD_HEADERS, 'Rte_Type.h', *generated})
+        # Memory sections have no meaning on the host, so a memory map that nobody provides is empty.
+        for name in reached.memory_maps:
+            headers[f'{directory}/{name}'] = []
+        if foreign:
+            unresolved.extend(reached.unresolved)
+
+    def declare(instance, name, form):
+        """Give one component name its own symbol; form spells the prototype of that symbol."""
         nonlocal symbol_index
         symbol = f'sil_m2_symbol_{symbol_index}'
         symbol_index += 1
-        prototype = (f'void {symbol}(void)' if args is None else signature(symbol, args, types)) + ';'
+        prototype = form(symbol) + ';'
         component_headers[instance].extend([prototype, f'#define {name} {symbol}'])
         code.append(prototype)
         return symbol
 
     for index, component in enumerate(model.components):
         directory = f'components/{index}'
-        groups.append(SourceGroup(component.sources, directory))
+        groups.append(SourceGroup(component.sources, directory, component.includes, component.foreign))
         header = ['#pragma once', '#include "Rte_Type.h"']
         headers[f'{directory}/{component.header}'] = component_headers[component.instance] = header
+        support(component.sources, component.includes, directory, component.foreign, component.header)
+        for source in component.shared:
+            shared.setdefault(source.parent, {})[source] = None
         for endpoint in component.endpoints:
-            symbols[endpoint.name] = declare(endpoint.instance, endpoint.c_name, endpoint.arguments)
+            symbols[endpoint.name] = declare(endpoint.instance, endpoint.c_name,
+                                             lambda symbol: signature(symbol, endpoint.arguments, types))
+
+    # A shared utility is compiled once, however many components need it.
+    for index, (folder, sources) in enumerate(shared.items()):
+        directory = f'shared/{index}'
+        groups.append(SourceGroup(sorted(sources), directory, (folder,), True))
+        support(sorted(sources), (folder,), directory, True)
+    check(not unresolved, '\n'.join(dict.fromkeys(f'{file}:{line}: Unresolved include "{name}"'
+                                                  for file, line, name in unresolved)))
 
     for index, signal in enumerate(model.signals):
         var = f'sil_m2_cell_{index}'
@@ -161,6 +194,20 @@ def generate_typed(model):
         for reader in signal.readers:
             body = copy_value(types, signal.type_name, '*arg_0', var)
             code.append(signature(symbols[reader.name], reader.arguments, types) + f' {{ {body} return E_OK; }}')
+
+    irvs = [(component.instance, irv) for component in model.components for irv in component.irvs]
+    for index, (instance, irv) in enumerate(irvs):
+        var = f'sil_m2_irv_{index}'
+        code.append(f'static {irv.type_name} {var} = {irv.initializer};')
+        check(f'expect.irv.{instance}.{irv.name}' not in fields, f'Ambiguous field expect.irv.{instance}.{irv.name}')
+        add_projection(fields, f'expect.irv.{instance}.{irv.name}', var, irv.type_name, types)
+        for _, kind, api in irv.accesses:
+            if kind == 'read':
+                symbol = declare(instance, api, lambda symbol: f'{irv.type_name} {symbol}(void)')
+                code.append(f'{irv.type_name} {symbol}(void) {{ return {var}; }}')
+            else:
+                symbol = declare(instance, api, lambda symbol: f'void {symbol}({irv.type_name} arg_0)')
+                code.append(f'void {symbol}({irv.type_name} arg_0) {{ {var} = arg_0; }}')
 
     resets, call_index = [], 0
     if model.services:
@@ -194,9 +241,11 @@ def generate_typed(model):
         before_dispatch = 'sil_m2_begin_tick'
         code += [f'static void {before_dispatch}(uint32_t time_ms) {{', '    sil_m2_time_ms = time_ms;',
                  *resets, '}']
-    events = [Event(declare(event.instance, event.name), event.period, event.offset) for event in model.events]
+    events = [Event(declare(event.instance, event.name, lambda symbol: f'void {symbol}(void)'), event.period,
+                    event.offset) for event in model.events]
     return ProjectCode(headers, code, fields, groups, events, before_dispatch, assumption_metadata(model))
 
 
-def generate_composition(cfg, path):
-    return generate_typed(parse_composition(cfg, path))
+def generate_composition(cfg, path, include_dirs=()):
+    """include_dirs are the folders that extra compiler arguments add to the include path."""
+    return generate_typed(parse_composition(cfg, path), include_dirs)

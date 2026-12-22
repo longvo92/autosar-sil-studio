@@ -3,8 +3,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from sil_contract import check, identifier, keys, mapping, number, source_paths
-from sil_types import Types, DEFAULT_INITIALIZER
+from sil_contract import check, identifier, integer, keys, mapping, number, source_paths
+from sil_folders import folder_in
+from sil_headers import FIXED_CONSTANTS
+from sil_types import RESERVED_NAMES, Types, DEFAULT_INITIALIZER
 
 
 @dataclass(frozen=True)
@@ -24,11 +26,28 @@ class Endpoint:
 
 
 @dataclass(frozen=True)
+class Irv:
+    """One explicit inter-runnable variable: a single cell per component instance."""
+
+    name: str
+    type_name: str
+    initializer: str
+    value: object
+    # (runnable, 'read' or 'write', API name) in manifest order.
+    accesses: tuple[tuple[str, str, str], ...]
+
+
+@dataclass(frozen=True)
 class Component:
     instance: str
     sources: list[Path]
     header: str
     endpoints: tuple[Endpoint, ...]
+    irvs: tuple[Irv, ...] = ()
+    # Folders of generated code and the shared utility files it needs; foreign marks such code.
+    includes: tuple[Path, ...] = ()
+    shared: tuple[Path, ...] = ()
+    foreign: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +94,20 @@ class Composition:
     signals: tuple[Signal, ...]
     services: tuple[Service, ...]
     events: tuple[ScheduledRunnable, ...]
+    # Enumeration constants as (name, value).
+    constants: tuple[tuple[str, int], ...] = ()
+
+
+def parse_constants(spec, types):
+    result = []
+    for name, value in mapping(spec).items():
+        identifier(name)
+        check(not name.startswith(('sil_', 'Rte_')) and name not in types.definitions
+              and name not in ('Std_ReturnType', 'main'), f'Reserved constant name {name}')
+        value = integer(value, -2147483648, 4294967295)
+        check(FIXED_CONSTANTS.get(name, value) == value, f'Conflicting value {value} of standard constant {name}')
+        result.append((name, value))
+    return tuple(result)
 
 
 def member_name(name):
@@ -118,28 +151,38 @@ def parse_response(name, spec, arguments, types):
 
 
 def parse_composition(cfg, path):
-    keys(cfg, ('components', 'signals', 'services', 'schedule'), ('scenario', 'types'))
+    keys(cfg, ('components', 'signals', 'services', 'schedule'), ('scenario', 'types', 'constants', 'root'))
+    base = path.parent
+    if 'root' in cfg:
+        check(isinstance(cfg['root'], str) and (path.parent / cfg['root']).is_dir(), f'Invalid root folder {cfg["root"]}')
+        base = (path.parent / cfg['root']).resolve()
     types = Types(cfg.get('types', {}))
+    constants = parse_constants(cfg.get('constants', {}), types)
+    constant_names = {name for name, _ in constants}
     components, endpoints, aliases = [], {}, {}
 
     def declare(instance, name):
         identifier(name)
-        check(not name.startswith(('sil_m2_', 'sil_replay_'))
-              and name not in types.definitions and name not in ('Std_ReturnType', 'E_OK', 'E_NOT_OK', 'main'),
+        check(not name.startswith(('sil_m2_', 'sil_replay_')) and name not in types.definitions
+              and name not in constant_names and name not in (*RESERVED_NAMES, 'main'),
               f'Reserved C symbol {instance}.{name}')
         check(name not in aliases[instance], f'Ambiguous symbol {instance}.{name}')
         aliases[instance].add(name)
 
     for instance, spec in mapping(cfg['components']).items():
         identifier(instance)
-        keys(spec, ('sources',), ('header', 'sr', 'cs'))
+        keys(spec, ('sources',), ('header', 'sr', 'cs', 'irv', 'includes', 'shared_sources'))
         header = spec.get('header', 'Rte.h')
         check(isinstance(header, str) and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*\.h', header)
               and header.lower() != 'rte_type.h', f'Invalid component header {header}')
-        files = source_paths(path, spec['sources'])
-        for source in files:
+        files = source_paths(path, spec['sources'], base)
+        check(isinstance(spec.get('includes', []), list), f'Invalid include folders of {instance}')
+        includes = tuple(folder_in(base.resolve(), name, 'include folder') for name in spec.get('includes', []))
+        shared = tuple(source_paths(path, spec['shared_sources'], base)) if 'shared_sources' in spec else ()
+        check(not set(files) & set(shared), f'Source of {instance} listed twice')
+        for folder in dict.fromkeys([*(source.parent for source in (*files, *shared)), *includes]):
             for filename in (header, 'Rte_Type.h'):
-                check(not source.with_name(filename).exists(), f'Generated header shadowed by {source.with_name(filename)}')
+                check(not (folder / filename).exists(), f'Generated header shadowed by {folder / filename}')
         aliases[instance] = set()
         component_endpoints = []
         for member, port in mapping(spec.get('sr', {})).items():
@@ -168,7 +211,29 @@ def parse_composition(cfg, path):
             endpoint = Endpoint(name, instance, kind, api, args)
             endpoints[name] = endpoint
             component_endpoints.append(endpoint)
-        components.append(Component(instance, files, header, tuple(component_endpoints)))
+        irvs = []
+        for name, irv in mapping(spec.get('irv', {})).items():
+            identifier(name)
+            label = f'{instance}.{name}'
+            keys(irv, ('access',), ('type', 'initial'))
+            type_name = irv.get('type', 'uint16')
+            types.resolve(type_name, set())
+            check(not types.aggregate(type_name), f'Aggregate inter-runnable variable {label}')
+            check(isinstance(irv['access'], list), f'Invalid access list of {label}')
+            accesses = []
+            for access in irv['access']:
+                check(isinstance(access, list) and len(access) == 2 and access[1] in ('read', 'write'),
+                      f'Invalid access {access} of {label}')
+                runnable, kind = access
+                api = f'Rte_Irv{kind.title()}_{identifier(runnable)}_{name}'
+                check((runnable, kind, api) not in accesses, f'Duplicate {kind} access of {label} by {runnable}')
+                declare(instance, api)
+                accesses.append((runnable, kind, api))
+            initial = irv.get('initial', DEFAULT_INITIALIZER)
+            irvs.append(Irv(name, type_name, types.initializer(type_name, initial), types.value(type_name, initial),
+                            tuple(accesses)))
+        components.append(Component(instance, files, header, tuple(component_endpoints), tuple(irvs), includes, shared,
+                                    'includes' in spec or bool(shared)))
     check(components, 'Missing components')
 
     used = set()
@@ -236,4 +301,4 @@ def parse_composition(cfg, path):
     for event in events:
         check(event.period is not None or not periodic_seen, 'Init events must precede periodic events in schedule order')
         periodic_seen |= event.period is not None
-    return Composition(types, tuple(components), tuple(signals), tuple(services), events)
+    return Composition(types, tuple(components), tuple(signals), tuple(services), events, constants)

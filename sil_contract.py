@@ -53,13 +53,15 @@ def float32_number(value):
     return rounded
 
 
-def source_paths(path, names):
+def source_paths(path, names, base=None):
+    """Resolve C sources below base, which is the manifest folder unless the manifest names a root."""
+    base = base or path.parent
     check(isinstance(names, list), 'Invalid source list')
     files = []
     for name in names:
-        check(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_./-]+\.c', name), 'Invalid source path')
-        source = (path.parent / name).resolve()
-        check(source.is_file() and path.parent in source.parents, f'Invalid source {name}')
+        check(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_./-]+\.c', name), f'Invalid source path {name}')
+        source = (base / name).resolve()
+        check(source.is_file() and base in source.parents, f'Invalid source {name}')
         files.append(source)
     check(files and len(set(files)) == len(files), 'Missing or duplicate source')
     return files
@@ -132,6 +134,10 @@ class Event:
 class SourceGroup:
     sources: list[Path]
     include_dir: str | None = None
+    # Include folders outside the generated project.
+    includes: tuple[Path, ...] = ()
+    # Generated application code: its warnings are not errors, a call to an undeclared function is.
+    foreign: bool = False
 
 
 @dataclass

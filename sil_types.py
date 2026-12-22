@@ -5,6 +5,8 @@ from sil_contract import ScalarRange, check, float32_number, identifier, integer
 
 
 DEFAULT_INITIALIZER = object()
+# Names of the generated standard headers. The 64-bit platform types exist there but are not supported values.
+RESERVED_NAMES = ('Std_ReturnType', 'E_OK', 'E_NOT_OK', 'sint64', 'uint64', 'float64')
 
 
 @dataclass(frozen=True)
@@ -57,7 +59,7 @@ class Types:
         self.specs = mapping(definitions)
         for name in self.specs:
             identifier(name)
-            check(name not in self.definitions and name not in ('Std_ReturnType', 'E_OK', 'E_NOT_OK')
+            check(name not in self.definitions and name not in RESERVED_NAMES
                   and not name.startswith(('sil_', 'Rte_')), f'Reserved type name {name}')
         for name in self.specs:
             self.resolve(name, set())

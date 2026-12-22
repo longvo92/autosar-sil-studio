@@ -13,9 +13,12 @@ import subprocess
 import tempfile
 import zipfile
 
-from sil_codegen import generate_code
+from sil_codegen import generate_code, load_manifest
 from sil_contract import ReplayField, SourceGroup, check
+from sil_headers import STANDARD_HEADERS
+from sil_model import parse_composition
 from sil_scenarios import read_json
+from sil_sources import explicit_paths, follow
 
 
 NATIVE_SUFFIXES = {'.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.def'}
@@ -95,34 +98,47 @@ def native_inputs(directory, work):
                 yield path
 
 
-def explicit_paths(flags):
-    index = 0
-    while index < len(flags):
-        flag = flags[index]
-        for prefix in ('-isystem', '-include', '-I', '/FI', '/I'):
-            if flag.startswith(prefix):
-                value = flag[len(prefix):]
-                if not value and index + 1 < len(flags):
-                    index += 1
-                    value = flags[index]
-                path = Path(value)
-                if path.is_absolute() and path.exists():
-                    yield path.resolve()
-                break
+def uses_folders(cfg):
+    """Whether a project takes files from a root or codegen folders, which may lie outside its own folder."""
+    specs = [spec for key in ('instances', 'components') if isinstance(cfg.get(key), dict)
+             for spec in cfg[key].values() if isinstance(spec, dict)]
+    return (('arxml' in cfg or 'components' in cfg)
+            and ('root' in cfg or 'codegen' in cfg
+                 or any({'codegen', 'includes', 'shared_sources'} & spec.keys() for spec in specs)))
+
+
+def used_files(project, settings):
+    """Return the ARXML files an import reads and the C files a build reaches, without walking whole trees."""
+    files = set()
+    # The model validates the manifest first, so that a defect is reported and never just left out.
+    model = parse_composition(load_manifest(project, files), project)
+    extra = [folder for folder in explicit_paths(settings['cflags']) if folder.is_dir()]
+    for component in model.components:
+        reached = follow([*component.sources, *component.shared], [*component.includes, *extra],
+                         {*STANDARD_HEADERS, 'Rte_Type.h', component.header})
+        files.update(reached.files)
+    return files
+
+
+def arxml_files(project, cfg):
+    for name in cfg.get('arxml', []):
+        path = (project.parent / name).resolve()
+        if path.is_dir():
+            yield from (member for member in path.iterdir() if member.suffix.lower() == '.arxml')
         else:
-            path = Path(flag)
-            if path.is_absolute() and path.is_file():
-                yield path.resolve()
-        index += 1
+            yield path
 
 
 def input_hash(project, work, settings):
     files = {project}
     cfg = read_json(project)
-    files.update((project.parent / name).resolve() for name in cfg.get('arxml', []))
     if settings['policy']:
         files.add(Path(settings['policy']))
-    files.update(native_inputs(project.parent, work))
+    if uses_folders(cfg):
+        files.update(used_files(project, settings))
+    else:
+        files.update(arxml_files(project, cfg))
+        files.update(native_inputs(project.parent, work))
     for path in explicit_paths([*settings['cflags'], *settings['ldflags']]):
         if path.is_file():
             files.add(path)
@@ -176,6 +192,13 @@ def workspace_lock(work):
         yield
 
 
+def group_state(group):
+    state = {'sources': [str(source) for source in group.sources], 'include_dir': group.include_dir}
+    if group.foreign:
+        state.update(includes=[str(folder) for folder in group.includes], foreign=True)
+    return state
+
+
 def generate_workspace(project, work, settings):
     initialize_workspace(work, project)
     policy = Path(settings['policy']) if settings['policy'] else None
@@ -188,8 +211,7 @@ def generate_workspace(project, work, settings):
                    'code': code_hash(candidate, files), 'files': files, 'tick': tick, 'default': default,
                    'assumptions': generated.assumptions,
                    'fields': [[name, asdict(field)] for name, field in generated.fields.items()],
-                   'groups': [{'sources': [str(source) for source in group.sources], 'include_dir': group.include_dir}
-                              for group in generated.groups]}
+                   'groups': [group_state(group) for group in generated.groups]}
         generation = hash_data(payload)
         # Keep MSBuild's nested object and tracking paths below legacy MAX_PATH limits.
         # The full generation digest remains in metadata and the code hash is verified.
@@ -238,7 +260,9 @@ def replay_fields(state):
 
 
 def source_groups(state):
-    return [SourceGroup([Path(source) for source in group['sources']], group['include_dir']) for group in state['groups']]
+    return [SourceGroup([Path(source) for source in group['sources']], group['include_dir'],
+                        tuple(map(Path, group.get('includes', ()))), group.get('foreign', False))
+            for group in state['groups']]
 
 
 def check_prototypes(state, root, clang):
@@ -246,12 +270,13 @@ def check_prototypes(state, root, clang):
              '-Werror=strict-prototypes', '-Werror=int-conversion']
     for group in [*source_groups(state), SourceGroup([root / 'main.c'])]:
         includes = ['-I', root / group.include_dir] if group.include_dir else []
+        folders = [argument for folder in group.includes for argument in ('-I', folder)]
         for source in group.sources:
             if Path(clang).stem.lower() == 'clang-tidy':
                 command = [clang, source, '--checks=-*,clang-analyzer-core.CallAndMessage',
-                           '--warnings-as-errors=clang-diagnostic-*', '--', *flags, *includes, '-I', root]
+                           '--warnings-as-errors=clang-diagnostic-*', '--', *flags, *includes, '-I', root, *folders]
             else:
-                command = [clang, '-fsyntax-only', *flags, *includes, '-I', root, source]
+                command = [clang, '-fsyntax-only', *flags, *includes, '-I', root, *folders, source]
             subprocess.run(command, cwd=root, check=True)
 
 
@@ -345,19 +370,28 @@ def save_cache(cache, key, executable):
 def direct_commands(state, root, output):
     settings = state['settings']
     compiler = settings['compiler'] or 'gcc'
-    flags = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', *settings['cflags']]
+    warnings = [compiler, '-std=c11', '-Wall', '-Wextra']
+    flags = [*warnings, '-Werror', *settings['cflags']]
+    # Warnings in generated application code must not stop the build; an undeclared function must.
+    foreign_flags = [*warnings, '-Werror=implicit-function-declaration', *settings['cflags']]
     link_flags = settings['ldflags'].copy()
     if settings['coverage']:
-        flags.extend(['-fprofile-instr-generate', '-fcoverage-mapping'])
+        for target in (flags, foreign_flags):
+            target.extend(['-fprofile-instr-generate', '-fcoverage-mapping'])
         link_flags.append('-fprofile-instr-generate')
     commands, link_inputs = [], []
-    for group in source_groups(state):
+    groups = source_groups(state)
+    if not WINDOWS and any(group.foreign for group in groups):
+        link_flags.append('-lm')
+    for group in groups:
         if group.include_dir is None:
             link_inputs.extend(group.sources)
         else:
+            folders = [argument for folder in group.includes for argument in ('-I', folder)]
             for source in group.sources:
                 obj = root / f'component-{len(link_inputs)}.o'
-                commands.append([*flags, '-I', root / group.include_dir, '-I', root, '-c', source, '-o', obj])
+                commands.append([*(foreign_flags if group.foreign else flags), '-I', root / group.include_dir,
+                                 '-I', root, *folders, '-c', source, '-o', obj])
                 link_inputs.append(obj)
     commands.append([*flags, '-I', root, root / 'main.c', *link_inputs, *link_flags, '-o', output])
     return commands
