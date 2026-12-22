@@ -56,6 +56,21 @@ def choose_composition(compositions, root, requested):
     return requested, folders[0]
 
 
+def list_compositions(root):
+    """The composition paths below the root, those that no other one contains first."""
+    check(root.is_dir(), f'Invalid root folder {root}')
+    compositions = find_compositions(root)
+    check(compositions, f'No composition ARXML export below {root}')
+    nested = set()
+    for folders in compositions.values():
+        for node in folders.values():
+            for prototype in node.items('COMPONENTS'):
+                ref = prototype.one('TYPE-TREF', required=False)
+                if ref:
+                    nested.add(ref.text())
+    return sorted(compositions, key=lambda path: (path in nested, path))
+
+
 def read_events(path, cfg, base):
     """Return the files, their index and, per leaf instance in composition order, its events and runnables.
 
@@ -244,8 +259,11 @@ def report_lines(path, cfg, schedule, responses, missing):
     return lines
 
 
-def create_project(path, root, composition=None, include_dirs=()):
-    """Write a new project file that imports without problems; never replace an existing file."""
+def create_project(path, root, composition=None, include_dirs=(), report=None):
+    """Write a new project file that imports without problems; never replace an existing file.
+
+    report receives the proposed schedule with its reasons and the responses as JSON.
+    """
     check(not path.exists(), f'File already exists: {path}')
     check(path.parent.is_dir(), f'Folder does not exist: {path.parent}')
     check(root.is_dir(), f'Invalid root folder {root}')
@@ -276,6 +294,12 @@ def create_project(path, root, composition=None, include_dirs=()):
     with path.open('x', encoding='utf-8') as stream:
         json.dump(cfg, stream, indent=2)
         stream.write('\n')
+    if report is not None:
+        entries = [{'order': order, 'instance': instance, 'event': name, 'period_ms': entry.get('period_ms'),
+                    'reason': reason} for order, (instance, name, entry, reason) in enumerate(schedule)]
+        report.write_text(json.dumps({'project': str(path), 'composition': composition, 'schedule': entries,
+                                      'responses': list(responses), 'missing': missing}, indent=2) + '\n',
+                          encoding='utf-8')
     text = '\n'.join(report_lines(path, cfg, schedule, responses, missing))
     encoding = sys.stdout.encoding or 'utf-8'
     print(text.encode(encoding, 'backslashreplace').decode(encoding))

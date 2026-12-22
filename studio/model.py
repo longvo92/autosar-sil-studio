@@ -1,0 +1,544 @@
+"""The content of one result file for the views: values, texts, mismatches, schedule and connections. No Qt.
+
+The application judges and compares nothing itself; mismatching and changed ticks come from the result file.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from sil_result import read_result
+
+
+DTYPES = {'uint8': '<u1', 'boolean': '<u1', 'sint8': '<i1', 'uint16': '<u2', 'sint16': '<i2', 'uint32': '<u4',
+          'sint32': '<i4', 'float32': '<f4', 'float64': '<f8'}
+BOOLEAN_TEXTS = {0: 'FALSE', 1: 'TRUE'}
+MISMATCH, CHANGE = 'mismatch', 'change'
+# The groups of a component in the signal list, in this order.
+INPUTS, OUTPUTS, IRVS, CALLS = 'Inputs', 'Outputs', 'IRVs', 'Calls'
+
+
+@dataclass(eq=False)
+class Column:
+    """One recorded value of a tick, or one series of logged samples without a recorded value."""
+
+    index: int
+    key: str
+    kind: str
+    name: str
+    role: str
+    type: str
+    scaling: object = None
+    count: str | None = None
+    status: str | None = None
+    unit: str = ''
+    enum: dict = field(default_factory=dict)
+    # The connection, inter-runnable variable or endpoint that the value belongs to, and its components.
+    signal: str = ''
+    writer: str | None = None
+    readers: tuple = ()
+
+    @property
+    def scaled(self):
+        return isinstance(self.scaling, list)
+
+    @property
+    def is_float(self):
+        return self.type == 'float32'
+
+    @property
+    def label(self):
+        if self.kind == 'call':
+            what, _, rest = self.name.partition('.')
+            _, _, rest = rest.partition('.')
+            port, _, rest = rest.partition('.')
+            operation, _, argument = rest.partition('.')
+            return f'{port}.{operation} {what} {argument}'.rstrip()
+        if self.kind == 'irv':
+            return self.name.partition('.')[2]
+        if self.kind == 'stub':
+            what, _, rest = self.name.partition('.')
+            return f'{rest} response {what}'
+        return self.name
+
+
+@dataclass(frozen=True)
+class Sample:
+    """What one column shows at one tick; None where there is nothing."""
+
+    raw: object = None
+    physical: float | None = None
+    text: str = ''
+    expected: float | None = None
+    baseline: float | None = None
+    logged: float | None = None
+    logged_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class Call:
+    endpoint: str
+    instance: str
+    service: str
+    count: int
+    status: int | None
+    arguments: tuple
+
+
+def column_key(kind, name):
+    return f'{kind}:{name}'
+
+
+def physical_values(scaling, raw):
+    """Turn raw values into physical ones; raw values without scaling are physical."""
+    if not isinstance(scaling, list):
+        return raw
+    n0, n1, d0 = map(float, scaling)
+    return (n0 + n1 * raw) / d0
+
+
+def raw_values(scaling, physical):
+    if not isinstance(scaling, list):
+        return physical
+    n0, n1, d0 = map(float, scaling)
+    return (physical * d0 - n0) / n1
+
+
+def number_text(value, digits=10):
+    if value is None:
+        return ''
+    value = float(value)
+    if not np.isfinite(value):
+        return str(value)
+    if value.is_integer() and abs(value) < 1e15:
+        return str(int(value))
+    return f'{value:.{digits}g}'
+
+
+def decimate(values, start, stop, bins):
+    """Return (tick positions, values) that draw the sample-and-hold line of values[start:stop] on bins pixels.
+
+    A short range is drawn step by step. A long one keeps the first, smallest, largest and last value of every
+    bin, so that no peak disappears. No bin is wider than a pixel, so there are up to twice as many as pixels
+    and no column of the picture stays empty. NaN makes a gap.
+    """
+    values = values[start:stop]
+    count = len(values)
+    if count <= 0:
+        return np.empty(0), np.empty(0)
+    bins = max(1, int(bins))
+    if count <= 2 * bins:
+        ticks = np.repeat(np.arange(start, start + count + 1), 2)[1:-1]
+        return ticks.astype(float), np.repeat(values, 2)
+    # Whole ticks, rounded down: a bin that is one tick wider than its neighbors would skip a pixel column.
+    edges = np.append(np.arange(0, count, count // bins, dtype=np.int64), count)
+    bins = len(edges) - 1
+    low = np.fmin.reduceat(values, edges[:-1])
+    high = np.fmax.reduceat(values, edges[:-1])
+    first, last = values[edges[:-1]], values[edges[1:] - 1]
+    first = np.where(np.isnan(first), low, first)
+    last = np.where(np.isnan(last), high, last)
+    ticks = np.repeat((start + edges[:-1]).astype(float), 5)
+    ticks[4::5] = start + edges[1:]
+    result = np.empty(5 * bins)
+    for offset, part in enumerate((first, low, high, last, last)):
+        result[offset::5] = part
+    return ticks, result
+
+
+def spans(ticks):
+    """Join consecutive ticks into (start, end) pairs, end excluded."""
+    ticks = np.asarray(ticks, dtype=np.int64)
+    if not len(ticks):
+        return np.empty((0, 2), dtype=np.int64)
+    breaks = np.flatnonzero(np.diff(ticks) > 1)
+    starts = ticks[np.concatenate(([0], breaks + 1))]
+    ends = ticks[np.concatenate((breaks, [len(ticks) - 1]))] + 1
+    return np.column_stack((starts, ends))
+
+
+def merge_spans(pairs, gap):
+    """Join spans that are at most gap apart, for drawing."""
+    if len(pairs) < 2:
+        return pairs
+    breaks = np.flatnonzero(pairs[1:, 0] - pairs[:-1, 1] > gap)
+    starts = pairs[np.concatenate(([0], breaks + 1)), 0]
+    ends = pairs[np.concatenate((breaks, [len(pairs) - 1])), 1]
+    return np.column_stack((starts, ends))
+
+
+class Run:
+    """One result file."""
+
+    def __init__(self, metadata, entries):
+        self.metadata, self.entries = metadata, entries
+        self.verdict = metadata['verdict']
+        self.ticks, self.tick_ms = metadata['ticks'], metadata['tick_ms']
+        self.warmup_ms = metadata['warmup_ms']
+        self.assumptions, self.messages = metadata['assumptions'], metadata['messages']
+        self.composition = metadata['composition']
+        self.baseline_info = metadata['baseline']
+        self.signals = {signal['name']: signal for signal in self.composition['signals']}
+        self._cache = {}
+        self.columns, self._offsets = [], []
+        offset = 0
+        for index, spec in enumerate(metadata['columns']):
+            self.columns.append(Column(index, column_key(spec['kind'], spec['name']), spec['kind'], spec['name'],
+                                       spec['role'], spec['type'], spec['scaling'], spec['count'], spec['status']))
+            self._offsets.append(offset)
+            offset += spec['width']
+        self._row_size = offset
+        self._rows = np.frombuffer(entries['rows'], dtype=np.uint8).reshape(self.ticks, offset)
+        self.by_key = {column.key: column for column in self.columns}
+        self._describe()
+        # (direction, endpoint) to the (argument name, column) pairs of its calls.
+        self._arguments = {}
+        for column in self.columns:
+            if column.kind == 'call':
+                direction, _, rest = column.name.partition('.')
+                if direction in ('in', 'out'):
+                    instance, port, operation, argument = rest.split('.', 3)
+                    self._arguments.setdefault((direction, f'{instance}.{port}.{operation}'), []).append(
+                        (argument, column))
+        self._expected = {item['column']: item for item in metadata['expected']}
+        self._mismatches = {item['column']: item for item in metadata['mismatches']}
+        self._baseline = {item['column']: item for item in (self.baseline_info or {}).get('columns', ())}
+        self._held = {item['column']: item['spans'] for item in metadata['held']}
+        self._add_logged()
+
+    @classmethod
+    def load(cls, path):
+        metadata, entries = read_result(path)
+        try:
+            return cls(metadata, entries)
+        except (KeyError, TypeError, IndexError, ValueError) as exc:
+            raise ValueError(f'Damaged result {path}: {exc!r}') from exc
+
+    def _describe(self):
+        """Attach the connection, the components, the unit and the texts to every column."""
+        def texts(entry, type_name):
+            enum = {int(raw): text for raw, text in entry.get('enum') or ()}
+            return entry.get('unit') or '', enum or (dict(BOOLEAN_TEXTS) if type_name == 'boolean' else {})
+
+        def apply(column, entry, signal, writer, readers):
+            column.signal, column.writer, column.readers = signal, writer, tuple(readers)
+            column.unit, column.enum = texts(entry, column.type)
+
+        for signal in self.composition['signals']:
+            for name in signal['columns']:
+                apply(self.by_key[column_key('signal', name)], signal, signal['name'], signal['writer'],
+                      signal['readers'])
+        for irv in self.composition['irvs']:
+            apply(self.by_key[column_key('irv', irv['column'])], irv, irv['column'], irv['instance'],
+                  [irv['instance']])
+        for service in self.composition['services']:
+            for client in service['clients']:
+                endpoint, instance = client['endpoint'], client['instance']
+                arguments = {argument['name']: argument for argument in client['arguments']}
+                for column in self.columns:
+                    if column.kind != 'call':
+                        continue
+                    what, _, rest = column.name.partition('.')
+                    if what in ('count', 'status'):
+                        if rest == endpoint:
+                            apply(column, {}, endpoint, instance, [instance])
+                    elif rest.startswith(endpoint + '.'):
+                        argument = rest[len(endpoint) + 1:].split('.')[0].split('[')[0]
+                        apply(column, arguments.get(argument, {}), endpoint, instance, [instance])
+            for column in self.columns:
+                if column.kind == 'stub' and column.name.split('.')[1].split('[')[0] == service['name']:
+                    argument = column.name.split('.')[2].split('[')[0] if column.name.startswith('out.') else ''
+                    first = {a['name']: a for a in service['clients'][0]['arguments']}
+                    apply(column, first.get(argument, {}), service['name'], None,
+                          [client['instance'] for client in service['clients']])
+
+    def _add_logged(self):
+        """Logged outputs belong to the column of the signal with their name, or stand on their own."""
+        self._logged = {}
+        for item in self.metadata['logged']:
+            times = np.frombuffer(self.entries[item['times']], dtype='<f8')
+            values = np.frombuffer(self.entries[item['values']], dtype='<f8')
+            column = self.by_key.get(column_key('signal', item['name']))
+            if column is None:
+                column = Column(len(self.columns), column_key('logged', item['name']), 'logged', item['name'],
+                                'logged', 'float64', signal=item['name'])
+                self.columns.append(column)
+                self.by_key[column.key] = column
+            self._logged[column.index] = times, values
+
+    # -- time -------------------------------------------------------------------------
+
+    def time_ms(self, tick):
+        return tick * self.tick_ms
+
+    def tick_at(self, ms):
+        """The tick whose value holds at this time, limited to the run."""
+        return int(min(max(ms // self.tick_ms, 0), self.ticks - 1))
+
+    @property
+    def duration_ms(self):
+        return self.ticks * self.tick_ms
+
+    # -- values -----------------------------------------------------------------------
+
+    def values(self, column):
+        """Raw values of every tick in the type of the column; None for a series that is only logged."""
+        if column.kind == 'logged':
+            return None
+        key = 'values', column.index
+        if key not in self._cache:
+            width = self.metadata['columns'][column.index]['width']
+            offset = self._offsets[column.index]
+            data = self._rows[:, offset:offset + width].copy()
+            self._cache[key] = data.reshape(-1).view(DTYPES[column.type])
+        return self._cache[key]
+
+    def available(self, column):
+        """Per tick whether the value exists, or None if it always does; a call may give a value none."""
+        result = None
+        for name, exists in ((column.count, lambda values: values > 0), (column.status, lambda values: values == 0)):
+            if name and name != column.name:
+                flags = exists(self.values(self.by_key[column_key('call', name)]))
+                result = flags if result is None else result & flags
+        return result
+
+    def _shown(self, column, raw, physical, available=None):
+        data = raw.astype(np.float64)
+        if physical:
+            data = physical_values(column.scaling, data)
+        if available is not None:
+            data = np.where(available, data, np.nan)
+        return data
+
+    def series(self, column, physical=True):
+        """Values as float64 in physical or raw units, NaN where there is none; None for logged only."""
+        if column.kind == 'logged':
+            return None
+        key = 'series', column.index, physical
+        if key not in self._cache:
+            self._cache[key] = self._shown(column, self.values(column), physical, self.available(column))
+        return self._cache[key]
+
+    def expected(self, column, physical=True):
+        item = self._expected.get(column.index)
+        if item is None:
+            return None
+        key = 'expected', column.index, physical
+        if key not in self._cache:
+            raw = np.frombuffer(self.entries[item['data']], dtype=DTYPES[column.type])
+            self._cache[key] = self._shown(column, raw, physical)
+        return self._cache[key]
+
+    def tolerance(self, column):
+        item = self._expected.get(column.index)
+        return None if item is None else item['tolerance']
+
+    def judged_columns(self):
+        """The columns that have expected values, in the order of the scenario."""
+        return [self.columns[item['column']] for item in self.metadata['expected']]
+
+    def baseline(self, column, physical=True):
+        item = self._baseline.get(column.index)
+        if item is None:
+            return None
+        key = 'baseline', column.index, physical
+        if key not in self._cache:
+            raw = np.frombuffer(self.entries[item['values']], dtype=DTYPES[item['type']]).astype(np.float64)
+            if physical:
+                raw = physical_values(item['scaling'], raw)
+            available = None
+            for name, exists in ((column.count, lambda values: values > 0),
+                                 (column.status, lambda values: values == 0)):
+                other = self.by_key.get(column_key('call', name)) if name and name != column.name else None
+                if other is not None and other.index in self._baseline:
+                    flags = exists(self.baseline(other, False))
+                    available = flags if available is None else available & flags
+            self._cache[key] = raw if available is None else np.where(available, raw, np.nan)
+        return self._cache[key]
+
+    def logged(self, column, physical=True):
+        """(times in ms, values) of the logged samples of an output, or None."""
+        found = self._logged.get(column.index)
+        if found is None:
+            return None
+        times, values = found
+        return times, values if physical else raw_values(column.scaling, values)
+
+    def held(self, column):
+        """Intervals in ms in which an external input is held for lack of samples."""
+        return self._held.get(column.index, [])
+
+    def text(self, column, raw):
+        if raw is None or not column.enum or not np.isfinite(raw) or raw != int(raw):
+            return ''
+        return column.enum.get(int(raw), '')
+
+    def sample(self, column, tick):
+        def at(data):
+            if data is None:
+                return None
+            value = float(data[tick])
+            return None if np.isnan(value) else value
+
+        raw = physical = None
+        if column.kind != 'logged':
+            available = self.available(column)
+            if available is None or available[tick]:
+                raw = self.values(column)[tick].item()
+                physical = float(physical_values(column.scaling, float(raw)))
+        logged = logged_ms = None
+        found = self._logged.get(column.index)
+        if found is not None:
+            position = int(np.searchsorted(found[0], self.time_ms(tick), side='right')) - 1
+            if position >= 0:
+                logged_ms, logged = float(found[0][position]), float(found[1][position])
+        return Sample(raw, physical, self.text(column, raw), at(self.expected(column)), at(self.baseline(column)),
+                      logged, logged_ms)
+
+    # -- mismatches and changes -------------------------------------------------------
+
+    def marked_ticks(self, column, kind):
+        key = kind, column.index
+        if key not in self._cache:
+            if kind == MISMATCH:
+                item = self._mismatches.get(column.index)
+                name = item and item['data']
+            else:
+                item = self._baseline.get(column.index)
+                name = item and item['changes']
+            self._cache[key] = (np.frombuffer(self.entries[name], dtype='<u4').astype(np.int64) if name
+                                else np.empty(0, dtype=np.int64))
+        return self._cache[key]
+
+    def marked_columns(self, kind):
+        """Columns with a mismatch or a change, the earliest first, at one tick in the order of the scenario."""
+        source = self._mismatches if kind == MISMATCH else self._baseline
+        found = [self.columns[index] for index in source if len(self.marked_ticks(self.columns[index], kind))]
+        return sorted(found, key=lambda column: self.marked_ticks(column, kind)[0])
+
+    def marks(self, column):
+        return tuple(kind for kind in (MISMATCH, CHANGE) if len(self.marked_ticks(column, kind)))
+
+    def first(self, kind):
+        """(tick, column) of the first mismatch or change, or None."""
+        columns = self.marked_columns(kind)
+        return (int(self.marked_ticks(columns[0], kind)[0]), columns[0]) if columns else None
+
+    def next(self, kind, after, column=None):
+        """(tick, column) of the first mismatch or change after a tick, of one column or of any."""
+        best = None
+        for candidate in [column] if column else self.marked_columns(kind):
+            ticks = self.marked_ticks(candidate, kind)
+            position = int(np.searchsorted(ticks, after, side='right'))
+            if position < len(ticks) and (best is None or ticks[position] < best[0]):
+                best = int(ticks[position]), candidate
+        return best
+
+    # -- schedule and calls ------------------------------------------------------------
+
+    def runnables(self, tick):
+        """The scheduled runnables of a tick as (instance, name, period) in the order in which they ran."""
+        now = self.time_ms(tick)
+        result = []
+        for event in self.composition['schedule']:
+            period, offset = event['period'], event['offset']
+            due = now == 0 if period is None else now >= offset and (now - offset) % period == 0
+            if due:
+                result.append((event['instance'], event['name'], period))
+        return result
+
+    def calls(self, tick):
+        """The last call of every client operation that was called in a tick."""
+        result = []
+        for service in self.composition['services']:
+            for client in service['clients']:
+                endpoint = client['endpoint']
+                count = int(self.values(self.by_key[column_key('call', f'count.{endpoint}')])[tick])
+                if not count:
+                    continue
+                status = int(self.values(self.by_key[column_key('call', f'status.{endpoint}')])[tick])
+                arguments = []
+                for direction in ('in', 'out'):
+                    for name, column in self._arguments.get((direction, endpoint), ()):
+                        sample = self.sample(column, tick)
+                        value = 'unavailable' if sample.raw is None else sample.text or number_text(sample.physical)
+                        arguments.append((name, direction, value))
+                result.append(Call(endpoint, client['instance'], service['name'], count, status, tuple(arguments)))
+        return result
+
+    # -- connections ------------------------------------------------------------------
+
+    def writer(self, name):
+        return self.signals[name]['writer']
+
+    def readers(self, name):
+        return list(dict.fromkeys(self.signals[name]['readers']))
+
+    def feeders(self, instance):
+        """What a component reads as {source: [column, ...]}.
+
+        A source is a component, None for an external input, IRVS for its own inter-runnable variables, or
+        'service NAME' for the results of its calls.
+        """
+        result = {}
+        for signal in self.composition['signals']:
+            if instance in signal['readers']:
+                result.setdefault(signal['writer'], []).extend(
+                    self.by_key[column_key('signal', name)] for name in signal['columns'])
+        irvs = [self.by_key[column_key('irv', irv['column'])] for irv in self.composition['irvs']
+                if irv['instance'] == instance]
+        if irvs:
+            result[IRVS] = irvs
+        for service in self.composition['services']:
+            for client in service['clients']:
+                if client['instance'] != instance:
+                    continue
+                prefix = f'out.{client["endpoint"]}.'
+                outputs = [column for column in self.columns if column.kind == 'call' and column.name.startswith(prefix)]
+                if outputs:
+                    source = service['server'] or f'service {service["name"]}'
+                    result.setdefault(source, []).extend(outputs)
+        return result
+
+    def consumers(self, instance, only=None):
+        """Who reads what a component writes, as {reader: [column, ...]}; None is an external output.
+
+        instance None stands for the external inputs. only limits the result to one signal.
+        """
+        result = {}
+        for signal in self.composition['signals']:
+            if signal['writer'] != instance or (only and signal['name'] != only):
+                continue
+            columns = [self.by_key[column_key('signal', name)] for name in signal['columns']]
+            for reader in list(dict.fromkeys(signal['readers'])) or [None]:
+                result.setdefault(reader, []).extend(columns)
+        return result
+
+    def upstream(self, name):
+        """What the writer of a signal reads, including its inter-runnable variables; empty for an input."""
+        writer = self.writer(name)
+        return {} if writer is None else self.feeders(writer)
+
+    def downstream(self, name):
+        return self.consumers(self.writer(name), only=name)
+
+    # -- the signal list --------------------------------------------------------------
+
+    def tree(self):
+        """[(group title, [(subgroup title, [column, ...]), ...]), ...] for the signal list."""
+        result = []
+        for instance in self.composition['components']:
+            groups = {INPUTS: [], OUTPUTS: [], IRVS: [], CALLS: []}
+            for signal in self.composition['signals']:
+                columns = [self.by_key[column_key('signal', name)] for name in signal['columns']]
+                if instance in signal['readers']:
+                    groups[INPUTS].extend(columns)
+                if signal['writer'] == instance:
+                    groups[OUTPUTS].extend(columns)
+            groups[IRVS] = [column for column in self.columns if column.kind == 'irv' and column.writer == instance]
+            groups[CALLS] = [column for column in self.columns if column.kind == 'call' and column.writer == instance]
+            result.append((instance, [(title, columns) for title, columns in groups.items() if columns]))
+        for title, kind in (('Stub responses', 'stub'), ('Logged only', 'logged')):
+            columns = [column for column in self.columns if column.kind == kind]
+            if columns:
+                result.append((title, [('', columns)]))
+        return result

@@ -158,3 +158,5 @@ class ProjectCode:
     model: dict | None = None
     # (C storage, C variable that says whether it holds a value) of every recorded column of the model.
     records: list[tuple[str, str | None]] = field(default_factory=list)
+    # Comparison tolerances of expected fields from the policy file.
+    tolerances: dict = field(default_factory=dict)

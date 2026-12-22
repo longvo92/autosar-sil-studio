@@ -130,7 +130,8 @@ def arxml_files(project, cfg):
             yield path
 
 
-def input_hash(project, work, settings):
+def input_files(project, work, settings):
+    """Return the files that decide what is generated and built."""
     files = {project}
     cfg = read_json(project)
     if settings['policy']:
@@ -154,7 +155,11 @@ def input_hash(project, work, settings):
             if header.is_file() and header not in files and work not in header.parents:
                 files.add(header)
                 pending.append(header)
-    return hash_data({str(path): hash_file(path) for path in sorted(files)})
+    return files
+
+
+def input_hash(project, work, settings):
+    return hash_data({str(path): hash_file(path) for path in sorted(input_files(project, work, settings))})
 
 
 def code_hash(directory, files):
@@ -214,7 +219,7 @@ def generate_workspace(project, work, settings):
                    'code': code_hash(candidate, files), 'files': files, 'tick': tick, 'default': default,
                    'assumptions': generated.assumptions, 'quiet': True,
                    # Version 2 of the native runtime takes a warm-up, records values and can end as NOT CHECKED.
-                   'runtime': 2, 'model': generated.model,
+                   'runtime': 2, 'model': generated.model, 'tolerances': generated.tolerances,
                    'fields': [[name, asdict(field)] for name, field in generated.fields.items()],
                    'groups': [group_state(group) for group in generated.groups]}
         generation = hash_data(payload)

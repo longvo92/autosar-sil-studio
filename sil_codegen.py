@@ -45,10 +45,30 @@ def generate_legacy(cfg, path):
                        [Event(fn, period) for fn, period in tasks])
 
 
-def load_manifest(path, inputs=None):
-    """Return the resolved manifest; inputs collects the ARXML files that an import reads."""
+def load_manifest(path, inputs=None, details=None):
+    """Return the resolved manifest; inputs collects the ARXML files that an import reads.
+
+    details collects what only the display of a result needs, such as units and enumeration texts.
+    """
     cfg = json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_object)
-    return import_arxml(cfg, path, inputs) if 'arxml' in cfg else cfg
+    return import_arxml(cfg, path, inputs, details) if 'arxml' in cfg else cfg
+
+
+def add_details(model, details):
+    """Attach units, enumeration texts and the scaling of inter-runnable variables to the description."""
+    description = model['description']
+    for signal in description['signals']:
+        signal.update(details.get('signals', {}).get(signal['name'], {}))
+    columns = {column['name']: column for column in model['irv_columns']}
+    for irv in description['irvs']:
+        entry = dict(details.get('irvs', {}).get(irv['column'], {}))
+        if 'scaling' in entry:
+            columns[irv['column']]['scaling'] = entry.pop('scaling')
+        irv.update(entry)
+    for service in description['services']:
+        for client in service['clients']:
+            for argument in client['arguments']:
+                argument.update(details.get('arguments', {}).get(f'{client["endpoint"]}.{argument["name"]}', {}))
 
 
 def cmake_quote(value):
@@ -60,13 +80,21 @@ def cmake_quote(value):
 
 
 def generate_code(path, build, policy=None, cflags=(), ldflags=()):
-    cfg = load_manifest(path)
+    details = {}
+    cfg = load_manifest(path, details=details)
     include_dirs = [folder for folder in explicit_paths(cflags) if folder.is_dir()]
     project = generate_composition(cfg, path, include_dirs) if 'components' in cfg else generate_legacy(cfg, path)
     code, fields = project.code, project.fields
     code[:0] = ['#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)',
                 '#define _CRT_SECURE_NO_WARNINGS', '#endif']
     comparison = policies(policy, fields)
+    project.tolerances = comparison
+    if project.model:
+        add_details(project.model, details)
+        # Where the record holds the value that each expected field compares.
+        positions = {storage: index for index, (storage, _) in enumerate(project.records)}
+        project.model['expected'] = {name: positions[field.storage] for name, field in fields.items()
+                                     if name.startswith('expect.')}
     periods = [event.period for event in project.events if event.period is not None]
     offsets = [event.offset for event in project.events]
     tick = math.gcd(*periods, *offsets) or 1
@@ -101,10 +129,12 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
                  '    uint8_t width;', f'}} {runtime_prefix}Record;',
                  f'static const {runtime_prefix}Record {runtime_prefix}records[] = {{'])
     record_size = 0
-    for column, (storage, available) in zip(project.model['columns'] if project.model else [], project.records):
+    columns = [*project.model['columns'], *project.model['irv_columns']] if project.model else []
+    for column, (storage, available) in zip(columns, project.records):
         available = f'&{available}' if available else 'NULL'
         code.append(f'    {{ &{storage}, {available}, {column["width"]}u }},')
         record_size += column['width']
+    for column in project.model['columns'] if project.model else []:
         kind = 'expect.' if column['kind'] != 'stub' else ''
         column['tolerance'] = comparison.get(kind + column['name'], 0)
     code += ['    { NULL, NULL, 0u }', '};', f'#define {runtime_prefix}RECORD_SIZE {record_size or 1}u',

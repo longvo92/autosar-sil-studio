@@ -2,6 +2,7 @@
 
 The definitions file has the format of CAN Toolbox; its reader is vendored below vendor/. A tick takes the last
 sample at or before its time. Everything that is held, limited, skipped or not judged is listed with the run.
+Output rows are decoded to their own time stamps for display; they are never judged.
 """
 from array import array
 from contextlib import closing, contextmanager
@@ -135,6 +136,15 @@ def milliseconds(microseconds):
     return f'{microseconds / 1000:.10g} ms'
 
 
+def model_value(element, function, value):
+    """The value of a CAN physical value in model units: the value map, then the formula."""
+    for can_value, mapped in element.value_map:
+        if abs(value - can_value) <= 1e-9:
+            value = mapped
+            break
+    return function(value) if function else value
+
+
 class Input:
     """One external input of the composition and where its value comes from."""
 
@@ -153,12 +163,7 @@ class Input:
 
     def convert(self, value):
         check(math.isfinite(value), f'receives the value {value}, which is not finite')
-        for can_value, model_value in self.element.value_map:
-            if abs(value - can_value) <= 1e-9:
-                value = model_value
-                break
-        if self.function:
-            value = self.function(value)
+        value = model_value(self.element, self.function, value)
         if self.type == 'float32' and self.scaling is None:
             return float32_number(value), False
         # The shortest decimal text of the float is the value that was meant, so that halves stay halves.
@@ -191,7 +196,7 @@ def external_inputs(definitions, functions, signals, problems):
         for element in interface.elements:
             name = f'{interface.name}_{element.name}'
             if interface.side == 'output':
-                outputs.append(name)
+                outputs.append((name, element, functions.get(element.formula)))
                 continue
             label = f'Input {interface.name}.{element.name}'
             signal = signals.get(name)
@@ -253,9 +258,9 @@ class Unit:
         return f'{self.message.name} (0x{self.message.frame_id:X}) of {self.file}{channel}'
 
 
-def candidates(inputs, databases, problems):
-    """Return {input name: [(unit, signal name)]} for every input that reads CAN."""
-    units, result = {}, {}
+def candidates(inputs, databases, problems, label_kind='Input', units=None):
+    """Return {name: [(unit, signal name)]} for every input or output that reads CAN."""
+    units, result = {} if units is None else units, {}
     for name, item in inputs.items():
         element = item.element
         if not element.can_signal:
@@ -276,7 +281,7 @@ def candidates(inputs, databases, problems):
                     if identity not in found:
                         unit = units.setdefault(key, Unit(file, channel, message))
                         found[identity] = unit, signal.name
-        label = f'Input {name}'
+        label = f'{label_kind} {name}'
         if element.message and not messages_found:
             problems.add(f'{label}: no DBC has a message {element.message}')
         elif not signals_found:
@@ -375,6 +380,53 @@ def select_sources(chosen, problems):
     return selected
 
 
+class Output:
+    """One logged output: the CAN signal of an output row."""
+
+    def __init__(self, name, element, function):
+        self.name, self.element, self.function = name, element, function
+
+
+def logged_series(output, samples, first, start, last_tick_us, notes):
+    """Return the samples of one logged output within the run, in model units, or None without any."""
+    times, values = samples
+    relative = [round((stamp - first) * 1_000_000) - start * 1000 for stamp in times]
+    series, failed, reason = [], 0, ''
+    for index in sorted(range(len(relative)), key=relative.__getitem__):
+        if 0 <= relative[index] <= last_tick_us:
+            try:
+                value = float(model_value(output.element, output.function, values[index]))
+                check(math.isfinite(value), f'the value {value} is not finite')
+            except ValueError as exc:
+                failed, reason = failed + 1, reason or str(exc)
+                continue
+            series.append((relative[index] / 1000, value))
+    if failed:
+        notes.append(f'logged output {output.name}: {failed} samples cannot be converted: {reason}')
+    if not series:
+        notes.append(f'logged output {output.name} has no sample in the log')
+        return None
+    return series
+
+
+def held_spans(times_us, end_us, tick_us):
+    """The spans in ms in which a value is held because its samples are missing.
+
+    That is the time before the first sample, and a gap of more than three usual sample periods. The usual period
+    needs three samples; times_us are sorted and may start before 0.
+    """
+    if not times_us or times_us[0] >= end_us:
+        return [[0, end_us / 1000]]
+    spans = [(0, times_us[0])] if times_us[0] > 0 else []
+    if len(times_us) >= 3:
+        gaps = [later - earlier for earlier, later in zip(times_us, times_us[1:])]
+        usual = sorted(gaps)[len(gaps) // 2]
+        limit = max(3 * usual, usual + tick_us)
+        spans += [(max(earlier + usual, 0), min(later, end_us))
+                  for earlier, later in zip(times_us, [*times_us[1:], end_us]) if later - earlier > limit]
+    return [[start / 1000, stop / 1000] for start, stop in spans if stop > start]
+
+
 def read_spec(scenario, spec):
     keys(spec, ('log', 'dbc', 'signals'), ('start_ms', 'duration_ms', 'warmup_ms'))
     check(isinstance(spec['log'], str) and isinstance(spec['signals'], str), 'log and signals must be file names')
@@ -404,8 +456,16 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick):
         problems.add(f'Service {service} has no response; add it to "responses" or "default" of the project')
     inputs, outputs = external_inputs(definitions, functions, signals, problems)
     databases, dbc_paths = dbc_entries(scenario, spec['dbc'], problems)
-    chosen = candidates(inputs, databases, problems)
-    first, last, samples = read_log(log, chosen)
+    units_of_dbc = {}
+    chosen = candidates(inputs, databases, problems, units=units_of_dbc)
+    # What cannot be found on the output side is listed with the run and never an error.
+    shown, missing = {}, Problems()
+    for name, element, function in outputs:
+        if element.can_signal:
+            shown.setdefault(name, Output(name, element, function))
+    chosen_outputs = candidates(shown, databases, missing, 'logged output', units_of_dbc)
+    first, last, samples = read_log(log, {**{('input', name): entries for name, entries in chosen.items()},
+                                          **{('output', name): entries for name, entries in chosen_outputs.items()}})
     selected = select_sources(chosen, problems)
 
     end = round((last - first) * 1_000_000) - start * 1000
@@ -416,7 +476,8 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick):
     check(count <= LAST_TICK_MS // tick + 1, 'The log is too long for the replay time')
     last_tick = (count - 1) * tick * 1000
 
-    notes, columns, changes = [], {}, {}
+    notes, columns, changes, held = [], {}, {}, {}
+    end_us, tick_us = count * tick * 1000, tick * 1000
     # Columns follow the order of the composition, so that equal scenarios give equal datasets.
     for name, signal in model['signals']:
         item = inputs.get(name)
@@ -436,6 +497,9 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick):
             times, values = samples[selected[name]]
             relative = [round((stamp - first) * 1_000_000) - start * 1000 for stamp in times]
             order = sorted(range(len(relative)), key=relative.__getitem__)
+            spans = held_spans([relative[index] for index in order if relative[index] <= last_tick], end_us, tick_us)
+            if spans:
+                held[column] = spans
             columns[column] = item.initial
             limited_count, limited_first, first_used = 0, None, None
             for index in order:
@@ -473,11 +537,24 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick):
         if len(unit.channels) > 1:
             notes.append(f'message {unit.message.name} of {unit.file} is on channels '
                          f'{", ".join(map(str, sorted(unit.channels)))}; the samples of all of them are used')
-    notes.extend(f'logged output {name} is not judged' for name in outputs)
+    notes.extend(f'logged output {name} is not judged' for name, _, _ in outputs)
+    notes.extend(missing.found)
+    logged = []
+    for name, entries in chosen_outputs.items():
+        active = [entry for entry in entries if entry[0].frames]
+        if len(active) > 1:
+            notes.append(f'logged output {name}: several messages with its CAN signal are in the log; not shown')
+            continue
+        unit, signal = (active or entries)[0]
+        series = logged_series(shown[name], samples[unit, signal], first, start, last_tick, notes)
+        if series:
+            logged.append({'name': name, 'signal': name if name in signals else None,
+                           'source': f'{unit.message.name}.{signal}', 'times': [time for time, _ in series],
+                           'values': [value for _, value in series]})
 
     write_rows(dataset, fields, columns, changes, count)
     files = {'log': [log], 'dbc': dbc_paths, 'definitions': [definitions_path]}
-    return ScenarioData(list(columns), count, warmup, False, notes, files, log=True)
+    return ScenarioData(list(columns), count, warmup, False, notes, files, log=True, logged=logged, held=held)
 
 
 def write_rows(dataset, fields, columns, changes, count):

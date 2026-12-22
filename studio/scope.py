@@ -1,0 +1,783 @@
+"""The scope: one lane per signal with its own value axis, one time axis and two cursors, drawn with pyqtgraph."""
+import json
+import math
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import QMimeData, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QDrag, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from studio.model import CHANGE, MISMATCH, decimate, merge_spans, spans
+
+
+KEYS_MIME = 'application/x-aswsil-keys'
+LANE_MIME = 'application/x-aswsil-lane'
+COLORS = ('#00619f', '#c4440f', '#7e2f8e', '#806000', '#17714f', '#a8195b', '#3a46b0', '#5b5b57')
+AXIS_WIDTH = 96
+RIGHT_MARGIN = 22
+MIN_LANE_HEIGHT = 62
+# Pixel distance within which a drag takes hold of a cursor.
+GRAB = 6
+# Value changes in view above which a line is drawn one pixel wide; Qt strokes wider pens far too slowly then.
+DENSE = 600
+
+
+def light(color, alpha):
+    result = QColor(color)
+    result.setAlpha(alpha)
+    return result
+
+
+class Spans(pg.GraphicsObject):
+    """Ranges of time painted over the whole height of a lane, or as a strip at its bottom."""
+
+    def __init__(self, brush, strip=0):
+        super().__init__()
+        self.brush, self.strip = brush, strip
+        self.pairs = np.empty((0, 2))
+
+    def set_spans(self, pairs):
+        self.pairs = np.asarray(pairs, dtype=float).reshape(-1, 2)
+        self.update()
+
+    def viewRangeChanged(self):
+        self.prepareGeometryChange()
+        self.update()
+
+    def boundingRect(self):
+        return self.viewRect() or QRectF()
+
+    def paint(self, painter, *_):
+        view = self.viewRect()
+        if view is None or not len(self.pairs):
+            return
+        inside = self.pairs[(self.pairs[:, 1] > view.left()) & (self.pairs[:, 0] < view.right())]
+        transform = painter.worldTransform()
+        pixel = 1 / abs(transform.m11()) if transform.m11() else 0
+        painter.save()
+        painter.resetTransform()
+        for start, end in merge_spans(inside, pixel):
+            start, end = max(start, view.left()), min(end, view.right())
+            area = transform.mapRect(QRectF(start, view.top(), end - start, view.height()))
+            # A range shorter than a pixel stays visible.
+            area.setWidth(max(area.width(), 1.5))
+            if self.strip:
+                area.setTop(area.bottom() - self.strip)
+            painter.fillRect(area, self.brush)
+        painter.restore()
+
+
+class TimeAxis(pg.AxisItem):
+    def __init__(self):
+        super().__init__('bottom')
+        self.enableAutoSIPrefix(False)
+        # The labels of the first and last tick may reach over the ends of the axis.
+        self.setStyle(hideOverlappingLabels=24)
+
+    def tickStrings(self, values, scale, spacing):
+        return [f'{value:.10g}' for value in values]
+
+
+class LaneAxis(pg.AxisItem):
+    """The value axis of one lane: numbers, or the texts of an enumeration. Dragging it moves the lane."""
+
+    def __init__(self, scope):
+        super().__init__('left')
+        self.scope, self.enum, self.index = scope, None, 0
+        self.integers = False
+        self.enableAutoSIPrefix(False)
+        self.setWidth(AXIS_WIDTH)
+        self.setStyle(tickTextOffset=4, hideOverlappingLabels=True, maxTickLevel=1)
+
+    def tickValues(self, low, high, size):
+        if not self.enum:
+            levels = super().tickValues(low, high, size)
+            return [(spacing, ticks) for spacing, ticks in levels if spacing >= 1] or levels if self.integers \
+                else levels
+        per_unit = size / (high - low) if high > low else 0
+        chosen = []
+        for value in sorted(self.enum):
+            if low <= value <= high and (not chosen or (value - chosen[-1]) * per_unit >= 13):
+                chosen.append(value)
+        return [(1.0, chosen)]
+
+    def tickStrings(self, values, scale, spacing):
+        if not self.enum:
+            return [f'{value:.10g}' if abs(value) < 1e7 else f'{value:.4g}' for value in values]
+        metrics = self.scope.fontMetrics()
+        return [metrics.elidedText(self.enum.get(int(value), f'{value:g}'), Qt.TextElideMode.ElideRight,
+                                   AXIS_WIDTH - 12) for value in values]
+
+    def mouseDragEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton or not event.isStart():
+            event.ignore()
+            return
+        event.accept()
+        data = QMimeData()
+        data.setData(LANE_MIME, str(self.index).encode())
+        drag = QDrag(self.scope.view)
+        drag.setMimeData(data)
+        drag.exec(Qt.DropAction.MoveAction)
+
+    def wheelEvent(self, event):
+        # The wheel over the axis scrolls the lanes; over the plot it zooms.
+        event.ignore()
+
+
+class LaneViewBox(pg.ViewBox):
+    """Mouse handling of one lane; the scope owns the time range and the cursors."""
+
+    def __init__(self, scope):
+        super().__init__(enableMenu=False)
+        self.scope, self.lane, self._drag = scope, None, None
+        self.setMouseEnabled(x=False, y=False)
+        self.disableAutoRange()
+
+    def _time(self, position):
+        return self.mapSceneToView(position).x()
+
+    def mouseClickEvent(self, event):
+        event.accept()
+        if event.button() == Qt.MouseButton.LeftButton:
+            tick = self.scope.run_data.tick_at(self._time(event.scenePos()))
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.scope.set_second(tick)
+            else:
+                self.scope.set_cursor(tick)
+        elif event.button() == Qt.MouseButton.RightButton:
+            self.scope.lane_menu(self.lane, event.screenPos().toPoint())
+
+    def mouseDragEvent(self, event, axis=None):
+        if event.button() != Qt.MouseButton.LeftButton:
+            event.ignore()
+            return
+        event.accept()
+        scope = self.scope
+        if event.isStart():
+            start = self._time(event.buttonDownScenePos())
+            if scope.zoom_box.isChecked() or event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self._drag = 'box'
+            else:
+                self._drag = scope.cursor_near(start, self.viewPixelSize()[0] * GRAB) or 'pan'
+        if self._drag == 'box':
+            if event.isFinish():
+                self.rbScaleBox.hide()
+                first = self.mapSceneToView(event.buttonDownScenePos())
+                last = self.mapSceneToView(event.scenePos())
+                scope.zoom_box_to(self.lane, sorted((first.x(), last.x())), sorted((first.y(), last.y())))
+            else:
+                self.updateScaleBox(event.buttonDownPos(), event.pos())
+        elif self._drag == 'pan':
+            shift = self._time(event.lastScenePos()) - self._time(event.scenePos())
+            scope.set_x_range(scope.x_range[0] + shift, scope.x_range[1] + shift)
+        else:
+            tick = scope.run_data.tick_at(self._time(event.scenePos()))
+            (scope.set_cursor if self._drag == 'a' else scope.set_second)(tick)
+
+    def wheelEvent(self, event, axis=None):
+        event.accept()
+        self.scope.zoom_at(self._time(event.scenePos()), 0.8 ** (event.delta() / 120))
+
+
+class ScopeView(pg.GraphicsLayoutWidget):
+    """The lanes; signals from the list and lanes can be dropped onto them."""
+
+    def __init__(self, scope):
+        super().__init__()
+        self.scope = scope
+        self.setAcceptDrops(True)
+        self.ci.setContentsMargins(0, 0, RIGHT_MARGIN, 0)
+        self.ci.setSpacing(2)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasFormat(KEYS_MIME) or event.mimeData().hasFormat(LANE_MIME):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    dragMoveEvent = dragEnterEvent
+
+    def lane_at(self, position):
+        point = self.mapToScene(position)
+        return next((index for index, lane in enumerate(self.scope.lanes)
+                     if lane.plot.sceneBoundingRect().contains(point)), None)
+
+    def dropEvent(self, event):
+        self.scope.drop(event.mimeData(), self.lane_at(event.position().toPoint()))
+        event.acceptProposedAction()
+
+
+class Lane:
+    def __init__(self, scope, index, columns, y_range=None):
+        self.columns = columns
+        # A range that the user chose with the zoom box; None fits the whole run.
+        self.y_range = y_range
+        self.axis = LaneAxis(scope)
+        self.axis.index = index
+        self.box = LaneViewBox(scope)
+        self.box.lane = self
+        bottom = pg.AxisItem('bottom')
+        bottom.setStyle(showValues=False, tickLength=0)
+        bottom.setHeight(1)
+        self.plot = pg.PlotItem(viewBox=self.box, axisItems={'left': self.axis, 'bottom': bottom})
+        self.plot.hideButtons()
+        self.plot.showGrid(x=True, y=True, alpha=0.18)
+        # The axes draw the grid; below the view box it stays behind the lines.
+        self.axis.setZValue(-200)
+        bottom.setZValue(-200)
+        self.plot.setContentsMargins(0, 0, 0, 0)
+        self.curves = []
+        self.scatters = []
+        # Points of values that exist in single ticks only, such as the arguments of a call.
+        self.dots = []
+        self.cursors = []
+        self.legend = None
+
+
+class Scope(QWidget):
+    cursor_changed = Signal()
+    lanes_changed = Signal()
+    column_picked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.run_data = None
+        self.lanes = []
+        self.x_range = (0.0, 1.0)
+        self.cursor, self.second = 0, None
+        self.physical = True
+        self.view = ScopeView(self)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.view)
+        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        # Without lanes the plot area says how to get one; it still takes drops.
+        self.empty = QLabel('No signal is plotted.\nCheck signals in the list on the left, or drag one here.',
+                            self.scroll)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.empty.setStyleSheet('color: #454542; font-size: 11pt;')
+        self.empty.hide()
+
+        self.ruler = pg.PlotWidget(axisItems={'bottom': TimeAxis()})
+        self.ruler.setFixedHeight(34)
+        self.ruler.setMouseEnabled(x=False, y=False)
+        self.ruler.hideButtons()
+        item = self.ruler.getPlotItem()
+        item.setContentsMargins(0, 0, 0, 0)
+        left = item.getAxis('left')
+        left.setWidth(AXIS_WIDTH)
+        left.setStyle(showValues=False, tickLength=0)
+        left.setPen(pg.mkPen(None))
+        item.getViewBox().setMaximumHeight(1)
+        item.getViewBox().disableAutoRange()
+        self.ruler_label = pg.TextItem('time, ms', color='#5c5c59', anchor=(0, 0))
+        self.ruler_label.setParentItem(item)
+        self.ruler_label.setPos(8, 10)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(6, 3, 6, 3)
+        self.fit_button = self._button('Fit', 'Show the whole run (F)', self.fit)
+        self.fit_cursors_button = self._button('Fit cursors', 'Show the range between the cursors (C)',
+                                               self.fit_cursors)
+        self.zoom_box = self._button('Zoom box', 'Drag a rectangle to zoom (Z); Shift+drag does the same', None, True)
+        self.second_button = self._button('Cursor B', 'Second cursor for differences (B); Ctrl+click sets it', None,
+                                          True)
+        self.second_button.toggled.connect(self._toggle_second)
+        self.units = QComboBox()
+        self.units.addItems(['Physical', 'Raw'])
+        self.units.setToolTip('Values in physical units or as the raw numbers of the code')
+        self.units.currentIndexChanged.connect(lambda index: self.set_physical(index == 0))
+        self.readout = QLabel()
+        self.readout.setTextFormat(Qt.TextFormat.PlainText)
+        self.readout.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        for widget in (self.fit_button, self.fit_cursors_button, self.zoom_box, self.second_button, self.units):
+            bar.addWidget(widget)
+        bar.addWidget(self.readout, 1)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(bar)
+        layout.addWidget(self.scroll, 1)
+        layout.addWidget(self.ruler)
+        self.empty_hint = pg.TextItem('', color='#5c5c59')
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        for keys, action in (('F', self.fit), ('C', self.fit_cursors), ('Z', self.zoom_box.toggle),
+                             ('B', self.second_button.toggle), ('Left', lambda: self.step(-1)),
+                             ('Right', lambda: self.step(1)), ('Shift+Left', lambda: self.step(-10)),
+                             ('Shift+Right', lambda: self.step(10))):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(action)
+        self.view.ci.geometryChanged.connect(self.update_curves)
+        self.view.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+
+    def _button(self, text, tip, action, checkable=False):
+        button = QToolButton()
+        button.setText(text)
+        button.setToolTip(tip)
+        button.setCheckable(checkable)
+        button.setAutoRaise(True)
+        if action:
+            button.clicked.connect(lambda: action())
+        return button
+
+    # -- lanes ------------------------------------------------------------------------
+
+    def set_run(self, run, lanes, x_range=None, cursor=0):
+        """Show a result with lanes given as lists of column keys; unknown keys are left out."""
+        self.run_data = run
+        self.lanes = []
+        self.cursor = int(min(max(cursor, 0), run.ticks - 1)) if run else 0
+        self.second = None
+        self.second_button.blockSignals(True)
+        self.second_button.setChecked(False)
+        self.second_button.blockSignals(False)
+        if run:
+            low, high = x_range or (0, run.duration_ms)
+            if not (0 <= low < high <= run.duration_ms):
+                low, high = 0, run.duration_ms
+            self.x_range = (float(low), float(high))
+        self._rebuild([[run.by_key[key] for key in lane if key in run.by_key] for lane in lanes] if run else [])
+
+    def clear(self):
+        self.set_run(None, [])
+
+    def lane_keys(self):
+        return [[column.key for column in lane.columns] for lane in self.lanes]
+
+    def shown_columns(self):
+        return [column for lane in self.lanes for column in lane.columns]
+
+    def lane_of(self, key):
+        return next((index for index, lane in enumerate(self.lanes)
+                     if any(column.key == key for column in lane.columns)), None)
+
+    def add_column(self, key, lane=None, at_top=False):
+        """Add one column as its own lane, or into the lane with the given position."""
+        if self.run_data is None or key not in self.run_data.by_key or self.lane_of(key) is not None:
+            return
+        column = self.run_data.by_key[key]
+        content = [list(item.columns) for item in self.lanes]
+        ranges = [item.y_range for item in self.lanes]
+        if lane is None:
+            content.insert(0 if at_top else len(content), [column])
+            ranges.insert(0 if at_top else len(ranges), None)
+        else:
+            content[lane].append(column)
+            ranges[lane] = None
+        self._rebuild(content, ranges)
+
+    def remove_column(self, key):
+        content = [[column for column in lane.columns if column.key != key] for lane in self.lanes]
+        self._rebuild(content, [lane.y_range for lane in self.lanes])
+
+    def remove_lane(self, index):
+        content = [list(lane.columns) for lane in self.lanes]
+        ranges = [lane.y_range for lane in self.lanes]
+        del content[index], ranges[index]
+        self._rebuild(content, ranges)
+
+    def merge(self, source, target):
+        """Put the signals of one lane into another one."""
+        if source == target or source is None or target is None:
+            return
+        content = [list(lane.columns) for lane in self.lanes]
+        ranges = [lane.y_range for lane in self.lanes]
+        content[target] += content[source]
+        ranges[target] = None
+        content[source] = []
+        self._rebuild(content, ranges)
+
+    def split(self, index):
+        content = [list(lane.columns) for lane in self.lanes]
+        ranges = [lane.y_range for lane in self.lanes]
+        columns = content[index]
+        content[index:index + 1] = [[column] for column in columns]
+        ranges[index:index + 1] = [None] * len(columns)
+        self._rebuild(content, ranges)
+
+    def move_lane(self, index, delta):
+        target = index + delta
+        if not 0 <= target < len(self.lanes):
+            return
+        content = [list(lane.columns) for lane in self.lanes]
+        ranges = [lane.y_range for lane in self.lanes]
+        content.insert(target, content.pop(index))
+        ranges.insert(target, ranges.pop(index))
+        self._rebuild(content, ranges)
+
+    def drop(self, data, target):
+        """A drop of signals from the list, or of a lane, onto a lane or the empty area."""
+        if data.hasFormat(LANE_MIME):
+            source = int(bytes(data.data(LANE_MIME)).decode())
+            if target is None:
+                self.move_lane(source, len(self.lanes) - 1 - source)
+            else:
+                self.merge(source, target)
+        elif data.hasFormat(KEYS_MIME):
+            for key in json.loads(bytes(data.data(KEYS_MIME)).decode()):
+                current = self.lane_of(key)
+                if current is not None:
+                    if target is None or current == target:
+                        continue
+                    self.remove_column(key)
+                    if current < target and len(self.lanes) <= target:
+                        target -= 1
+                lane = target if target is not None and target < len(self.lanes) else None
+                self.add_column(key, lane)
+
+    def lane_menu(self, lane, position):
+        index = self.lanes.index(lane)
+        menu = QMenu(self)
+        menu.addAction('Move up', lambda: self.move_lane(index, -1)).setEnabled(index > 0)
+        menu.addAction('Move down', lambda: self.move_lane(index, 1)).setEnabled(index < len(self.lanes) - 1)
+        menu.addAction('Merge into the lane above', lambda: self.merge(index, index - 1)).setEnabled(index > 0)
+        menu.addAction('Separate the signals', lambda: self.split(index)).setEnabled(len(lane.columns) > 1)
+        for column in lane.columns:
+            menu.addAction(f'Connections of {column.label}', lambda key=column.key: self.column_picked.emit(key))
+        menu.addSeparator()
+        for column in lane.columns:
+            menu.addAction(f'Remove {column.label}', lambda key=column.key: self.remove_column(key))
+        menu.popup(position)
+
+    def _rebuild(self, content, ranges=None):
+        ranges = ranges or [None] * len(content)
+        self.view.ci.clear()
+        # Removed lanes are deleted by Qt now; left to the garbage collector, their items crash at shutdown.
+        for lane in self.lanes:
+            lane.box.lane = None
+            lane.plot.deleteLater()
+        self.lanes = []
+        run = self.run_data
+        for columns, y_range in zip(content, ranges):
+            if not columns:
+                continue
+            lane = Lane(self, len(self.lanes), columns, y_range)
+            self.view.ci.addItem(lane.plot, row=len(self.lanes), col=0)
+            self.lanes.append(lane)
+            self._fill(lane)
+        self.view.setMinimumHeight(len(self.lanes) * MIN_LANE_HEIGHT)
+        # The whole widget is hidden without lanes: a hidden axis would give up its width and lose the alignment.
+        self.ruler.setVisible(run is not None and bool(self.lanes))
+        self.empty.setGeometry(self.scroll.rect())
+        self.empty.setVisible(run is not None and not self.lanes)
+        self._apply_range()
+        self.view.ci.layout.activate()
+        self.update_curves()
+        self._update_cursors()
+        self.lanes_changed.emit()
+
+    def _fill(self, lane):
+        """Create the items of one lane; update_curves gives them their points."""
+        run, plot = self.run_data, lane.plot
+        warmup = Spans(QBrush(QColor(120, 120, 115, 110), Qt.BrushStyle.BDiagPattern))
+        warmup.set_spans([(0, min(run.warmup_ms, run.duration_ms))] if run.warmup_ms else [])
+        items = [(warmup, -30)]
+        held = [span for column in lane.columns for span in run.held(column)]
+        strip = Spans(QBrush(QColor(214, 150, 0, 200)), strip=4)
+        strip.set_spans(sorted(held))
+        items.append((strip, -20))
+        for kind, color in ((CHANGE, QColor(232, 138, 0, 60)), (MISMATCH, QColor(196, 36, 24, 55))):
+            ticks = [run.marked_ticks(column, kind) for column in lane.columns]
+            shade = Spans(QBrush(color))
+            shade.set_spans(spans(np.unique(np.concatenate(ticks))) * run.tick_ms)
+            items.append((shade, -25))
+        lane.shades = {'warmup': warmup, 'held': strip, CHANGE: items[2][0], MISMATCH: items[3][0]}
+        for item, z in items:
+            item.setZValue(z)
+            plot.addItem(item, ignoreBounds=True)
+
+        base = run.columns.index(lane.columns[0]) if lane.columns else 0
+        lane.curves, lane.scatters, lane.dots, parts = [], [], [], []
+        units = {column.unit for column in lane.columns if column.unit}
+        for slot, column in enumerate(lane.columns):
+            color = COLORS[(lane.axis.index + slot) % len(COLORS)] if len(lane.columns) == 1 else \
+                COLORS[(base + slot) % len(COLORS)]
+            column_color = QColor(color)
+            # (role, values, pen, pen of a dense line, z)
+            styles = (('expected', run.expected, pg.mkPen(light(color, 80), width=5),
+                       pg.mkPen(light(color, 110), width=1), 1),
+                      ('baseline', run.baseline, pg.mkPen(light('#222222', 190), width=1,
+                                                          style=Qt.PenStyle.DashLine),
+                       pg.mkPen(light('#222222', 150), width=1, style=Qt.PenStyle.DotLine), 4),
+                      ('actual', run.series, pg.mkPen(column_color, width=1.6), pg.mkPen(column_color, width=1), 3))
+            for role, source, pen, thin, z in styles:
+                data = source(column, self.physical)
+                if data is None:
+                    continue
+                curve = pg.PlotCurveItem(pen=pen, connect='finite')
+                curve.pens, curve.dense = (pen, thin), False
+                curve.setZValue(z)
+                plot.addItem(curve, ignoreBounds=True)
+                lane.curves.append((role, column, data, curve))
+                if np.isnan(data).any():
+                    symbol, size, color_ = {'expected': ('o', 9, light(color, 90)), 'baseline': ('x', 8, '#333333'),
+                                            'actual': ('o', 4, column_color)}[role]
+                    dots = pg.ScatterPlotItem(symbol=symbol, size=size, pen=pg.mkPen(color_), brush=pg.mkBrush(color_),
+                                              pxMode=True)
+                    dots.setZValue(z)
+                    plot.addItem(dots, ignoreBounds=True)
+                    ticks = np.flatnonzero(np.isfinite(data))
+                    lane.dots.append((ticks * run.tick_ms, data[ticks], dots))
+            logged = run.logged(column, self.physical)
+            if logged is not None:
+                scatter = pg.ScatterPlotItem(size=6, pen=pg.mkPen(column_color), brush=pg.mkBrush('#ffffff'),
+                                             pxMode=True)
+                scatter.setZValue(5)
+                plot.addItem(scatter, ignoreBounds=True)
+                lane.scatters.append((column, logged, scatter))
+            label = f'{column.label}'
+            unit = f' [{column.unit}]' if column.unit and self.physical else ''
+            parts.append(f'<span style="color:{color};font-weight:600">&#9632; {escape(label + unit)}</span>')
+        lane.colors = {column.key: COLORS[(lane.axis.index + slot) % len(COLORS)] if len(lane.columns) == 1
+                       else COLORS[(base + slot) % len(COLORS)] for slot, column in enumerate(lane.columns)}
+        roles = {role for role, *_ in lane.curves}
+        keys = [text for role, text in (('expected', 'thick: expected'), ('baseline', 'dashed: baseline'))
+                if role in roles]
+        if lane.scatters:
+            keys.append('points: logged')
+        if keys:
+            parts.append(f'<span style="color:#5c5c59">{", ".join(keys)}</span>')
+        lane.legend_text = ' &nbsp; '.join(parts)
+        lane.legend = pg.TextItem(html=f'<div>{lane.legend_text}</div>', fill=pg.mkBrush(255, 255, 255, 215))
+        lane.legend.textItem.document().setDocumentMargin(1)
+        lane.legend.updateTextPos()
+        lane.legend.setParentItem(lane.box)
+        lane.legend.setPos(3, 0)
+        lane.legend.setZValue(20)
+        lane.units = units
+
+        lane.axis.integers = all(not column.is_float and not (column.scaled and self.physical)
+                                 for column in lane.columns)
+        enums = [column.enum for column in lane.columns]
+        lane.axis.enum = enums[0] if enums[0] and all(enum == enums[0] for enum in enums) \
+            and not any(column.scaled for column in lane.columns) else None
+
+        lane.cursors = []
+        for style, color in ((Qt.PenStyle.SolidLine, '#111111'), (Qt.PenStyle.DashLine, '#0a7a3d')):
+            line = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(color, width=1, style=style))
+            line.setZValue(10)
+            plot.addItem(line, ignoreBounds=True)
+            lane.cursors.append(line)
+
+    def lane_extent(self, lane):
+        """The smallest and largest value that a lane shows anywhere in the run."""
+        low, high = math.inf, -math.inf
+        arrays = [data for _, _, data, _ in lane.curves] + [logged[1] for _, logged, _ in lane.scatters]
+        for data in arrays:
+            finite = data[np.isfinite(data)]
+            if len(finite):
+                low, high = min(low, float(finite.min())), max(high, float(finite.max()))
+        return (low, high) if low <= high else (0.0, 1.0)
+
+    def _y_range(self, lane):
+        if lane.y_range:
+            return lane.y_range
+        low, high = self.lane_extent(lane)
+        height = max(lane.box.height(), MIN_LANE_HEIGHT - 8)
+        if lane.axis.enum:
+            if set(lane.axis.enum) <= {0, 1}:
+                low, high = min(low, 0), max(high, 1)
+            low, high = low - 0.35, high + 0.35
+        elif low == high:
+            margin = max(abs(low) * 0.1, 1.0)
+            low, high = low - margin, high + margin
+        else:
+            margin = (high - low) * 0.08
+            low, high = low - margin, high + margin
+        # Room for the legend above the highest value.
+        fraction = min((lane.legend.boundingRect().height() + 3) / height, 0.45)
+        return low, high + (high - low) * fraction / (1 - fraction)
+
+    # -- time range -------------------------------------------------------------------
+
+    def set_x_range(self, low, high):
+        if self.run_data is None:
+            return
+        duration, tick = self.run_data.duration_ms, self.run_data.tick_ms
+        width = min(max(high - low, 4 * tick), duration)
+        low = min(max(low, 0), duration - width)
+        self.x_range = (float(low), float(low + width))
+        self._apply_range()
+        self.update_curves()
+
+    def _apply_range(self):
+        for lane in self.lanes:
+            lane.box.setXRange(*self.x_range, padding=0)
+        if self.run_data is not None:
+            self.ruler.getPlotItem().getViewBox().setXRange(*self.x_range, padding=0)
+        bar = self.scroll.verticalScrollBar()
+        extra = bar.sizeHint().width() if bar.maximum() > 0 else 0
+        self.ruler.getPlotItem().setContentsMargins(0, 0, RIGHT_MARGIN + extra, 0)
+
+    def zoom_at(self, time, factor):
+        low, high = self.x_range
+        width = high - low
+        duration, tick = self.run_data.duration_ms, self.run_data.tick_ms
+        new = min(max(width * factor, 4 * tick), duration)
+        share = (time - low) / width if width else 0.5
+        self.set_x_range(time - share * new, time - share * new + new)
+
+    def zoom_box_to(self, lane, times, values):
+        if values[1] > values[0]:
+            lane.y_range = tuple(values)
+        self.set_x_range(*times)
+
+    def fit(self):
+        if self.run_data is None:
+            return
+        for lane in self.lanes:
+            lane.y_range = None
+        self.set_x_range(0, self.run_data.duration_ms)
+
+    def fit_cursors(self):
+        if self.run_data is None or self.second is None or self.second == self.cursor:
+            return
+        low, high = sorted((self.cursor, self.second))
+        self.set_x_range(self.run_data.time_ms(low), self.run_data.time_ms(high))
+
+    def center_on(self, tick):
+        """Bring a tick into view with its surroundings."""
+        run = self.run_data
+        width = self.x_range[1] - self.x_range[0]
+        width = min(width, 200 * run.tick_ms)
+        self.set_x_range(run.time_ms(tick) - width / 2, run.time_ms(tick) + width / 2)
+
+    def update_curves(self):
+        run = self.run_data
+        if run is None:
+            return
+        low, high = self.x_range
+        start = max(int(low // run.tick_ms) - 1, 0)
+        stop = min(int(math.ceil(high / run.tick_ms)) + 1, run.ticks)
+        # The drawn ticks reach past both ends of the view. A bin must not be wider than a screen pixel, or the
+        # columns of a dense line would leave gaps.
+        share = (stop - start) * run.tick_ms / (high - low)
+        for lane in self.lanes:
+            pixels = lane.box.width() * max(self.view.devicePixelRatioF(), 1)
+            bins = int(math.ceil(pixels * share)) + 2 if pixels else 1000
+            # The transform is updated now and not only during the next paint, which would leave the items out of it.
+            lane.box.setYRange(*self._y_range(lane), padding=0)
+            lane.box.updateMatrix()
+            for _, _, data, curve in lane.curves:
+                ticks, values = decimate(data, start, stop, bins)
+                dense = bool(np.count_nonzero(np.diff(values)) > DENSE)
+                if dense != curve.dense:
+                    curve.dense = dense
+                    curve.setPen(curve.pens[dense])
+                curve.setData(ticks * run.tick_ms, values, connect='finite')
+            for _, (times, values), scatter in lane.scatters:
+                scatter.setData(*thin_points(times, values, low, high, bins))
+            for times, values, dots in lane.dots:
+                dots.setData(*thin_points(times, values, low, high, bins))
+
+    def set_physical(self, physical):
+        if physical == self.physical:
+            return
+        self.physical = physical
+        self.units.blockSignals(True)
+        self.units.setCurrentIndex(0 if physical else 1)
+        self.units.blockSignals(False)
+        if self.run_data is not None:
+            self._rebuild([list(lane.columns) for lane in self.lanes])
+        self.cursor_changed.emit()
+
+    # -- cursors ----------------------------------------------------------------------
+
+    def set_cursor(self, tick, follow=False):
+        if self.run_data is None:
+            return
+        self.cursor = int(min(max(tick, 0), self.run_data.ticks - 1))
+        time = self.run_data.time_ms(self.cursor)
+        if follow and not self.x_range[0] <= time <= self.x_range[1]:
+            width = self.x_range[1] - self.x_range[0]
+            self.set_x_range(time - width / 2, time + width / 2)
+        self._update_cursors()
+        self.cursor_changed.emit()
+
+    def set_second(self, tick):
+        if self.run_data is None:
+            return
+        self.second = None if tick is None else int(min(max(tick, 0), self.run_data.ticks - 1))
+        self.second_button.blockSignals(True)
+        self.second_button.setChecked(self.second is not None)
+        self.second_button.blockSignals(False)
+        self._update_cursors()
+        self.cursor_changed.emit()
+
+    def _toggle_second(self, checked):
+        if self.run_data is None:
+            return
+        # A new second cursor starts a tenth of the visible range after the first one.
+        offset = max(int((self.x_range[1] - self.x_range[0]) / 10 / self.run_data.tick_ms), 1)
+        self.set_second(self.cursor + offset if checked else None)
+
+    def step(self, ticks):
+        self.set_cursor(self.cursor + ticks, follow=True)
+
+    def cursor_near(self, time, distance):
+        for name, tick in (('b', self.second), ('a', self.cursor)):
+            if tick is not None and abs(self.run_data.time_ms(tick) - time) <= distance:
+                return name
+        return None
+
+    def _update_cursors(self):
+        run = self.run_data
+        if run is None:
+            self.readout.setText('')
+            return
+        for lane in self.lanes:
+            lane.cursors[0].setPos(run.time_ms(self.cursor))
+            lane.cursors[1].setVisible(self.second is not None)
+            if self.second is not None:
+                lane.cursors[1].setPos(run.time_ms(self.second))
+        text = f'A: {run.time_ms(self.cursor)} ms (tick {self.cursor})'
+        if self.second is not None:
+            text += (f'    B: {run.time_ms(self.second)} ms (tick {self.second})'
+                     f'    B - A: {run.time_ms(self.second - self.cursor)} ms')
+        self.readout.setText(text)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.layout().activate()
+        self.empty.setGeometry(self.scroll.rect())
+        self._apply_range()
+        self.update_curves()
+
+    def grab_image(self):
+        """The scope with its time axis, including lanes outside the visible part."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QPainter, QPixmap
+
+        lanes, ruler = self.view.grab(), self.ruler.grab()
+        width = max(lanes.width(), ruler.width())
+        image = QPixmap(width, lanes.height() + ruler.height())
+        image.fill(QColor('white'))
+        painter = QPainter(image)
+        painter.drawPixmap(QPoint(0, 0), lanes)
+        painter.drawPixmap(QPoint(0, lanes.height()), ruler)
+        painter.end()
+        return image
+
+
+def escape(text):
+    return text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def thin_points(times, values, low, high, bins):
+    """The logged samples in a range; many of them keep the smallest and largest of every pixel."""
+    inside = (times >= low) & (times <= high)
+    times, values = times[inside], values[inside]
+    if len(times) <= 2 * bins or high <= low:
+        return times, values
+    pixel = ((times - low) * bins / (high - low)).astype(np.int64)
+    order = np.lexsort((values, pixel))
+    edges = np.flatnonzero(np.diff(pixel[order])) + 1
+    chosen = np.unique(np.concatenate((order[np.concatenate(([0], edges))],
+                                       order[np.concatenate((edges - 1, [len(order) - 1]))])))
+    return times[chosen], values[chosen]

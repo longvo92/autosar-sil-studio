@@ -1,0 +1,433 @@
+"""Render the main window and the dialogs of ASW SIL Studio into a folder, for a look by a person.
+
+    python scripts/studio_screenshots.py OUT [--sample DIR] [--components 50] [--ticks 30000] [--sizes 1280x800 ...]
+
+--sample is a codegen root with a CSV scenario; it is only read. The runs with a seeded fault use a copy of it,
+and its log scenario is a synthetic log written from the CSV. Without --sample only the synthetic composition of
+scripts/scale_check.py is shown, whose opening, plotting and cursor times are printed as well. --readme renders
+only the picture of README.md into FILE. Nothing is shown on the screen.
+"""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+SIZES = ('1280x800', '1920x1080')
+
+
+def wait(signal, seconds=600):
+    """Process events until a signal arrives; a missing signal is an error."""
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    loop, timer, arrived = QEventLoop(), QTimer(), []
+
+    def arrive(*_):
+        arrived.append(True)
+        loop.quit()
+
+    signal.connect(arrive)
+    # A timer of our own: a pending QTimer.singleShot would outlive the loop and crash at shutdown.
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    timer.start(seconds * 1000)
+    loop.exec()
+    timer.stop()
+    signal.disconnect(arrive)
+    if not arrived:
+        raise TimeoutError('The run did not end in time')
+
+
+def settle():
+    from PySide6.QtWidgets import QApplication
+
+    for _ in range(3):
+        QApplication.processEvents()
+
+
+class Camera:
+    def __init__(self, folder, sizes):
+        self.folder, self.sizes = folder, sizes
+        folder.mkdir(parents=True, exist_ok=True)
+
+    def window(self, window, name):
+        for width, height in self.sizes:
+            window.resize(width, height)
+            window._size_docks()
+            settle()
+            window.scope.fit() if window.run_data and name.endswith('overview') else None
+            settle()
+            self.save(window, f'{name}-{width}x{height}')
+
+    def save(self, widget, name):
+        path = self.folder / f'{name}.png'
+        if not widget.grab().save(str(path)):
+            raise OSError(f'Cannot write {path}')
+        print(path)
+
+
+def run(window, expected, **options):
+    """Run the selected scenario and check the verdict that the picture is meant to show."""
+    if not window.run(**options):
+        raise ValueError('The run did not start')
+    wait(window.run_finished)
+    settle()
+    if window.verdict.state != expected:
+        raise ValueError(f'Expected {expected}, got {window.verdict.state}: {window.verdict.sentence.full}\n'
+                         f'{window.output.toPlainText()[-4000:]}')
+
+
+def copy_sample(sample, folder):
+    """A copy of the codegen root that may be changed."""
+    shutil.copytree(sample, folder, ignore=shutil.ignore_patterns('*.mat', 'tmwinternal', '*.dmr'))
+    return folder
+
+
+def seed_fault(root, name, old, new):
+    path = root / name
+    text = path.read_text(encoding='utf-8', errors='surrogateescape')
+    if text.count(old) != 1:
+        raise ValueError(f'Expected {old!r} once in {path}')
+    path.write_text(text.replace(old, new), encoding='utf-8', errors='surrogateescape')
+
+
+def change_input(source, target, change):
+    """The scenario with one input value replaced, given as COLUMN:OLD:NEW."""
+    column, old, new = change.split(':')
+    with source.open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.reader(stream))
+    index = rows[0].index(column)
+    changed = [row for row in rows[1:] if row[index] == old]
+    if not changed:
+        raise ValueError(f'{source.name} has no {column} of {old}')
+    for row in changed:
+        row[index] = new
+    with target.open('w', encoding='utf-8', newline='') as stream:
+        csv.writer(stream).writerows(rows)
+    return target
+
+
+def create_project(path, root):
+    """--create-project for a root, as the dialog does it."""
+    import subprocess
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run([sys.executable, str(ROOT / 'sil.py'), '--create-project', str(path), '--root',
+                             str(root)], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(result.stdout + result.stderr)
+    return path
+
+
+def without_expected(source, target):
+    """The scenario without its expected values, so that only a baseline judges it."""
+    with source.open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.reader(stream))
+    kept = [index for index, name in enumerate(rows[0]) if not name.startswith('expect.')]
+    with target.open('w', encoding='utf-8', newline='') as stream:
+        csv.writer(stream).writerows([row[index] for index in kept] for row in rows)
+    return target
+
+
+def write_log(project, scenario, folder):
+    """A synthetic BLF with DBC and definitions that carries the inputs and expected outputs of a CSV scenario."""
+    import subprocess
+
+    import can
+
+    manifest_path = folder / 'manifest.json'
+    result = subprocess.run([sys.executable, str(ROOT / 'sil.py'), str(project), '--export-manifest',
+                             str(manifest_path)], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(result.stdout + result.stderr)
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    with scenario.open(encoding='utf-8-sig', newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    signals = []
+    for name, spec in manifest['signals'].items():
+        side = 'input' if 'writer' not in spec else 'output' if not spec['readers'] else None
+        column = f'set.{name}' if side == 'input' else f'expect.{name}'
+        if side and column in rows[0]:
+            member = (spec['readers'][0] if side == 'input' else spec['writer']).split('.')[2]
+            scaling = spec.get('scaling')
+            factors = tuple(map(float, (*scaling['numerator'], scaling['denominator']))) \
+                if isinstance(scaling, dict) else (0.0, 1.0, 1.0)
+            signals.append((side, name[:-len(member) - 1], member, column, factors))
+    lines = ['VERSION ""', 'NS_ :', 'BS_:', 'BU_: ECU', '']
+    definitions = [['Side', 'Interface', 'Data Element', 'CAN Signal', 'Message']]
+    for number, (side, interface, member, _, _) in enumerate(signals):
+        lines += [f'BO_ {256 + number} M{number}: 8 ECU', f' SG_ S{number} : 0|32@1- (1,0) [0|0] "" ECU', '']
+        definitions.append([side, interface, member, f'S{number}', f'M{number}'])
+    lines += [f'SIG_VALTYPE_ {256 + number} S{number} : 1;' for number in range(len(signals))]
+    (folder / 'vehicle.dbc').write_text('\n'.join(lines) + '\n', encoding='ascii')
+    with (folder / 'signals.csv').open('w', encoding='utf-8', newline='') as stream:
+        csv.writer(stream).writerows(definitions)
+    import struct
+
+    with can.BLFWriter(str(folder / 'drive.blf')) as writer:
+        for row in rows:
+            time_ms = int(row['time_ms'])
+            for number, (side, _, _, column, (n0, n1, d0)) in enumerate(signals):
+                # Every input every 20 ms, the logged outputs every 100 ms.
+                if time_ms % (20 if side == 'input' else 100):
+                    continue
+                physical = (n0 + n1 * float(row[column])) / d0
+                writer.on_message_received(can.Message(
+                    timestamp=1_750_000_000 + time_ms / 1000 + (0.0001 * number if time_ms else 0),
+                    arbitration_id=256 + number, data=struct.pack('<f4x', physical), is_extended_id=False,
+                    channel=0))
+    path = folder / 'logged.json'
+    path.write_text(json.dumps({'log': 'drive.blf', 'dbc': ['vehicle.dbc'], 'signals': 'signals.csv',
+                                'warmup_ms': 200}), encoding='utf-8')
+    return path
+
+
+def sample_pictures(window, camera, sample, temp, options):
+    scenario = next(path for path in sorted(sample.glob('*.csv'))
+                    if path.open(encoding='utf-8-sig').readline().startswith('time_ms'))
+    project = create_project(temp / 'good/project.json', sample)
+    window.open_project(project)
+    window.add_scenario(scenario)
+    camera.window(window, 'idle')
+    run(window, 'PASS')
+    camera.window(window, 'pass')
+
+    faulty = copy_sample(sample, temp / 'faulty-code')
+    seed_fault(faulty, options.fault_file, options.fault_old, options.fault_new)
+    window.open_project(create_project(temp / 'faulty/project.json', faulty))
+    exercised = change_input(scenario, temp / 'exercised.csv', options.fault_input) if options.fault_input else scenario
+    window.add_scenario(exercised)
+    run(window, 'FAIL')
+    camera.window(window, 'fail-overview')
+    window.go_to_first()
+    camera.window(window, 'fail-first-mismatch')
+    window.scope.second_button.setChecked(True)
+    window.tabs.setCurrentWidget(window.mismatches)
+    camera.window(window, 'fail-mismatches')
+
+    unchecked = without_expected(exercised, temp / 'compare.csv')
+    baseline = temp / 'baseline'
+    baseline.mkdir()
+    window.open_project(temp / 'good/project.json')
+    window.add_scenario(unchecked)
+    window.ask_folder = lambda *_: str(baseline)
+    if not window.save_baseline():
+        raise ValueError('No baseline')
+    wait(window.run_finished)
+    window.open_project(temp / 'faulty/project.json')
+    window.add_scenario(unchecked)
+    window.baseline_folder = str(baseline)
+    window.act_compare.setChecked(True)
+    run(window, 'CHANGED')
+    window.go_to_first()
+    camera.window(window, 'changed')
+
+    window.open_project(temp / 'good/project.json')
+    logged = temp / 'log'
+    logged.mkdir()
+    window.act_compare.setChecked(False)
+    window.add_scenario(write_log(temp / 'good/project.json', scenario, logged))
+    run(window, 'NOT CHECKED')
+    for column in window.run_data.columns:
+        if window.run_data.logged(column) is not None:
+            window.scope.add_column(column.key, at_top=True)
+    camera.window(window, 'not-checked-log')
+    window.tabs.setCurrentWidget(window.assumptions)
+    camera.window(window, 'assumptions')
+
+    broken = copy_sample(sample, temp / 'broken-code')
+    seed_fault(broken, options.fault_file, options.fault_old, options.fault_old + ' undeclared_name;')
+    window.open_project(create_project(temp / 'broken/project.json', broken))
+    window.add_scenario(scenario)
+    run(window, 'ERROR')
+    camera.window(window, 'error-build')
+    return project
+
+
+def dialog_pictures(window, camera, sample, temp, project):
+    from studio.dialogs import HelpDialog, LogScenarioDialog, NewProjectDialog, RunSettingsDialog
+    from studio.session import RunSettings
+
+    dialog = NewProjectDialog(window)
+    dialog.show()
+    settle()
+    if sample:
+        dialog.root.setText(str(sample))
+        dialog.file.setText(str(temp / 'new/project.json'))
+        (temp / 'new').mkdir()
+        dialog.read_compositions()
+        wait(dialog.finished_step)
+        camera.save(dialog, 'dialog-new-project')
+        dialog.action.click()
+        wait(dialog.finished_step)
+        settle()
+        camera.save(dialog, 'dialog-new-project-schedule')
+    else:
+        camera.save(dialog, 'dialog-new-project')
+    dialog.close()
+
+    if project:
+        dialog = LogScenarioDialog(project, window)
+        dialog.log.setText(str(project.parent / 'drive.blf'))
+        dialog.definitions.setText(str(project.parent / 'signals.xlsx'))
+        dialog.add_dbc(project.parent / 'vehicle.dbc', '1')
+        dialog.add_dbc(project.parent / 'chassis.dbc')
+        dialog.warmup.setText('2000')
+        dialog.show()
+        settle()
+        camera.save(dialog, 'dialog-log-scenario')
+        dialog.close()
+    for dialog, name in ((RunSettingsDialog(RunSettings('200', '', ['/DTEST_MODE=1']), window), 'dialog-settings'),
+                         (HelpDialog(window), 'dialog-help')):
+        dialog.show()
+        settle()
+        camera.save(dialog, name)
+        dialog.close()
+
+
+def scale_pictures(window, camera, temp, components, ticks):
+    """The synthetic composition of scripts/scale_check.py; print the times of the window."""
+    from scripts.scale_check import write_project
+    from studio.model import Run
+    from studio.session import project_folder
+
+    folder = temp / 'scale'
+    folder.mkdir()
+    write_project(folder, components, ticks)
+    window.act_compare.setChecked(False)
+    window.open_project(folder / 'project.json')
+    start = time.perf_counter()
+    run(window, 'PASS')
+    print(f'scale: {components} components, {ticks} ticks, run with build {time.perf_counter() - start:.1f} s')
+    result = project_folder(folder / 'project.json') / 'result.silrun'
+    context = dict(window.run_context)
+    start = time.perf_counter()
+    loaded = Run.load(result)
+    print(f'scale: read the result ({result.stat().st_size / 1e6:.1f} MB, {len(loaded.columns)} columns) '
+          f'{time.perf_counter() - start:.2f} s')
+    start = time.perf_counter()
+    window.show_run(loaded, context)
+    settle()
+    window.grab()
+    print(f'scale: show it in the window {time.perf_counter() - start:.2f} s')
+    camera.window(window, 'scale-overview')
+
+    for lane in list(window.scope.lane_keys()):
+        window.scope.remove_column(lane[0])
+    keys = [column.key for column in window.run_data.columns if column.kind == 'signal'][-20:]
+    start = time.perf_counter()
+    for key in keys:
+        window.scope.add_column(key)
+    settle()
+    window.grab()
+    print(f'scale: add 20 lanes one by one and draw {time.perf_counter() - start:.2f} s')
+    for label, action, count in (
+            ('move the cursor', lambda step: window.scope.set_cursor(step * 97 % ticks), 100),
+            ('zoom', lambda step: window.scope.zoom_at(ticks * 5, 0.8 if step % 10 < 5 else 1.25), 40),
+            ('pan', lambda step: window.scope.set_x_range(step * 100, step * 100 + 3000), 40)):
+        times = []
+        for step in range(count):
+            start = time.perf_counter()
+            action(step)
+            settle()
+            window.scope.view.grab()
+            window.value_dock.grab()
+            times.append(time.perf_counter() - start)
+        times.sort()
+        print(f'scale: {label} with 20 lanes, redraw included: median {times[count // 2] * 1000:.0f} ms, '
+              f'slowest {times[-1] * 1000:.0f} ms')
+    window.scope.fit()
+    camera.window(window, 'scale-20-lanes')
+    window.tabs.setCurrentWidget(window.connections)
+    window.connections.show_signal(f'c{components // 2:02}_Next_Level' if components > 2 else 'End_Level')
+    camera.window(window, 'scale-connections')
+    window.signals.search.setText('c07')
+    camera.window(window, 'scale-search')
+    window.signals.search.setText('')
+
+
+def readme_picture(window, temp, path):
+    """The picture of README.md: a synthetic project with a seeded fault; it shows no path of this PC."""
+    from scripts.scale_check import write_project
+
+    folder = temp / 'example'
+    folder.mkdir()
+    write_project(folder, 4, 300)
+    seed_fault(folder / 'codegen', 'r02/C02_autosar_rtw/C02.c', '    (void)Rte_Write_Next_Level(level);',
+               '    if ((runs > 120U) && (runs < 160U)) {\n        level++;\n    }\n'
+               '    (void)Rte_Write_Next_Level(level);')
+    window.act_compare.setChecked(False)
+    window.open_project(folder / 'project.json')
+    run(window, 'FAIL')
+    window.go_to_first()
+    window.resize(1280, 800)
+    window._size_docks()
+    settle()
+    window.grab()
+    settle()
+    if not window.grab().save(str(path)):
+        raise OSError(f'Cannot write {path}')
+    print(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--sample', type=Path, help='Codegen root with a CSV scenario, read only')
+    parser.add_argument('--fault-file', default='SilControl_SWC_autosar_rtw/SilControl_SWC.c')
+    parser.add_argument('--fault-old', default='5.0F)));')
+    parser.add_argument('--fault-new', default='2.0F)));')
+    # The delivered scenario of the sample cools from above the limit straight to a value that clears both the right
+    # and the wrong hysteresis; this puts it between them.
+    parser.add_argument('--fault-input', default='set.R_Coolant_DE_CoolantTemp:1480:1460',
+                        help='COLUMN:OLD:NEW applied to the scenario so that it reaches the fault; empty for none')
+    parser.add_argument('--components', type=int, default=50, help='0 leaves out the synthetic composition')
+    parser.add_argument('--ticks', type=int, default=30000)
+    parser.add_argument('--sizes', nargs='+', default=list(SIZES))
+    parser.add_argument('--readme', type=Path, metavar='FILE', help='Only render the picture of README.md')
+    options = parser.parse_args()
+    sizes = [tuple(map(int, size.split('x'))) for size in options.sizes]
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    if os.name == 'nt':
+        os.environ.setdefault('QT_QPA_FONTDIR', str(Path(os.environ['WINDIR']) / 'Fonts'))
+    with tempfile.TemporaryDirectory(prefix='sil-shot-', ignore_cleanup_errors=True) as folder:
+        temp = Path(folder).resolve()
+        os.environ['ASW_SIL_STUDIO_HOME'] = str(temp / 'home')
+        from PySide6.QtWidgets import QApplication
+        from studio.app import apply_style, dispose
+        from studio.mainwindow import MainWindow
+
+        application = QApplication.instance() or QApplication(['shots'])
+        apply_style(application)
+        camera = Camera(options.out.resolve(), sizes)
+        window = MainWindow()
+        window.message = lambda text, *_: print('message:', text)
+        window.show()
+        if options.readme:
+            readme_picture(window, temp, options.readme.resolve())
+            dispose(window)
+            return
+        camera.window(window, 'start')
+        project = None
+        sample = options.sample and options.sample.resolve()
+        if sample:
+            project = sample_pictures(window, camera, sample, temp, options)
+        dialog_pictures(window, camera, sample, temp, project)
+        if options.components:
+            scale_pictures(window, camera, temp, options.components, options.ticks)
+        dispose(window)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, TimeoutError) as exc:
+        sys.exit(f'FAIL {exc}')

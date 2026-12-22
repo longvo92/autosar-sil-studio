@@ -171,6 +171,20 @@ def assumption_metadata(model):
     return entries
 
 
+def composition_description(model, signals, irvs):
+    """Who writes, reads and calls what, and when; a result carries it for its reader."""
+    services = [{'name': service.name, 'server': service.server.instance if service.server else None,
+                 'clients': [{'instance': client.instance, 'endpoint': client.name,
+                              'arguments': [{'name': argument.name, 'direction': argument.direction,
+                                             'type': argument.type_name} for argument in client.arguments]}
+                             for client in service.clients]}
+                for service in model.services]
+    return {'components': [component.instance for component in model.components], 'signals': signals, 'irvs': irvs,
+            'services': services,
+            'schedule': [{'instance': event.instance, 'name': event.name, 'period': event.period,
+                          'offset': event.offset} for event in model.events]}
+
+
 def generate_typed(model, include_dirs=()):
     types = model.types
     headers = {**STANDARD_HEADERS, 'Rte_Type.h': rte_type_header(types.declarations, model.constants)}
@@ -228,7 +242,7 @@ def generate_typed(model, include_dirs=()):
     check(not unresolved, '\n'.join(dict.fromkeys(f'{file}:{line}: Unresolved include "{name}"'
                                                   for file, line, name in unresolved)))
 
-    recording, signals = Recording(), []
+    recording, signals, described = Recording(), [], []
     for index, signal in enumerate(model.signals):
         var = f'sil_m2_cell_{index}'
         code.append(f'static {signal.type_name} {var} = {signal.initializer};')
@@ -239,8 +253,13 @@ def generate_typed(model, include_dirs=()):
         signals.append([signal.name, {'type': TYPE_NAMES[leaf.width, leaf.limit, leaf.minimum] if scalar else None,
                                       'writer': signal.writer is not None, 'scaling': scaling,
                                       'initial': signal.value if scalar else None}])
+        first = len(recording.columns)
         recording.add('signal', signal.name, None, 'output' if signal.writer else 'input', var, signal.type_name,
                       types, scaling=scaling)
+        described.append({'name': signal.name, 'type': signal.type_name,
+                          'writer': signal.writer.instance if signal.writer else None,
+                          'readers': [reader.instance for reader in signal.readers],
+                          'columns': [column['name'] for column in recording.columns[first:]]})
         if signal.writer:
             writer = signal.writer
             source = '*arg_0' if types.aggregate(signal.type_name) else 'arg_0'
@@ -252,9 +271,13 @@ def generate_typed(model, include_dirs=()):
             body = copy_value(types, signal.type_name, '*arg_0', var)
             code.append(signature(symbols[reader.name], reader.arguments, types) + f' {{ {body} return E_OK; }}')
 
+    # Inter-runnable variables are recorded for a result only, never for a baseline.
     irvs = [(component.instance, irv) for component in model.components for irv in component.irvs]
+    irv_recording, described_irvs = Recording(), []
     for index, (instance, irv) in enumerate(irvs):
         var = f'sil_m2_irv_{index}'
+        irv_recording.add('irv', f'{instance}.{irv.name}', None, 'irv', var, irv.type_name, types)
+        described_irvs.append({'instance': instance, 'name': irv.name, 'column': f'{instance}.{irv.name}'})
         code.append(f'static {irv.type_name} {var} = {irv.initializer};')
         check(f'expect.irv.{instance}.{irv.name}' not in fields, f'Ambiguous field expect.irv.{instance}.{irv.name}')
         add_projection(fields, f'expect.irv.{instance}.{irv.name}', var, irv.type_name, types)
@@ -302,10 +325,11 @@ def generate_typed(model, include_dirs=()):
                  '    sil_m2_quiet = quiet;', *resets, '}']
     events = [Event(declare(event.instance, event.name, lambda symbol: f'void {symbol}(void)'), event.period,
                     event.offset) for event in model.events]
-    description = {'signals': signals, 'columns': recording.columns,
-                   'schedule': [[event.instance, event.name, event.period, event.offset] for event in model.events]}
+    description = {'signals': signals, 'columns': recording.columns, 'irv_columns': irv_recording.columns,
+                   'schedule': [[event.instance, event.name, event.period, event.offset] for event in model.events],
+                   'description': composition_description(model, described, described_irvs)}
     return ProjectCode(headers, code, fields, groups, events, before_dispatch, assumption_metadata(model),
-                       description, recording.storage)
+                       description, recording.storage + irv_recording.storage)
 
 
 def generate_composition(cfg, path, include_dirs=()):

@@ -1,0 +1,214 @@
+"""What the window needs around the command line, without Qt: folders, arguments, scenarios and messages."""
+import csv
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HOME_VARIABLE = 'ASW_SIL_STUDIO_HOME'
+TOOLS_ADVICE = ('Install Visual Studio 2022 Build Tools with MSVC, the Windows SDK and "C++ CMake tools for '
+                'Windows", then run again. The application needs a C compiler; it does not contain one.')
+# Messages of a build that finds no C compiler or no CMake.
+NO_COMPILER = ('CMake was not found', 'CMAKE_C_COMPILER not set', 'No CMAKE_C_COMPILER',
+               'Compiler or build tool unavailable', 'could not find any instance of Visual Studio',
+               'unable to find a build program', 'is not a full path to an existing compiler tool')
+BUILD_ERROR = re.compile(r'(\b(fatal )?error [A-Z]+[0-9]+\b|:[0-9]+(:[0-9]+)?: (fatal )?error:|\bLINK : fatal error)')
+ARXML_PROBLEM = re.compile(r'\.arxml:[0-9]+: ')
+
+
+def home_folder():
+    """Where the application keeps its settings, generated files and results."""
+    chosen = os.environ.get(HOME_VARIABLE)
+    if chosen:
+        return Path(chosen).resolve()
+    local = os.environ.get('LOCALAPPDATA')
+    return Path(local) / 'AswSilStudio' if local else Path.home() / '.asw-sil-studio'
+
+
+def project_id(project):
+    return hashlib.sha256(os.path.normcase(str(Path(project).resolve())).encode('utf-8')).hexdigest()[:12]
+
+
+def project_folder(project):
+    """The folder for the work directory and the result of one project; kept short for native build paths."""
+    return home_folder() / project_id(project)
+
+
+def engine_command(arguments):
+    """The command line as a user would start it, or the packaged executable in its place."""
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, '--cli', *map(str, arguments)]
+    executable = Path(sys.executable)
+    # pythonw has no standard streams of its own; the console interpreter next to it behaves like a terminal.
+    if executable.name.lower() == 'pythonw.exe' and executable.with_name('python.exe').is_file():
+        executable = executable.with_name('python.exe')
+    return [str(executable), str(ROOT / 'sil.py'), *map(str, arguments)]
+
+
+def engine_environment():
+    """Extra environment of a child process: readable output and no build servers that outlive a stopped run."""
+    return {'PYTHONUTF8': '1', 'PYTHONUNBUFFERED': '1', 'MSBUILDDISABLENODEREUSE': '1', 'VSLANG': '1033',
+            '_MSPDBSRV_ENDPOINT_': f'asw-sil-studio-{os.getpid()}'}
+
+
+@dataclass
+class RunSettings:
+    """The settings of a run that the window offers, and no more."""
+
+    warmup_ms: str = ''
+    policy: str = ''
+    cflags: list = field(default_factory=list)
+
+    def arguments(self):
+        result = []
+        if self.warmup_ms:
+            result += ['--warmup-ms', self.warmup_ms]
+        if self.policy:
+            result += ['--policy', self.policy]
+        result += [f'--cflag={flag}' for flag in self.cflags]
+        return result
+
+
+def run_arguments(project, scenario, result, settings, *, baseline=None, save_baseline=None):
+    """The arguments of one run of the command line."""
+    folder = project_folder(project)
+    if settings.policy and not Path(settings.policy).is_absolute():
+        # A relative path means the project folder, not wherever the application was started.
+        settings = RunSettings(settings.warmup_ms, str(Path(project).parent / settings.policy), settings.cflags)
+    arguments = [project, '--work-dir', folder / 'w', '--cache-dir', folder / 'c', '--scenario', scenario,
+                 '--save-result', result, '--quiet', *settings.arguments()]
+    if baseline:
+        arguments += ['--baseline', baseline]
+    if save_baseline:
+        arguments += ['--save-baseline', save_baseline]
+    return arguments
+
+
+def read_project(path):
+    """Return the project JSON; only what the window itself shows is taken from it."""
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'Cannot read the project {path}: {exc}') from exc
+    if not isinstance(data, dict) or not ({'components', 'arxml', 'cells'} & data.keys()):
+        raise ValueError(f'{path} is not a project file')
+    return data
+
+
+def is_scenario(path):
+    """Whether a file in a project or codegen folder looks like a scenario."""
+    try:
+        if path.suffix.lower() == '.csv':
+            with path.open(encoding='utf-8-sig', newline='') as stream:
+                header = next(csv.reader(stream), [])
+            return bool(header) and header[0] == 'time_ms'
+        if path.suffix.lower() == '.json':
+            if path.stat().st_size > 100_000:
+                return False
+            data = json.loads(path.read_text(encoding='utf-8-sig'))
+            return isinstance(data, dict) and ('log' in data or 'blf' in data)
+    except (OSError, ValueError, csv.Error):
+        return False
+    return False
+
+
+def find_scenarios(project, data, extra=()):
+    """The default scenario of the project, the scenarios next to it and its codegen root, and chosen files."""
+    project = Path(project)
+    found = []
+    if isinstance(data.get('scenario'), str):
+        found.append((project.parent / data['scenario']).resolve())
+    folders = [project.parent]
+    if isinstance(data.get('root'), str):
+        folders.append((project.parent / data['root']).resolve())
+    for folder in dict.fromkeys(folders):
+        if folder.is_dir():
+            found.extend(path.resolve() for path in sorted(folder.iterdir())
+                         if path.is_file() and path.resolve() != project.resolve() and is_scenario(path))
+    found.extend(Path(path).resolve() for path in extra if Path(path).is_file())
+    return list(dict.fromkeys(found))
+
+
+def error_summary(output):
+    """Return (one line that names the problem, the lines that give file and line) of a failed command."""
+    lines = [line.rstrip() for line in output.splitlines()]
+    if any(marker in line for line in lines for marker in NO_COMPILER):
+        return f'No C compiler or CMake was found. {TOOLS_ADVICE}', \
+            [line for line in lines if any(marker in line for marker in NO_COMPILER)]
+    build = [re.sub(r' \[[^\[\]]*\.vcxproj\]$', '', line).strip() for line in lines if BUILD_ERROR.search(line)]
+    if build:
+        build = list(dict.fromkeys(build))
+        return build[0], build
+    arxml = [line.removeprefix('FAIL ').strip() for line in lines if ARXML_PROBLEM.search(line)]
+    if arxml:
+        headline = arxml[0] if len(arxml) == 1 else f'{len(arxml)} problems in the ARXML, first: {arxml[0]}'
+        return headline, arxml
+    for position, line in enumerate(lines):
+        if line.startswith(('FAIL ', 'ERROR:')) and 'returned non-zero exit status' not in line:
+            detail = [line.removeprefix('FAIL ')]
+            detail += [text.strip() for text in lines[position + 1:position + 30] if text.startswith('  ')]
+            headline = detail[0]
+            if re.match(r'[0-9]+ problems found', headline) and len(detail) > 1:
+                headline = f'{headline}: {detail[1]}'
+            return headline, detail
+    if any(line.startswith('Traceback ') for line in lines):
+        last = next(line for line in reversed(lines) if line)
+        return f'The engine stopped unexpectedly: {last}', [last]
+    last = next((line for line in reversed(lines) if line), 'The command ended without output')
+    return last.removeprefix('FAIL '), [last]
+
+
+class InputWatch:
+    """Tell whether the files that a result was made from are still the same."""
+
+    def __init__(self, project, inputs):
+        folder = Path(project).parent
+        self.inputs = [((folder / item['path']), item['sha256']) for item in inputs]
+        self._seen = {}
+
+    def changed(self):
+        """The files that are missing or differ; a file is hashed again only after its time or size changed."""
+        result = []
+        for path, digest in self.inputs:
+            try:
+                status = path.stat()
+                stamp = status.st_mtime_ns, status.st_size
+                if self._seen.get(path, (None, None))[0] != stamp:
+                    self._seen[path] = stamp, hashlib.sha256(path.read_bytes()).hexdigest()
+                if self._seen[path][1] != digest:
+                    result.append(path)
+            except OSError:
+                result.append(path)
+        return result
+
+
+def export_csv(run, columns, path, physical=True):
+    """Write time and the given columns, with their expected and baseline values, for every tick."""
+    header, series = ['time_ms'], []
+    for column in columns:
+        for suffix, data in (('', run.series(column, physical)), ('.expected', run.expected(column, physical)),
+                             ('.baseline', run.baseline(column, physical))):
+            if data is not None:
+                header.append(column.name + suffix)
+                series.append((column, data.tolist()))
+    with Path(path).open('w', encoding='utf-8', newline='') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(header)
+        for tick in range(run.ticks):
+            row = [run.time_ms(tick)]
+            for column, data in series:
+                value = data[tick]
+                if value != value:
+                    row.append('')
+                elif column.is_float and not (physical and column.scaled):
+                    row.append(f'{value:.9g}')
+                elif abs(value) < 1e15 and value == int(value):
+                    row.append(int(value))
+                else:
+                    row.append(repr(value))
+            writer.writerow(row)

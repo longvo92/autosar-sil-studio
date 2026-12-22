@@ -498,6 +498,47 @@ class InitialValues:
             node.fail('Ambiguous CompuMethod references')
         return self.index.resolve(refs[0], ('COMPU-METHOD',)) if refs else None
 
+    def describe(self, member):
+        """Return the unit and the enumeration texts of a data element, variable or argument, for display."""
+        method, entry = self.compu_method(member), {}
+        unit = self.unit(member, method)
+        if unit:
+            entry['unit'] = unit
+        category = method.one('CATEGORY', required=False) if method else None
+        forward = method.one('COMPU-INTERNAL-TO-PHYS', required=False) if method else None
+        if category and category.text() == 'TEXTTABLE' and forward:
+            texts = []
+            for scale in forward.items('COMPU-SCALES'):
+                limits = [scale.one(tag, required=False) for tag in ('LOWER-LIMIT', 'UPPER-LIMIT')]
+                constant = scale.one('COMPU-CONST', required=False)
+                label = constant.one('VT', required=False) if constant else None
+                if label and None not in limits:
+                    lower, upper = map(exact_number, limits)
+                    if lower == upper and lower.denominator == 1:
+                        texts.append([int(lower), label.text()])
+            if texts:
+                entry['enum'] = texts
+        return entry
+
+    def unit(self, member, method):
+        """The unit of the element or its data type, otherwise the one of the CompuMethod; '' without one."""
+        nodes, node = [member], self.index.resolve(member.one('TYPE-TREF'), DATA_TYPES)
+        nodes.append(node)
+        if node.tag != 'IMPLEMENTATION-DATA-TYPE' and len(self.types.maps.get(node.path, ())) == 1:
+            nodes.append(self.index.resolve(self.types.maps[node.path][0], ('IMPLEMENTATION-DATA-TYPE',)))
+        if method is not None:
+            nodes.append(method)
+        for node in nodes:
+            direct = node.one('UNIT-REF', required=False)
+            props = node.one('SW-DATA-DEF-PROPS', required=False)
+            refs = [direct] if direct else list(props.descendants('UNIT-REF')) if props else []
+            if refs:
+                unit = self.index.resolve(refs[0], ('UNIT',))
+                label = unit.one('DISPLAY-NAME', required=False)
+                text = label.text() if label and label.text() else unit.name
+                return '' if text.lower().replace(' ', '').replace('_', '') in ('nounit', '-') else text
+        return ''
+
     def scaling(self, member):
         """Return how a data element's physical value follows from its raw value, for the manifest.
 
@@ -602,8 +643,10 @@ def unsupported_modes(node):
 
 
 class Importer:
-    def __init__(self, index, config, path, problems, base, inputs):
+    def __init__(self, index, config, path, problems, base, inputs, details=None):
         self.index, self.config, self.path, self.problems = index, config, path, problems
+        # Units, enumeration texts and scalings for the display of a result; the manifest does not hold them.
+        self.details = details
         # ARXML files, sources and codegen folders are relative to base: the root or the project folder.
         self.base = base
         self.folders = CodegenFolders(base, config.get('codegen', []), read_xml, LEAF_TYPES, inputs)
@@ -809,6 +852,12 @@ class Importer:
         if self.values.scalar(type_name)[1] is None:
             node.fail(f'Unsupported aggregate inter-runnable variable type {type_name}')
         entry.update(type=type_name, access=[])
+        if self.details is not None:
+            self.describe_item('irvs', f'{instance}.{node.name}', node)
+            scaling = self.scaling(node, type_name)
+            if scaling not in (None, 'unsupported'):
+                texts = [*scaling['numerator'], scaling['denominator']]
+                self.details.setdefault('irvs', {}).setdefault(f'{instance}.{node.name}', {})['scaling'] = texts
         value = node.one('INIT-VALUE', required=False)
         if value is None:
             return
@@ -1008,6 +1057,18 @@ class Importer:
                 spec['cs'][name] = {'server': servers[key], 'arguments': detail}
             else:
                 spec['cs'][name] = {'api': f'Rte_Call_{port.node.name}_{member.name}', 'arguments': detail}
+                if self.details is not None:
+                    for argument in member.items('ARGUMENTS'):
+                        self.describe_item('arguments', f'{port.instance}.{name}.{argument.name}', argument)
+
+    def describe_item(self, kind, name, node):
+        """A description that cannot be read is kept as a problem and never fails the import."""
+        try:
+            entry = self.values.describe(node)
+        except ITEM_ERRORS as exc:
+            entry = {'problem': str(exc)}
+        if entry:
+            self.details.setdefault(kind, {}).setdefault(name, {}).update(entry)
 
     def build_schedule(self, pending, mapped):
         check(isinstance(self.config['schedule'], list), 'Invalid ARXML schedule list')
@@ -1150,6 +1211,8 @@ class Importer:
                 scaling = self.scaling(member, detail)
                 if scaling is not None:
                     spec['scaling'] = scaling
+                if self.details is not None:
+                    self.describe_item('signals', name, member)
                 target = self.manifest['signals']
             else:
                 spec = {'clients': [port.endpoint(member) for port in requesters]}
@@ -1264,7 +1327,7 @@ def add_file(base, name, files):
         files.append(file)
 
 
-def import_arxml(config, path, inputs=None):
+def import_arxml(config, path, inputs=None, details=None):
     """Return the composition manifest of an ARXML project; inputs collects the ARXML files it reads."""
     inputs = set() if inputs is None else inputs
     try:
@@ -1284,7 +1347,7 @@ def import_arxml(config, path, inputs=None):
         for name in config['arxml']:
             problems.attempt(add_file, base, name, files)
         inputs.update(files)
-        return Importer(Index(files, problems), config, path, problems, base, inputs).run()
+        return Importer(Index(files, problems), config, path, problems, base, inputs, details).run()
     except ArxmlError:
         raise
     except ITEM_ERRORS as exc:

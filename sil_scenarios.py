@@ -142,6 +142,9 @@ class ScenarioData:
     files: dict = field(default_factory=dict)
     # A log scenario takes its warm-up from its own descriptor.
     log: bool = False
+    # The logged outputs of a log, for display only, and the spans in ms in which a set. column lacks samples.
+    logged: list = field(default_factory=list)
+    held: dict = field(default_factory=dict)
 
     def judged(self, tick):
         """Whether any expected value lies outside the warm-up."""

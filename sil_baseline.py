@@ -179,8 +179,11 @@ def refusal(old, new, before, after):
     return None
 
 
-def differences(before, after, keys, ticks, tolerances):
-    """Return {key: [number of ticks, first tick, largest difference]} and whether a tolerance hid anything."""
+def differences(before, after, keys, ticks, tolerances, changed=None):
+    """Return {key: [number of ticks, first tick, largest difference]} and whether a tolerance hid anything.
+
+    changed collects the differing ticks of every key.
+    """
     found, tolerated = {}, False
     same_layout = list(before.columns) == list(after.columns) and before.size == after.size
     checks = []
@@ -219,6 +222,8 @@ def differences(before, after, keys, ticks, tolerances):
                         continue
             entry = found.setdefault(key, [0, tick, 0])
             entry[0] += 1
+            if changed is not None:
+                changed.setdefault(key, []).append(tick)
             if delta is not None:
                 entry[2] = max(entry[2], delta)
     return found, tolerated
@@ -243,8 +248,11 @@ def hash_notes(old, new):
     return notes
 
 
-def compare(name, baseline, metadata, rows, tolerances):
-    """Compare one run with its baseline; return (verdict, lines, full result for changes.json)."""
+def compare(name, baseline, metadata, rows, tolerances, details=None):
+    """Compare one run with its baseline; return (verdict, lines, full result for changes.json).
+
+    details receives the compared columns, the baseline side and the differing ticks, for a result file.
+    """
     old, old_rows = baseline
     before, after = Side(old['columns'], old_rows), Side(metadata['columns'], rows)
     reason = refusal(old, metadata, before, after)
@@ -261,7 +269,10 @@ def compare(name, baseline, metadata, rows, tolerances):
     retyped = [f'{title(key)}: {label} changed from {before.columns[key][0][field]} to {after.columns[key][0][field]}'
                for key in matched for field, label in (('type', 'type'), ('scaling', 'scaling'))
                if before.columns[key][0][field] != after.columns[key][0][field]]
-    found, tolerated = differences(before, after, matched, ticks, tolerances)
+    changed = {}
+    found, tolerated = differences(before, after, matched, ticks, tolerances, changed)
+    if details is not None:
+        details.update(before=before, matched=matched, ticks=changed)
 
     notes = hash_notes(old['hashes'], metadata['hashes'])
     if old['warmup_ms'] != warmup:
@@ -325,7 +336,10 @@ class Baselines:
     def __init__(self, state, work, scenarios, compare_directory, save_directory, keep_changes):
         self.state, self.work, self.scenarios = state, work, scenarios
         self.columns = state['model']['columns']
+        # The record also holds inter-runnable variables, which a baseline leaves out.
+        self.record_columns = [*self.columns, *state['model'].get('irv_columns', [])]
         self.keep_changes, self.results = keep_changes, []
+        self.compare_directory, self.details = compare_directory, None
         names = [f'{scenario.stem}{SUFFIX}' for scenario in scenarios]
         lowered = [name.casefold() for name in names]
         self.loaded, self.save_paths, self.sources = None, None, None
@@ -359,12 +373,19 @@ class Baselines:
         """Return (comparison verdict or None, lines) for one finished scenario."""
         verdict, lines = None, []
         try:
-            rows, ticks = read_record(record, self.columns)
+            rows, ticks = read_record(record, self.record_columns)
             check(ticks == data.ticks, 'The record of the replay is incomplete')
+            kept, size = (sum(column['width'] for column in columns)
+                          for columns in (self.columns, self.record_columns))
+            if kept != size:
+                rows = b''.join(rows[start:start + kept] for start in range(0, len(rows), size))
             metadata = self.describe(index, rows, ticks, data, assumptions)
             if self.loaded:
                 tolerances = {(column['kind'], column['name']): column['tolerance'] for column in self.columns}
-                verdict, lines, result = compare(self.names[index], self.loaded[index], metadata, rows, tolerances)
+                details = {}
+                verdict, lines, result = compare(self.names[index], self.loaded[index], metadata, rows, tolerances,
+                                                 details)
+                self.details = details or None
                 self.results.append({'scenario': str(self.scenarios[index]), 'baseline': self.names[index], **result})
                 atomic_json(self.work / 'changes.json', self.results)
                 if verdict == 'CHANGED':

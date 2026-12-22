@@ -1,6 +1,6 @@
 # Technical decisions
 
-Python generates temporary RTE headers, main.c and CMakeLists.txt. The CMake and direct GCC backends build one native executable per CLI invocation. Each scenario launches a fresh process with fresh C static storage. The core needs the standard library only; log scenarios need `python-can` and `cantools`, and definitions files in Excel or YAML format need `openpyxl` or `PyYAML`. A missing package is one message with its `pip install` name, and nothing of them is imported for other runs.
+Python generates temporary RTE headers, main.c and CMakeLists.txt. The CMake and direct GCC backends build one native executable per CLI invocation. Each scenario launches a fresh process with fresh C static storage. The core needs the standard library only; ASW SIL Studio is a separate package, `studio/`, on PySide6, pyqtgraph and numpy (see the last two sections). Log scenarios need `python-can` and `cantools`, and definitions files in Excel or YAML format need `openpyxl` or `PyYAML`. A missing package is one message with its `pip install` name, and nothing of them is imported for other runs.
 
 ## Legacy manifest contract
 
@@ -104,7 +104,7 @@ One import reports every independent problem, checked per file, component featur
 
 `--create-project NEW.json --root DIR` searches the root for the composition export, outside `*_autosar_rtw`, `stub`, `slprj` and `html`, and takes the folder that holds it as the only `arxml` entry, so the interfaces, types, component and timing files must be in it too. Without `--composition` it takes the only composition that no other one contains. It writes `root` (relative to the new file, absolute across drives), `arxml`, `composition`, `codegen`, `schedule` and `responses`, never replaces a file and writes none when the import or the includes of the generated code have a problem.
 
-The proposed schedule lists init events in composition order, then periodic events. `EXECUTION-ORDER-CONSTRAINT` successor references order the events they connect, also through runnables that are not periodic; references without a component instance apply within each instance of the type. Events that no constraint connects follow, shorter periods first, then composition order. Where the constraints leave two connected events open, the same rule decides. A cycle is a problem; nested element groups are unsupported. The output marks every entry as taken from the timing ARXML or as a proposal. `responses` gets `{"status": 0}` for unconnected operations without OUT and INOUT arguments; the other operations without a server are listed.
+The proposed schedule lists init events in composition order, then periodic events. `EXECUTION-ORDER-CONSTRAINT` successor references order the events they connect, also through runnables that are not periodic; references without a component instance apply within each instance of the type. Events that no constraint connects follow, shorter periods first, then composition order. Where the constraints leave two connected events open, the same rule decides. A cycle is a problem; nested element groups are unsupported. The output marks every entry as taken from the timing ARXML or as a proposal. `responses` gets `{"status": 0}` for unconnected operations without OUT and INOUT arguments; the other operations without a server are listed. `--report FILE` writes the schedule with these reasons, the responses and the open operations as JSON. `--list-compositions --root DIR` prints the composition paths below a root, those that no other one contains first.
 
 ## Replay dataset
 
@@ -198,7 +198,9 @@ A JSON scenario with the key `log`:
 
 Paths are relative to the scenario file. Channels count from 1 as CAN tools show them (python-can channel 0 is channel 1); a DBC without a channel applies to all channels, and a message that then arrives on several is listed. `start_ms`, `duration_ms` and `warmup_ms` are optional. Time 0 is the first data frame plus `start_ms`. The run has one tick per base period from 0 up to the last frame, and at most the ticks before `duration_ms`.
 
-`signals` is a CAN Toolbox signal definitions file (XLSX, CSV, YAML, JSON or TXT), read by the vendored reader in `vendor/`. `Interface` and `Data Element` of an input row name the external input `INTERFACE_ELEMENT` of the composition: the port and data element of a root port. Every enabled input row needs a CAN signal or a constant; CAN Toolbox would use 0 instead. Output rows are listed as `logged output NAME is not judged` and not decoded. `Datatype` is ignored, because the implementation type is known.
+`signals` is a CAN Toolbox signal definitions file (XLSX, CSV, YAML, JSON or TXT), read by the vendored reader in `vendor/`. `Interface` and `Data Element` of an input row name the external input `INTERFACE_ELEMENT` of the composition: the port and data element of a root port. Every enabled input row needs a CAN signal or a constant; CAN Toolbox would use 0 instead. Output rows are listed as `logged output NAME is not judged`. `Datatype` is ignored, because the implementation type is known.
+
+Output rows with a CAN signal are decoded like inputs (value map, then formula) into physical values with their own time stamps. They are stored in a result for display, are not resampled and are never judged. A signal that no DBC has, several candidate messages, a message without frames and values that cannot be converted are listed with the run and are not errors.
 
 - Names of CAN signals and messages match exactly, otherwise ignoring case and other characters than letters and digits, as CAN Toolbox does. Only needed messages are decoded, with `cantools`: standard and extended identifiers, CAN FD, multiplexed, signed and float signals.
 - Without `Message`, the one message with that signal that has frames in the log is used. Several such messages are an error that lists them.
@@ -212,7 +214,7 @@ Problems of definitions, DBC and ports are collected and reported together. The 
 
 `--save-baseline DIR` writes `DIR/NAME.silbase` per scenario, NAME being the file name of the scenario without its suffix; `--baseline DIR` compares with that file. A missing or damaged file is an error before the build. Saving never replaces a file, refuses two scenarios of one name and skips a failed run.
 
-With `--record` the native program appends after every tick all sender-receiver cells, the stub responses and count, status, inputs and successful outputs of the last call of every client operation, in little-endian binary with zero for values that do not exist. A footer marks a complete record. After a failed expected value it keeps running without further output, so that the record covers every tick. IRVs are not recorded: they are internal to a component and may change.
+With `--record` the native program appends after every tick all sender-receiver cells, the stub responses, count, status, inputs and successful outputs of the last call of every client operation and, last, the inter-runnable variables, in little-endian binary with zero for values that do not exist. A footer marks a complete record. After a failed expected value it keeps running without further output, so that the record covers every tick. Inter-runnable variables are recorded for result files only; they are removed before a baseline is saved or compared, because they are internal to a component and may change.
 
 A baseline is a ZIP file with `metadata.json` (format version, tick, number of ticks, warm-up, schedule, columns with type and scaling, assumptions, creation time, SHA-256 of the scenario, log, DBC, definitions and application sources, without absolute paths) and `data.bin`.
 
@@ -227,3 +229,28 @@ python sil.py --backend gcc --compiler clang --coverage --coverage-dir out/cover
 ```
 
 The native compiler uses LLVM profile instrumentation and coverage mapping. Each scenario writes its own profile. The collected reports are `coverage.profdata`, `coverage.json` (LLVM export) and `coverage.txt` (LLVM report). Missing profiles or tool failures return nonzero. Override `--llvm-profdata` or `--llvm-cov` for a portable toolchain. With separate stages enable `--coverage` during generation and provide the report directory at replay. CMake/MSVC remains the default native build without LLVM.
+
+## Result file
+
+`--save-result FILE.silrun` writes the outcome of one scenario for ASW SIL Studio; a batch is an error. It is written for PASS, FAIL, NOT CHECKED, UNCHANGED, CHANGED and a refused comparison, also after a failed expected value: the replay records to the last tick while the console output stays as without a result. An error before the replay, or a native run without a complete record, writes no file. The new file is written beside the target and then renamed over it. It needs a composition project and a work directory of this version.
+
+The file is a ZIP with `metadata.json` and little-endian binary entries, each with its size and SHA-256 (`sil_result.py`, format 1):
+
+- `rows`: every column after every tick, the columns of a baseline followed by the inter-runnable variables;
+- per expected column its values and tolerance, and the ticks from the warm-up on that fail it, by the rule of the native program. The first of them is the failing line of the trace;
+- with `--baseline` the entry of `changes.json`, the baseline values of the compared columns and the differing ticks;
+- logged outputs with time stamps, and per external input the spans in which it is held for lack of samples: before the first sample, in a gap of more than three usual sample periods, or for the whole run if the scenario does not set it;
+- the composition: components, writers and readers, inter-runnable variables, services with their clients, the schedule, and units and enumeration texts from the CompuMethods and data types of an ARXML project (not part of an exported manifest);
+- verdict, assumptions, messages, tick, warm-up, scenario, creation time, hashes of project, scenario, sources and log files, and the path and SHA-256 of every input file relative to the project folder.
+
+A damaged file, a changed entry or another format version is an error, never an empty result.
+
+## ASW SIL Studio
+
+`python -m studio [PROJECT.json]`, or the executable of `scripts/build_studio.py`. The window has no logic of its own for running, judging or comparing: it starts `sil.py` (the executable starts itself with `--cli`) as a child process with `--work-dir`, `--cache-dir`, `--save-result` and `--quiet`, and shows the result file. Stop ends the process tree. A run without a result file is an ERROR with the compiler or ARXML lines of the output. `studio/model.py` and `studio/session.py` do not import Qt; `sil*.py` never imports `studio`.
+
+- Work directory, build cache, last result and settings are below `%LOCALAPPDATA%\AswSilStudio` (`ASW_SIL_STUDIO_HOME` overrides it). Visible signals, lanes, zoom, cursor, units, scenario, run settings and the baseline folder are kept per project, never in the project file.
+- A result is marked OUTDATED when an input file of it changes (checked every 1.5 s and on activation), another scenario is selected, the run settings change or a later run was stopped. New files added to a codegen or ARXML folder are not noticed until the next run.
+- Lines are drawn as steps; long ranges keep the first, smallest, largest and last value of bins that are never wider than a pixel, so no peak disappears. Lines with many changes in view are drawn one pixel wide.
+- A legacy manifest can be run only on the command line.
+

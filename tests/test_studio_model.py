@@ -1,0 +1,402 @@
+"""The studio without a display: reading results, decimation, scenarios, messages and export. Hand-made data."""
+import csv
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+
+
+HAVE_NUMPY = importlib.util.find_spec('numpy') is not None
+TICKS, TICK_MS = 8, 10
+
+
+def column(kind, name, type_name, role='output', scaling=None, count=None, status=None):
+    width = {'uint8': 1, 'boolean': 1, 'sint16': 2, 'uint16': 2, 'uint32': 4, 'float32': 4}[type_name]
+    return {'kind': kind, 'name': name, 'group': name, 'role': role, 'type': type_name, 'width': width,
+            'scaling': scaling, 'count': count, 'status': status}
+
+
+def rows_of(columns, values):
+    from sil_result import pack
+
+    ticks = len(values[0])
+    return b''.join(pack([values[index][tick]], spec['type'])
+                    for tick in range(ticks) for index, spec in enumerate(columns))
+
+
+def signal(name, type_name, writer, readers, columns=None, **extra):
+    return {'name': name, 'type': type_name, 'writer': writer, 'readers': readers, 'columns': columns or [name],
+            **extra}
+
+
+def hand_made(folder):
+    """A controller that reads a speed and a mode, writes a torque, keeps a state and reports to a service."""
+    from sil_result import pack, write_result
+
+    endpoint = 'ctrl.Dem.Report'
+    columns = [
+        column('signal', 'Speed', 'uint16', 'input'),
+        column('signal', 'Torque', 'sint16', scaling=['-5', '1', '10']),
+        column('signal', 'Mode', 'uint8'),
+        column('call', f'count.{endpoint}', 'uint16', count=None),
+        column('call', f'status.{endpoint}', 'uint16', count=f'count.{endpoint}'),
+        column('call', f'in.{endpoint}.Event', 'uint8', count=f'count.{endpoint}'),
+        column('call', f'out.{endpoint}.Code', 'uint16', count=f'count.{endpoint}', status=f'status.{endpoint}'),
+        column('stub', 'status.report', 'uint16', 'input'),
+        column('irv', 'ctrl.State', 'uint8', 'irv'),
+    ]
+    values = [
+        [0, 10, 20, 30, 40, 50, 60, 70],
+        [5, 15, -25, 35, 45, 55, 65, 75],
+        [0, 1, 2, 1, 0, 0, 2, 2],
+        [0, 1, 1, 0, 2, 0, 0, 0],
+        [0, 0, 7, 0, 0, 0, 0, 0],
+        [0, 3, 4, 0, 5, 0, 0, 0],
+        [0, 11, 0, 0, 13, 0, 0, 0],
+        [0] * 8,
+        [0, 0, 1, 1, 1, 2, 2, 2],
+    ]
+    expected_torque = [5, 15, -20, 35, 45, 55, 60, 75]
+    baseline_torque = [5, 15, -25, 35, 44, 55, 65, 75]
+    entries = {
+        'rows': rows_of(columns, values),
+        'expected/0': pack(expected_torque, 'sint16'), 'mismatch/0': pack([2, 6], 'uint32'),
+        'expected/1': pack([0, 1, 2, 1, 0, 1, 2, 2], 'uint8'), 'mismatch/1': pack([5], 'uint32'),
+        'baseline/0': pack(baseline_torque, 'sint16'), 'change/0': pack([4], 'uint32'),
+        'baseline/1': pack([0, 1, 2, 1, 0, 0, 2, 2], 'uint8'), 'change/1': pack([], 'uint32'),
+        'logged/0/t': pack([3.0, 25.0, 71.0], 'float64'), 'logged/0/v': pack([0.0, 1.0, -3.0], 'float64'),
+        'logged/1/t': pack([12.0], 'float64'), 'logged/1/v': pack([4.5], 'float64'),
+    }
+    metadata = {
+        'verdict': 'FAIL', 'expected_verdict': 'FAIL', 'compared_verdict': 'CHANGED', 'messages': [],
+        'assumptions': ['input Speed held at 0'], 'tick_ms': TICK_MS, 'ticks': TICKS, 'warmup_ms': 10,
+        'created': '2026-01-01T00:00:00+00:00', 'scenario': {'name': 'drive.csv', 'path': 'drive.csv'},
+        'columns': columns, 'inputs': [], 'hashes': {},
+        'composition': {
+            'components': ['sensor', 'ctrl', 'sink'],
+            'signals': [signal('Speed', 'uint16', None, ['ctrl'], unit='km/h'),
+                        signal('Torque', 'sint16', 'ctrl', ['sink'], unit='Nm'),
+                        signal('Mode', 'uint8', 'ctrl', [], enum=[[0, 'OFF'], [1, 'ON'], [2, 'LIMP']])],
+            'irvs': [{'instance': 'ctrl', 'name': 'State', 'column': 'ctrl.State'}],
+            'services': [{'name': 'report', 'server': None, 'clients': [{
+                'instance': 'ctrl', 'endpoint': endpoint,
+                'arguments': [{'name': 'Event', 'direction': 'in', 'type': 'uint8',
+                               'enum': [[3, 'PASSED'], [4, 'FAILED']]},
+                              {'name': 'Code', 'direction': 'out', 'type': 'uint16'}]}]}],
+            'schedule': [{'instance': 'ctrl', 'name': 'Init', 'period': None, 'offset': 0},
+                         {'instance': 'sensor', 'name': 'Read', 'period': 10, 'offset': 0},
+                         {'instance': 'ctrl', 'name': 'Step', 'period': 20, 'offset': 10},
+                         {'instance': 'sink', 'name': 'Apply', 'period': 40, 'offset': 0}]},
+        'expected': [{'column': 1, 'field': 'expect.Torque', 'tolerance': 0, 'data': 'expected/0'},
+                     {'column': 2, 'field': 'expect.Mode', 'tolerance': 0, 'data': 'expected/1'}],
+        'mismatches': [{'column': 1, 'field': 'expect.Torque', 'count': 2, 'first_tick': 2, 'data': 'mismatch/0'},
+                       {'column': 2, 'field': 'expect.Mode', 'count': 1, 'first_tick': 5, 'data': 'mismatch/1'}],
+        'baseline': {'name': 'drive.silbase', 'verdict': 'CHANGED', 'result': {'first_ms': 40}, 'columns': [
+            {'column': 1, 'type': 'sint16', 'scaling': ['-5', '1', '10'], 'values': 'baseline/0',
+             'changes': 'change/0', 'count': 1},
+            {'column': 2, 'type': 'uint8', 'scaling': None, 'values': 'baseline/1', 'changes': 'change/1',
+             'count': 0}]},
+        'logged': [{'name': 'Mode', 'signal': 'Mode', 'source': 'Msg.Mode', 'samples': 3, 'times': 'logged/0/t',
+                    'values': 'logged/0/v'},
+                   {'name': 'Ecu_Only', 'signal': None, 'source': 'Msg.Only', 'samples': 1, 'times': 'logged/1/t',
+                    'values': 'logged/1/v'}],
+        'held': [{'column': 0, 'spans': [[0, 30]]}],
+    }
+    path = Path(folder) / 'run.silrun'
+    write_result(path, metadata, entries)
+    return path
+
+
+@unittest.skipUnless(HAVE_NUMPY, 'Optional numpy is unavailable')
+class TestModel(unittest.TestCase):
+    def setUp(self):
+        from studio.model import Run
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.run_data = Run.load(hand_made(temp.name))
+
+    def column(self, key):
+        return self.run_data.by_key[key]
+
+    def test_values_in_raw_and_physical_units(self):
+        run, torque = self.run_data, self.column('signal:Torque')
+        self.assertEqual(run.values(torque).tolist(), [5, 15, -25, 35, 45, 55, 65, 75])
+        self.assertEqual(run.series(torque, physical=False).tolist()[:3], [5, 15, -25])
+        self.assertEqual(run.series(torque).tolist()[:3], [0.0, 1.0, -3.0])
+        self.assertEqual(run.expected(torque).tolist()[2], -2.5)
+        self.assertEqual(run.baseline(torque).tolist()[4], 3.9)
+        self.assertEqual(run.tolerance(torque), 0)
+        self.assertIsNone(run.expected(self.column('signal:Speed')))
+        self.assertIsNone(run.baseline(self.column('irv:ctrl.State')))
+        self.assertEqual((torque.unit, torque.writer, torque.readers), ('Nm', 'ctrl', ('sink',)))
+        self.assertEqual((run.time_ms(3), run.tick_at(39.9), run.tick_at(-5), run.tick_at(1e9)), (30, 3, 0, 7))
+        self.assertEqual(run.duration_ms, 80)
+
+    def test_a_call_gives_no_value_without_a_call(self):
+        import numpy as np
+
+        run = self.run_data
+        status = run.series(self.column('call:status.ctrl.Dem.Report'))
+        self.assertEqual(np.isnan(status).tolist(), [True, False, False, True, False, True, True, True])
+        code = run.series(self.column('call:out.ctrl.Dem.Report.Code'))
+        # A failed call gives no output.
+        self.assertEqual(np.isnan(code).tolist(), [True, False, True, True, False, True, True, True])
+        self.assertIsNone(run.sample(self.column('call:out.ctrl.Dem.Report.Code'), 2).raw)
+
+    def test_sample_at_a_tick(self):
+        run = self.run_data
+        sample = run.sample(self.column('signal:Torque'), 2)
+        self.assertEqual((sample.raw, sample.physical, sample.expected, sample.baseline, sample.text),
+                         (-25, -3.0, -2.5, -3.0, ''))
+        mode = self.column('signal:Mode')
+        sample = run.sample(mode, 2)
+        self.assertEqual((sample.raw, sample.text, sample.logged, sample.logged_ms), (2, 'LIMP', 0.0, 3.0))
+        self.assertEqual((run.sample(mode, 3).logged, run.sample(mode, 7).logged), (1.0, 1.0))
+        self.assertIsNone(run.sample(mode, 0).logged)
+        only = self.column('logged:Ecu_Only')
+        self.assertEqual((run.sample(only, 7).logged, run.sample(only, 7).raw, run.values(only)), (4.5, None, None))
+        self.assertEqual(run.sample(self.column('call:in.ctrl.Dem.Report.Event'), 2).text, 'FAILED')
+
+    def test_logged_samples_keep_their_times(self):
+        run = self.run_data
+        times, values = run.logged(self.column('signal:Mode'))
+        self.assertEqual((times.tolist(), values.tolist()), ([3.0, 25.0, 71.0], [0.0, 1.0, -3.0]))
+        self.assertIsNone(run.logged(self.column('signal:Speed')))
+        self.assertEqual(run.held(self.column('signal:Speed')), [[0, 30]])
+        self.assertEqual(run.held(self.column('signal:Mode')), [])
+
+    def test_mismatches_and_changes(self):
+        from studio.model import CHANGE, MISMATCH
+
+        run, torque, mode = self.run_data, self.column('signal:Torque'), self.column('signal:Mode')
+        self.assertEqual(run.first(MISMATCH), (2, torque))
+        self.assertEqual(run.first(CHANGE), (4, torque))
+        self.assertEqual(run.marked_columns(MISMATCH), [torque, mode])
+        self.assertEqual(run.marked_columns(CHANGE), [torque])
+        self.assertEqual(run.next(MISMATCH, 2), (5, mode))
+        self.assertEqual(run.next(MISMATCH, 2, torque), (6, torque))
+        self.assertIsNone(run.next(MISMATCH, 6))
+        self.assertIsNone(run.next(CHANGE, 4))
+        self.assertEqual((run.marks(torque), run.marks(mode), run.marks(self.column('signal:Speed'))),
+                         ((MISMATCH, CHANGE), (MISMATCH,), ()))
+
+    def test_runnables_of_a_tick_in_order(self):
+        run = self.run_data
+        self.assertEqual([name for _, name, _ in run.runnables(0)], ['Init', 'Read', 'Apply'])
+        self.assertEqual([name for _, name, _ in run.runnables(1)], ['Read', 'Step'])
+        self.assertEqual([name for _, name, _ in run.runnables(2)], ['Read'])
+        self.assertEqual([name for _, name, _ in run.runnables(4)], ['Read', 'Apply'])
+
+    def test_calls_of_a_tick(self):
+        run = self.run_data
+        self.assertEqual(run.calls(0), [])
+        call, = run.calls(2)
+        self.assertEqual((call.instance, call.service, call.count, call.status), ('ctrl', 'report', 1, 7))
+        self.assertEqual(call.arguments, (('Event', 'in', 'FAILED'), ('Code', 'out', 'unavailable')))
+
+    def test_connections(self):
+        from studio.model import IRVS
+
+        run = self.run_data
+        self.assertEqual((run.writer('Torque'), run.readers('Torque'), run.writer('Speed')), ('ctrl', ['sink'], None))
+        upstream = {source: [item.key for item in columns] for source, columns in run.upstream('Torque').items()}
+        self.assertEqual(upstream, {None: ['signal:Speed'], IRVS: ['irv:ctrl.State'],
+                                    'service report': ['call:out.ctrl.Dem.Report.Code']})
+        self.assertEqual(run.upstream('Speed'), {})
+        self.assertEqual(list(run.downstream('Torque')), ['sink'])
+        self.assertEqual(list(run.downstream('Mode')), [None])
+        self.assertEqual({reader: [item.name for item in columns]
+                          for reader, columns in run.consumers('ctrl').items()},
+                         {'sink': ['Torque'], None: ['Mode']})
+        self.assertEqual(list(run.consumers(None)), ['ctrl'])
+
+    def test_tree_by_component(self):
+        tree = {title: {group: [item.name for item in columns] for group, columns in groups}
+                for title, groups in self.run_data.tree()}
+        self.assertEqual(tree['ctrl']['Inputs'], ['Speed'])
+        self.assertEqual(tree['ctrl']['Outputs'], ['Torque', 'Mode'])
+        self.assertEqual(tree['ctrl']['IRVs'], ['ctrl.State'])
+        self.assertEqual(len(tree['ctrl']['Calls']), 4)
+        self.assertEqual(tree['sink'], {'Inputs': ['Torque']})
+        self.assertEqual(tree['Stub responses'][''], ['status.report'])
+        self.assertEqual(tree['Logged only'][''], ['Ecu_Only'])
+
+    def test_export_csv(self):
+        from studio.session import export_csv
+
+        run = self.run_data
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'out.csv'
+            export_csv(run, [self.column('signal:Torque'), self.column('call:status.ctrl.Dem.Report')], path)
+            with path.open(newline='', encoding='utf-8') as stream:
+                rows = list(csv.reader(stream))
+            export_csv(run, [self.column('signal:Torque')], path, physical=False)
+            with path.open(newline='', encoding='utf-8') as stream:
+                raw = list(csv.reader(stream))
+        self.assertEqual(rows[0], ['time_ms', 'Torque', 'Torque.expected', 'Torque.baseline',
+                                   'status.ctrl.Dem.Report'])
+        self.assertEqual(rows[1], ['0', '0', '0', '0', ''])
+        self.assertEqual(rows[3], ['20', '-3', '-2.5', '-3', '7'])
+        self.assertEqual(len(rows), TICKS + 1)
+        self.assertEqual(raw[3], ['20', '-25', '-20', '-25'])
+
+    def test_export_csv_of_an_infinite_scaled_value(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from studio.session import export_csv
+
+        run = SimpleNamespace(ticks=2, time_ms=lambda tick: tick * 10, series=lambda *_: np.array([1.5, np.inf]),
+                              expected=lambda *_: None, baseline=lambda *_: None)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'out.csv'
+            export_csv(run, [SimpleNamespace(name='Ratio', is_float=True, scaled=True)], path)
+            self.assertEqual(path.read_text(encoding='utf-8').splitlines(), ['time_ms,Ratio', '0,1.5', '10,inf'])
+
+
+@unittest.skipUnless(HAVE_NUMPY, 'Optional numpy is unavailable')
+class TestDrawing(unittest.TestCase):
+    def test_short_ranges_are_drawn_step_by_step(self):
+        import numpy as np
+        from studio.model import decimate
+
+        ticks, values = decimate(np.array([1.0, 2.0, 3.0]), 0, 3, 100)
+        self.assertEqual(ticks.tolist(), [0, 1, 1, 2, 2, 3])
+        self.assertEqual(values.tolist(), [1, 1, 2, 2, 3, 3])
+
+    def test_no_peak_disappears(self):
+        import numpy as np
+        from studio.model import decimate
+
+        data = np.zeros(30000)
+        data[12345], data[23456] = 100.0, -50.0
+        for bins in (1, 7, 300, 1000):
+            with self.subTest(bins=bins):
+                ticks, values = decimate(data, 0, len(data), bins)
+                # Four values per bin, and at most two bins per pixel.
+                self.assertLessEqual(len(values), 10 * bins)
+                # No bin is wider than a pixel, or a column of the picture would stay empty.
+                self.assertLessEqual(np.diff(ticks[::5]).max(initial=0), 30000 / bins)
+                self.assertEqual((values.max(), values.min()), (100.0, -50.0))
+                # A peak is drawn at most one pixel away from its tick.
+                width = 30000 / bins
+                self.assertLessEqual(abs(ticks[values.argmax()] - 12345), width)
+                self.assertTrue(np.all(np.diff(ticks) >= 0))
+        data[100:200] = np.nan
+        _, values = decimate(data, 0, 30000, 300)
+        self.assertEqual(np.nanmax(values), 100.0)
+        self.assertTrue(np.isnan(values).any())
+
+    def test_spans(self):
+        from studio.model import merge_spans, spans
+
+        found = spans([1, 2, 3, 7, 9, 10])
+        self.assertEqual(found.tolist(), [[1, 4], [7, 8], [9, 11]])
+        self.assertEqual(merge_spans(found, 1).tolist(), [[1, 4], [7, 11]])
+        self.assertEqual(spans([]).tolist(), [])
+
+
+@unittest.skipUnless(HAVE_NUMPY, 'Optional numpy is unavailable')
+class TestLoadTime(unittest.TestCase):
+    def test_250_columns_of_30000_ticks_load_quickly(self):
+        import numpy as np
+        from sil_result import write_result
+        from studio.model import Run
+
+        columns = [column('signal', f'S{index}', 'uint16') for index in range(250)]
+        rows = (np.arange(30000 * 250, dtype=np.uint32) % 997).astype('<u2').tobytes()
+        metadata = {'verdict': 'PASS', 'messages': [], 'assumptions': [], 'tick_ms': 10, 'ticks': 30000,
+                    'warmup_ms': 0, 'columns': columns, 'inputs': [], 'expected': [], 'mismatches': [],
+                    'baseline': None, 'logged': [], 'held': [], 'composition': {
+                        'components': ['c'], 'signals': [signal(f'S{index}', 'uint16', 'c', []) for index in
+                                                         range(250)], 'irvs': [], 'services': [], 'schedule': []}}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'big.silrun'
+            write_result(path, metadata, {'rows': rows})
+            start = time.perf_counter()
+            run = Run.load(path)
+            for item in run.columns[:20]:
+                run.series(item)
+            seconds = time.perf_counter() - start
+        self.assertLess(seconds, 2.0)
+
+
+class TestSession(unittest.TestCase):
+    """What needs neither Qt nor numpy."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def test_scenarios_of_a_project(self):
+        from studio.session import find_scenarios, read_project
+
+        codegen = self.root / 'code gen'
+        codegen.mkdir()
+        (self.root / 'project.json').write_text(json.dumps(
+            {'arxml': [], 'root': 'code gen', 'scenario': 'base.csv'}), encoding='utf-8')
+        for path, text in ((self.root / 'base.csv', 'time_ms,set.a\n'), (self.root / 'map.csv', 'Side,Interface\n'),
+                           (self.root / 'drive.json', '{"log": "d.blf"}'), (self.root / 'other.json', '{"a": 1}'),
+                           (codegen / 'Sample_scenario.csv', 'time_ms,set.a\n')):
+            path.write_text(text, encoding='utf-8')
+        data = read_project(self.root / 'project.json')
+        found = find_scenarios(self.root / 'project.json', data)
+        self.assertEqual([path.name for path in found], ['base.csv', 'drive.json', 'Sample_scenario.csv'])
+        with self.assertRaisesRegex(ValueError, 'is not a project file'):
+            read_project(self.root / 'other.json')
+        (self.root / 'broken.json').write_text('{', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'Cannot read the project'):
+            read_project(self.root / 'broken.json')
+
+    def test_error_summaries(self):
+        from studio.session import error_summary
+
+        build = ('  ctrl.c\nC:\\p x\\ctrl.c(12,5): error C2065: \'spede\': undeclared identifier '
+                 '[C:\\w\\sil_component_0.vcxproj]\nFAIL Command \'[\'cmake\']\' returned non-zero exit status 1.\n')
+        headline, lines = error_summary(build)
+        self.assertEqual(headline, "C:\\p x\\ctrl.c(12,5): error C2065: 'spede': undeclared identifier")
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(error_summary('ctrl.c:3:1: error: expected declaration\nFAIL x\n')[0],
+                         'ctrl.c:3:1: error: expected declaration')
+        arxml = 'FAIL 2 problems found during ARXML import\n  C:\\a.arxml:5: Missing port\n  C:\\b.arxml:9: Bad\n'
+        headline, lines = error_summary(arxml)
+        self.assertTrue(headline.startswith('2 problems in the ARXML, first: C:\\a.arxml:5: Missing port'))
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(error_summary('FAIL Unknown field\n')[0], 'Unknown field')
+        self.assertIn('Install Visual Studio 2022 Build Tools',
+                      error_summary('-- Configuring\nNo CMAKE_C_COMPILER could be found.\nFAIL x\n')[0])
+        self.assertIn('stopped unexpectedly: MemoryError', error_summary('Traceback (most recent):\nMemoryError\n')[0])
+        self.assertEqual(error_summary('')[0], 'The command ended without output')
+
+    def test_changed_inputs(self):
+        from studio.session import InputWatch
+
+        source = self.root / 'ctrl.c'
+        source.write_text('int a;\n')
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        watch = InputWatch(self.root / 'project.json', [{'path': 'ctrl.c', 'sha256': digest}])
+        self.assertEqual(watch.changed(), [])
+        source.write_text('int ab;\n')
+        self.assertEqual(watch.changed(), [source])
+        source.write_text('int a;\n')
+        self.assertEqual(watch.changed(), [])
+        source.unlink()
+        self.assertEqual(watch.changed(), [source])
+
+    def test_run_arguments(self):
+        from studio.session import RunSettings, run_arguments
+
+        settings = RunSettings('200', 'p.json', ['/DX=1'])
+        arguments = [str(item) for item in run_arguments(self.root / 'project.json', 's.csv', 'r.silrun', settings,
+                                                         baseline='base')]
+        for item in ('--save-result', '--quiet', '--warmup-ms', '200', '--policy', '--cflag=/DX=1', '--baseline'):
+            self.assertIn(item, arguments)
+        self.assertNotIn('--save-baseline', arguments)
+
+
+if __name__ == '__main__':
+    unittest.main()

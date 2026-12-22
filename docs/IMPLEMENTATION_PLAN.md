@@ -32,7 +32,7 @@ Separate code generation, build and replay CLI stages. Cache by source, header, 
 
 # Next milestones
 
-M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 and M6 meet their completion conditions; M7 and M8 are not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
+M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 and M6 meet their completion conditions. M7 is implemented, but its completion condition is still open; M8 is not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
 
 ## M5 · Run real SWCs
 
@@ -77,6 +77,16 @@ The GCC and Clang paths were not run. No log from a real vehicle or bench was re
 A trace of RTE signals and a PySide6 application to open a project, run it and plot signals, expected values, baseline and logged values. The first mismatch is one click away.
 
 Done when a colleague installs it and finds a seeded fault without help from the owner.
+
+Implemented: the result file (`--save-result`) with IRVs, expected values, the baseline comparison, logged outputs and a description of the composition; ASW SIL Studio with the verdict bar, signal list, scope, values, runnables and calls, mismatches, assumptions, connections, output, the dialogs for a new project and a new log scenario, export; and `scripts/build_studio.py` for one executable.
+
+Open: the completion condition. No person other than the implementation has used the application, so nothing is known about whether a colleague finds a seeded fault without help.
+
+Results, on Windows with CMake and MSVC 19.44, Python 3.14, PySide6 6.11.3 and pyqtgraph 0.14.0, rendered without a screen:
+
+- 50 SWCs of `scripts/scale_check.py` over 30,000 ticks: a result of 26 MB with 503 columns is read in 0.14 s and shown in 0.2 s; 20 lanes added one by one in 2 s; with 20 lanes a redraw takes about 60 ms after moving the cursor, 75 ms after zooming and 120 ms after panning. Times are of one run on one PC.
+- `SilSample`: PASS with the delivered scenario. A seeded fault, the hysteresis of `SilControl_Slow` 2 K instead of 5 K, is not detected by that scenario, which cools from 108 to 104 degrees C. With 106 instead of 108 degrees C it is FAIL at 3410 ms in `P_Status_DE_OverTemp`, written by `SilControl_SWC`.
+- The executable (112 MB) ran the demo through `--cli` and an example run through its window, without Python on `PATH`, on the PC that built it. It was not tried on a PC without Python.
 
 ## M8 · Debug here
 
