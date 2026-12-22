@@ -1,5 +1,6 @@
 """Typed composition IR shared by JSON and the ARXML adapter."""
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 import re
 
@@ -7,6 +8,9 @@ from sil_contract import check, identifier, integer, keys, mapping, number, sour
 from sil_folders import folder_in
 from sil_headers import FIXED_CONSTANTS
 from sil_types import RESERVED_NAMES, Types, DEFAULT_INITIALIZER
+
+
+DECIMAL = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?')
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,9 @@ class Signal:
     readers: tuple[Endpoint, ...]
     value: object
     unconnected: bool = False
+    # physical = (n0 + n1 * raw) / d0 as the decimal texts (n0, n1, d0), None if physical equals raw, or
+    # 'unsupported'. Only a log scenario converts physical values.
+    scaling: object = None
 
 
 @dataclass(frozen=True)
@@ -137,6 +144,19 @@ def unconnected_flag(name, spec, provider):
     check(isinstance(spec['unconnected'], bool), f'Invalid unconnected flag for {name}')
     check(provider not in spec, f'Unconnected entry {name} has a {provider}')
     return spec['unconnected']
+
+
+def parse_scaling(name, spec, type_name, types):
+    if spec is None or spec == 'unsupported':
+        return spec
+    check(not types.aggregate(type_name), f'Scaling of aggregate signal {name}')
+    check(isinstance(spec, dict), f'Invalid scaling of signal {name}')
+    keys(spec, ('numerator', 'denominator'))
+    check(isinstance(spec['numerator'], list) and len(spec['numerator']) == 2, f'Invalid scaling of signal {name}')
+    texts = (*spec['numerator'], spec['denominator'])
+    check(all(isinstance(text, str) and DECIMAL.fullmatch(text) for text in texts) and Decimal(texts[1])
+          and Decimal(texts[2]), f'Invalid scaling of signal {name}')
+    return texts
 
 
 def parse_response(name, spec, arguments, types):
@@ -249,7 +269,7 @@ def parse_composition(cfg, path):
     signals = []
     for name, signal in mapping(cfg['signals']).items():
         identifier(name)
-        keys(signal, ('readers',), ('writer', 'initial', 'unconnected'))
+        keys(signal, ('readers',), ('writer', 'initial', 'unconnected', 'scaling'))
         check(isinstance(signal['readers'], list) and (signal['readers'] or 'writer' in signal), f'Empty signal {name}')
         writer = connect(signal['writer'], 'write') if 'writer' in signal else None
         readers = tuple(connect(reader, 'read') for reader in signal['readers'])
@@ -259,7 +279,8 @@ def parse_composition(cfg, path):
               f'Signal type mismatch for {name}')
         initial = signal.get('initial', DEFAULT_INITIALIZER)
         signals.append(Signal(name, type_name, types.initializer(type_name, initial), writer, readers,
-                              types.value(type_name, initial), unconnected_flag(name, signal, 'writer')))
+                              types.value(type_name, initial), unconnected_flag(name, signal, 'writer'),
+                              parse_scaling(name, signal.get('scaling'), type_name, types)))
 
     services = []
     for name, service in mapping(cfg['services']).items():

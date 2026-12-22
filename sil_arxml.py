@@ -498,21 +498,50 @@ class InitialValues:
             node.fail('Ambiguous CompuMethod references')
         return self.index.resolve(refs[0], ('COMPU-METHOD',)) if refs else None
 
-    def linear(self, method, value):
+    def scaling(self, member):
+        """Return how a data element's physical value follows from its raw value, for the manifest.
+
+        None means physical equals raw; 'unsupported' is a CompuMethod that cannot turn one into the other.
+        """
+        method = self.compu_method(member)
+        if method is None:
+            return None
+        node = method.one('CATEGORY', required=False)
+        kind = node.text() if node else '(none)'
+        if kind in ('IDENTICAL', 'TEXTTABLE'):
+            return None
+        if kind != 'LINEAR':
+            return 'unsupported'
+        forward, numerator, (denominator,) = self.coefficients(method)
+        n0, n1 = (node.text() for node in numerator)
+        if forward:
+            return {'numerator': [n0, n1], 'denominator': denominator.text()}
+        # raw = (n0 + n1 * phys) / d0 gives phys = (-n0 + d0 * raw) / n1; only the sign of n0 changes.
+        negated = n0[1:] if n0.startswith('-') else '-' + n0.lstrip('+')
+        return {'numerator': ['0' if not exact_number(numerator[0]) else negated, denominator.text()],
+                'denominator': n1}
+
+    def coefficients(self, method):
+        """Return the direction of a LINEAR CompuMethod and the nodes of its numerator and denominator."""
         forward = method.one('COMPU-INTERNAL-TO-PHYS', required=False)
         direction = method.one('COMPU-PHYS-TO-INTERNAL', required=False) if forward is None else forward
         scales = direction.items('COMPU-SCALES') if direction else []
         numerator, denominator = [], []
         if len(scales) == 1 and scales[0].tag == 'COMPU-SCALE':
             coefficients = scales[0].one('COMPU-RATIONAL-COEFFS')
-            numerator = [exact_number(node) for node in coefficients.items('COMPU-NUMERATOR')]
-            denominator = [exact_number(node) for node in coefficients.items('COMPU-DENOMINATOR')]
-        if len(numerator) != 2 or len(denominator) != 1 or not numerator[1] or not denominator[0]:
+            numerator = list(coefficients.items('COMPU-NUMERATOR'))
+            denominator = list(coefficients.items('COMPU-DENOMINATOR'))
+        values = [exact_number(node) for node in (*numerator, *denominator)]
+        if len(numerator) != 2 or len(denominator) != 1 or not values[1] or not values[2]:
             method.fail('LINEAR CompuMethod needs one COMPU-SCALE with two numerator values, '
                         'one denominator value and nonzero n1 and d0')
-        (n0, n1), (d0,) = numerator, denominator
+        return forward is not None, numerator, denominator
+
+    def linear(self, method, value):
+        forward, numerator, denominator = self.coefficients(method)
+        n0, n1, d0 = (exact_number(node) for node in (*numerator, *denominator))
         # phys = (n0 + n1 * raw) / d0 is inverted; a PHYS-TO-INTERNAL formula applies as it stands.
-        return (value * d0 - n0) / n1 if forward is not None else (n0 + n1 * value) / d0
+        return (value * d0 - n0) / n1 if forward else (n0 + n1 * value) / d0
 
     def text_table_value(self, site, method, text):
         matches = []
@@ -1118,6 +1147,9 @@ class Importer:
                         self.problems.add(error)
                     if values:
                         spec['initial'] = next(iter(values))
+                scaling = self.scaling(member, detail)
+                if scaling is not None:
+                    spec['scaling'] = scaling
                 target = self.manifest['signals']
             else:
                 spec = {'clients': [port.endpoint(member) for port in requesters]}
@@ -1129,6 +1161,16 @@ class Importer:
             if name in target:
                 member.fail(f'Ambiguous connection name {name}')
             target[name] = spec
+
+    def scaling(self, member, type_name):
+        """Return the scaling of a scalar data element; only a log scenario that uses it needs it."""
+        if self.values.scalar(type_name)[1] is None:
+            return None
+        try:
+            return self.values.scaling(member)
+        except ITEM_ERRORS:
+            # The import itself does not depend on it; a log scenario that maps the signal reports it.
+            return 'unsupported'
 
     def constants(self):
         """Return the values named by the text tables of the used types."""

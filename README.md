@@ -1,6 +1,6 @@
 # ASW SIL starter
 
-Run AUTOSAR Classic application C on a PC with generated explicit RTE functions and a deterministic schedule. No MATLAB, commercial RTE, GUI or third-party Python modules are required.
+Run AUTOSAR Classic application C on a PC with generated explicit RTE functions and a deterministic schedule. No MATLAB, commercial RTE or GUI is required, and CSV scenarios need no third-party Python modules.
 
 ## Quick start
 
@@ -19,7 +19,7 @@ To replay several scenarios with one native build, repeat `--scenario` in execut
 python sil.py --scenario examples/demo/normal.csv --scenario examples/demo/normal.csv
 ```
 
-Explicit scenario paths are relative to the current working directory (or absolute). If omitted, the scenario in `project.json` is used. All CSV inputs are validated before the build. Each scenario runs in a fresh native process and produces tick-exact results. The batch exits with a nonzero status if any scenario fails.
+Explicit scenario paths are relative to the current working directory (or absolute). If omitted, the scenario in `project.json` is used. All inputs are validated before the build. Each scenario runs in a fresh native process and produces tick-exact results. The exit code is 0 when everything passed or is unchanged, 1 for a failure, change or error, and 3 when a run had nothing to compare (NOT CHECKED).
 
 Run the multi-instance example with S/R fan-out, internal and external synchronous C/S, and offset scheduling:
 
@@ -48,7 +48,7 @@ python sil.py --stage replay --work-dir out/sil --junit out/results.xml
 
 A port that a composition leaves unconnected becomes an input or a stub. To give a stub a constant answer, add `default` to the service in a JSON manifest, or `responses` to an ARXML project; its CSV columns then become optional. For a composition, each run lists under `Assumptions for <scenario>` what the scenario did not set, such as inputs held at their initial value.
 
-CSV remains the default. `--batch` accepts a JSON list of scenario paths, `--policy` defines per-signal comparisons, and BLF scenarios use an optional `python-can` adapter. `--coverage` enables optional LLVM coverage on direct Clang builds. See the [contracts](docs/TECHNICAL_DECISIONS.md) for the JSON formats and tool requirements.
+CSV remains the default. `--batch` accepts a JSON list of scenario paths, `--policy` defines per-signal comparisons, `--warmup-ms` leaves the first part of a CSV run unjudged, and a raw BLF mapping uses an optional `python-can` adapter. `--coverage` enables optional LLVM coverage on direct Clang builds. See the [contracts](docs/TECHNICAL_DECISIONS.md) for the JSON formats and tool requirements.
 
 ## Use generated code
 
@@ -86,6 +86,33 @@ Components that define the same global, such as a calibration parameter or a sha
 For long runs add `--quiet`: the replay prints only failing lines, the verdict and the assumptions. `python scripts/scale_check.py --components 50 --ticks 30000` measures a synthetic composition of that size.
 
 Limits: the code must be generated for the word sizes of the host; PIM, implicit communication, queued S/R and asynchronous C/S are rejected.
+
+## Replay a CAN log
+
+A project made from generated code can take its inputs from a BLF log. Install `python -m pip install python-can cantools` (add `openpyxl` or `PyYAML` for definitions in Excel or YAML), then describe the run in a JSON file next to the log:
+
+```json
+{"log": "drive.blf", "dbc": ["vehicle.dbc"], "signals": "signals.xlsx", "warmup_ms": 2000}
+```
+
+`signals` is the signal definitions file of CAN Toolbox: each input row maps a port and data element to a CAN signal or a constant. Then run:
+
+```powershell
+python sil.py ../my-test/project.json --scenario ../my-test/drive.json
+```
+
+The run lists what it held at an initial value, limited or skipped. Without a baseline it ends as NOT CHECKED: logged ECU outputs are not judged.
+
+## Compare two releases
+
+Save the outputs of the released code, regenerate or point the project at the new code, and compare with the same scenario:
+
+```powershell
+python sil.py ../old/project.json --scenario drive.json --save-baseline baselines
+python sil.py ../new/project.json --scenario drive.json --baseline baselines --work-dir out/sil
+```
+
+The result is UNCHANGED, or CHANGED with the first changed tick and signal; `out/sil/changes.json` holds all changes. UNCHANGED does not prove that the behavior is correct. A comparison is refused when the inputs or the schedule differ. Both options also work with CSV scenarios, with or without `expect.` columns.
 
 ## What to expect
 

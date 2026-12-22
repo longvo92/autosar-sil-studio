@@ -32,7 +32,7 @@ Separate code generation, build and replay CLI stages. Cache by source, header, 
 
 # Next milestones
 
-M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 meets its completion conditions; M6 to M8 are not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
+M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 and M6 meet their completion conditions; M7 and M8 are not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
 
 ## M5 · Run real SWCs
 
@@ -61,6 +61,16 @@ The GCC and Clang paths, including ELF objects, were not run.
 DBC decoding, the mapping file, sample-and-hold, constants, warm-up, NOT CHECKED, and baselines. CLI only.
 
 Done when a 5-minute synthetic BLF with mixed cycle times replays, and a deliberate code change is reported as CHANGED with the first changed tick and signal.
+
+Implemented: log scenarios with a DBC and a CAN Toolbox definitions file (reader vendored in `vendor/`), physical scaling from the ARXML CompuMethods, sample-and-hold, constants, warm-up, NOT CHECKED, recording and baselines.
+
+Results, on Windows with CMake and MSVC 19.44, python-can 4.6.1 and cantools 41.3.1:
+
+- Met with `scripts/log_check.py`: a 5-minute log of 300,000 frames at about 1,000 per second (2.2 MB), most of them not needed, replays as 30,000 ticks. A lowered torque limit is reported as CHANGED at 22,530 ms in `Out_Torque`, the tick that follows from the logged torque. Decoding 0.9 s, build 4.0 s, replay with saving the baseline 0.1 s, comparison 0.05 s, baseline 208 KiB. Times are of one run on one PC.
+- Acceptance SWCs: the delivered CSV scenario saved as a baseline passes, a BLF written from its inputs is UNCHANGED against it, and a copy of the code with `TORQUE_STEP_C` 12 instead of 10 is CHANGED at 650 ms in the torque command, where the rate limiter first acts.
+- The comparison reads and compares rows that differ column by column: 3.7 s for 450 columns over 30,000 ticks when every row differs.
+
+The GCC and Clang paths were not run. No log from a real vehicle or bench was replayed.
 
 ## M7 · Scope
 

@@ -1,6 +1,6 @@
 # Product vision
 
-Status: approved on 2026-12-22. This describes the target. M5 is complete, M6 to M8 are not; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
+Status: approved on 2026-12-22. This describes the target. M5 and M6 are complete, M7 and M8 are not; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
 
 ## Purpose
 
@@ -40,6 +40,7 @@ The tool finds and explains problems. It never edits application code.
 | Calibration | `const volatile` and `#define` need no manifest support | Both take effect on rebuild |
 | Regression | Compare with a baseline run of the previous release | Expected values rarely exist, and it avoids CAN timing and resolution noise |
 | Signal mapping | Reuse the CAN Toolbox signal definitions file | Port names differ from DBC names, and the team already produces this format |
+| Definitions reader | Copy it into `vendor/` with a sync check; no shared package | The tool stays self-contained, the reader changes rarely, and only log scenarios need its third-party packages |
 | Inputs missing from the log | Constants from the mapping file | Nearly all inputs are on CAN |
 | NvM and DEM | S/R ports are ordinary signals; C/S operations are external stubs | The handwritten service application is outside the test |
 | IRV | Explicit access only (`Rte_IrvRead`, `Rte_IrvWrite`) | The owner can configure the models this way; implicit access can wait for a real need |
@@ -121,5 +122,4 @@ M5 runs real SWCs, M6 replays CAN logs and compares releases, M7 adds the scope,
 ## Open questions
 
 1. Does every SWC in a run come from the same release? If versions can be mixed, the report must list the version of each one.
-2. Should the CAN Toolbox definitions reader be copied with a sync check, or moved to a shared package? Its DBC decoding brings third-party packages, which must stay optional for the JSON and CSV core.
-3. Do company license terms allow MSVC Build Tools for colleagues? GCC is the fallback for running, but debugging it needs a separate trial.
+2. Do company license terms allow MSVC Build Tools for colleagues? GCC is the fallback for running, but debugging it needs a separate trial.

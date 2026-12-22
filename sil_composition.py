@@ -5,7 +5,28 @@ from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, check
 from sil_headers import STANDARD_HEADERS, rte_type_header
 from sil_model import parse_composition
 from sil_sources import follow
-from sil_types import value_leaves, value_text
+from sil_types import BUILTIN_TYPES, value_leaves, value_text
+
+
+TYPE_NAMES = {(kind.width, kind.limit, kind.minimum): name for name, kind in BUILTIN_TYPES.items()}
+
+
+class Recording:
+    """The values that a replay can record after a tick, for the comparison with a baseline.
+
+    Columns of role input are external values, output are results, internal are calls between components.
+    """
+
+    def __init__(self):
+        self.columns, self.storage = [], []
+
+    def add(self, kind, name, group, role, storage, type_name, types, *, available=None, scaling=None, **links):
+        for leaf in types.leaves(type_name):
+            self.columns.append({'kind': kind, 'name': name + leaf.suffix, 'group': group or name + leaf.suffix,
+                                 'role': role, 'type': TYPE_NAMES[leaf.width, leaf.limit, leaf.minimum],
+                                 'width': leaf.width, 'scaling': scaling, 'count': links.get('count'),
+                                 'status': links.get('status')})
+            self.storage.append((storage + leaf.suffix, available))
 
 
 def signature(symbol, args, types):
@@ -37,7 +58,7 @@ def trace_format(leaf):
     return ('%ld', 'long') if leaf.signed else ('%u', 'unsigned')
 
 
-def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
+def emit_call(endpoint, symbol, target, types, fields, code, resets, index, recording):
     """Emit one client wrapper and the observations for its last completed call."""
     args = endpoint.arguments
     base = f'sil_m2_record_{index}'
@@ -61,6 +82,19 @@ def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
     if outputs:
         code.append(f'static uint16 {success};')
         resets.append(f'    {success} = 0;')
+
+    # Calls of a service without a server leave the composition; they are results like written signals.
+    role = 'internal' if isinstance(target, str) else 'output'
+    links = {'count': f'count.{endpoint.name}', 'status': f'status.{endpoint.name}'}
+    recording.add('call', links['count'], endpoint.name, role, count, 'uint16', types)
+    recording.add('call', links['status'], endpoint.name, role, status, 'uint16', types, available=count,
+                  count=links['count'])
+    for i, arg, var in inputs:
+        recording.add('call', f'in.{endpoint.name}.{arg.name}', endpoint.name, role, var, arg.type_name, types,
+                      available=count, count=links['count'])
+    for i, arg, var in outputs:
+        recording.add('call', f'out.{endpoint.name}.{arg.name}', endpoint.name, role, var, arg.type_name, types,
+                      available=success, **links)
 
     code.append(signature(symbol, args, types) + ' {')
     code += [f'    if ({count} == UINT16_MAX) {{',
@@ -194,10 +228,19 @@ def generate_typed(model, include_dirs=()):
     check(not unresolved, '\n'.join(dict.fromkeys(f'{file}:{line}: Unresolved include "{name}"'
                                                   for file, line, name in unresolved)))
 
+    recording, signals = Recording(), []
     for index, signal in enumerate(model.signals):
         var = f'sil_m2_cell_{index}'
         code.append(f'static {signal.type_name} {var} = {signal.initializer};')
         add_projection(fields, f'expect.{signal.name}', var, signal.type_name, types)
+        scaling = list(signal.scaling) if isinstance(signal.scaling, tuple) else signal.scaling
+        scalar = not types.aggregate(signal.type_name)
+        leaf = next(types.leaves(signal.type_name))
+        signals.append([signal.name, {'type': TYPE_NAMES[leaf.width, leaf.limit, leaf.minimum] if scalar else None,
+                                      'writer': signal.writer is not None, 'scaling': scaling,
+                                      'initial': signal.value if scalar else None}])
+        recording.add('signal', signal.name, None, 'output' if signal.writer else 'input', var, signal.type_name,
+                      types, scaling=scaling)
         if signal.writer:
             writer = signal.writer
             source = '*arg_0' if types.aggregate(signal.type_name) else 'arg_0'
@@ -236,6 +279,7 @@ def generate_typed(model, include_dirs=()):
             status = f'sil_m2_stub_{index}_status'
             code.append(f'static uint16 {status};' if default is None else f'static uint16 {status} = {default.status};')
             fields[f'status.{service.name}'] = ReplayField(status, 255, default is None)
+            recording.add('stub', f'status.{service.name}', None, 'input', status, 'uint16', types)
             responses = {}
             for i, arg in enumerate(service.clients[0].arguments):
                 if arg.direction != 'in':
@@ -244,10 +288,11 @@ def generate_typed(model, include_dirs=()):
                     code.append(f'static {arg.type_name} {var}{initial};')
                     add_projection(fields, f'out.{service.name}.{arg.name}', var, arg.type_name, types,
                                    required=default is None)
+                    recording.add('stub', f'out.{service.name}.{arg.name}', None, 'input', var, arg.type_name, types)
                     responses[i] = var
             target = (status, responses)
         for client in service.clients:
-            emit_call(client, symbols[client.name], target, types, fields, code, resets, call_index)
+            emit_call(client, symbols[client.name], target, types, fields, code, resets, call_index, recording)
             call_index += 1
 
     before_dispatch = None
@@ -257,7 +302,10 @@ def generate_typed(model, include_dirs=()):
                  '    sil_m2_quiet = quiet;', *resets, '}']
     events = [Event(declare(event.instance, event.name, lambda symbol: f'void {symbol}(void)'), event.period,
                     event.offset) for event in model.events]
-    return ProjectCode(headers, code, fields, groups, events, before_dispatch, assumption_metadata(model))
+    description = {'signals': signals, 'columns': recording.columns,
+                   'schedule': [[event.instance, event.name, event.period, event.offset] for event in model.events]}
+    return ProjectCode(headers, code, fields, groups, events, before_dispatch, assumption_metadata(model),
+                       description, recording.storage)
 
 
 def generate_composition(cfg, path, include_dirs=()):

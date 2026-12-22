@@ -213,6 +213,8 @@ def generate_workspace(project, work, settings):
         payload = {'version': 1, 'project': str(project), 'inputs': inputs, 'settings': settings,
                    'code': code_hash(candidate, files), 'files': files, 'tick': tick, 'default': default,
                    'assumptions': generated.assumptions, 'quiet': True,
+                   # Version 2 of the native runtime takes a warm-up, records values and can end as NOT CHECKED.
+                   'runtime': 2, 'model': generated.model,
                    'fields': [[name, asdict(field)] for name, field in generated.fields.items()],
                    'groups': [group_state(group) for group in generated.groups]}
         generation = hash_data(payload)

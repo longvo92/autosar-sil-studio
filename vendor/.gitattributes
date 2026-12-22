@@ -1,0 +1,2 @@
+# Vendored files stay byte for byte as in their source repository.
+*.py text eol=lf

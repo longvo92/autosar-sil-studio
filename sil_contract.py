@@ -154,3 +154,7 @@ class ProjectCode:
     before_dispatch: str | None = None
     # Open ends of a composition that a scenario may leave to their constant values.
     assumptions: list[dict] = field(default_factory=list)
+    # External inputs, recorded values and schedule of a composition; a legacy manifest has none.
+    model: dict | None = None
+    # (C storage, C variable that says whether it holds a value) of every recorded column of the model.
+    records: list[tuple[str, str | None]] = field(default_factory=list)

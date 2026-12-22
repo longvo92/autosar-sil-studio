@@ -1,6 +1,6 @@
 # Technical decisions
 
-Python generates temporary RTE headers, main.c and CMakeLists.txt. The CMake and direct GCC backends build one native executable per CLI invocation. Each scenario launches a fresh process with fresh C static storage. No Python packages need installation.
+Python generates temporary RTE headers, main.c and CMakeLists.txt. The CMake and direct GCC backends build one native executable per CLI invocation. Each scenario launches a fresh process with fresh C static storage. The core needs the standard library only; log scenarios need `python-can` and `cantools`, and definitions files in Excel or YAML format need `openpyxl` or `PyYAML`. A missing package is one message with its `pip install` name, and nothing of them is imported for other runs.
 
 ## Legacy manifest contract
 
@@ -9,7 +9,7 @@ Python generates temporary RTE headers, main.c and CMakeLists.txt. The CMake and
 - services declares external getters. Each call returns the tick's status and writes its uint16 OUT argument only on success. Repeated calls in a tick share the response.
 - bindings maps globally unique Rte_Read_*, Rte_Write_* or Rte_Call_* symbols to [kind, target]. Use read, write or call. The demo has no per-instance namespace or full prototype validation.
 - schedule lists [void_function_name, period_ms] pairs in execution order. All tasks start at zero. Use positive integer periods. The base tick is their GCD.
-- scenario is a relative CSV path. Supply contiguous rows from zero at the base tick. set.NAME writes a cell, out.NAME and status.NAME configure services, expect.NAME compares a cell. Use integer values 0 through 65535 and status 0 or 1. At least one assertion column is required.
+- scenario is a relative CSV path. Supply contiguous rows from zero at the base tick. set.NAME writes a cell, out.NAME and status.NAME configure services, expect.NAME compares a cell. Use integer values 0 through 65535 and status 0 or 1. A run without assertion columns ends as NOT CHECKED. Log scenarios and baselines need a composition manifest, because a legacy manifest does not tell inputs from internal cells.
 
 Inputs apply before dispatch. Checks run after all due runnables in CSV column order. A mismatch stops the current process. A batch continues through remaining scenarios and exits nonzero if any failed. Do not infer production scheduling from data dependencies alone.
 
@@ -22,6 +22,7 @@ The `components` object selects the instance-scoped manifest. See `examples/comp
 - `cs` maps `port.operation` to exactly one client `api` or server C function `server`, plus an ordered `arguments` list of `[name, direction]` or `[name, direction, type]` entries. Directions are `in`, `out`, and `inout`. The default type is uint16. An IN scalar is passed by value; an IN aggregate is a pointer to const type. OUT/INOUT arguments are pointers to the corresponding type. All functions return `Std_ReturnType`. `services` maps connection names to a nonempty `clients` list and an optional `server` endpoint. All connected operation argument names, directions and types must match. Internal calls synchronously execute the server and propagate its actual return value.
 - External services omit `server`. Each tick must supply `status.SERVICE` (0–255) and `out.SERVICE.ARG` values within the declared implementation type for every OUT and INOUT argument, even when idle or returning an error, unless the service has a `default`. Successful stubs assign all configured outputs; on nonzero status they preserve OUT and INOUT values. Input arguments are observed from real calls. A shared external service uses the same tick response for all its clients.
 - `default` is `{"status": 0, "out": {"ARG": value}}` on a service without a server. `status` is 0–255; `out` gives every OUT and INOUT argument with the rules of a typed signal initializer and is omitted when there are none. The stub storage starts with these values and the matching columns become optional; a column overrides only its own field. Without a default a missing response stays an error.
+- A signal may give `scaling`: `{"numerator": ["-400", "1"], "denominator": "10"}` means physical = (n0 + n1 * raw) / d0, each as exact decimal text with nonzero n1 and d0. Without it raw equals physical. `"unsupported"` marks a CompuMethod that cannot be converted; only its use in a log scenario is an error. Scaling never changes generated code, CSV values or expected values.
 - `signals` without a writer and `services` without a server accept `"unconnected": true`. It records that a required port has no provider, is kept by `--export-manifest` and only affects the assumption list.
 - Calls are logged at invocation and completion, including client endpoint, incoming values, return status and successful outgoing values. Optional assertions are `expect.count.INSTANCE.PORT.OPERATION`, `expect.status.INSTANCE.PORT.OPERATION`, `expect.in.INSTANCE.PORT.OPERATION.ARG` and `expect.out.INSTANCE.PORT.OPERATION.ARG`. Counts reset per base tick; argument and status assertions use the last completed call of that tick. Output observations require success. Unavailable observations fail replay, including when a client is idle. Count overflow fails the process.
 - `irv` maps inter-runnable variable names to `access`, optional `type` (default uint16) and optional `initial` (default zero). `access` lists `[runnable, "read"|"write"]` pairs; each gives `TYPE Rte_IrvRead_RUNNABLE_NAME(void)` or `void Rte_IrvWrite_RUNNABLE_NAME(TYPE value)`. Only scalars and aliases of scalars are supported. There is one cell per instance and variable, a write is visible at once and init runnables have access too. `expect.irv.INSTANCE.NAME` compares the cell after the tick; there is no `set.` column.
@@ -87,6 +88,8 @@ The CompuMethod of a physical value is the one of the data element, otherwise th
 - `TEXTTABLE`: `VT` selects the one entry with that text and equal limits. A number is accepted only as boolean 0 or 1.
 - A boolean without a text table also accepts `true` and `false` in any letter case.
 
+The importer also writes `scaling` for every scalar sender-receiver element from the CompuMethod found the same way. `LINEAR` with `COMPU-INTERNAL-TO-PHYS` is taken as it stands; a lone `COMPU-PHYS-TO-INTERNAL` is inverted exactly. `IDENTICAL` and `TEXTTABLE` give none. Any other category or an invalid `LINEAR` gives `"unsupported"` and does not fail the import.
+
 When the value and the CompuMethod both name a unit, the units must be equal; there is no unit conversion. The calculation is exact rational arithmetic on the decimal text. An integer result may miss an integer by at most 1e-6 raw units, to absorb rounded factors, and must fit the resolved type. A float32 result is rounded to binary32. Ports of one signal and the sidecar are compared after conversion.
 
 A sidecar value replaces a form that is not read: an aggregate, another value specification or application value category, or another CompuMethod category. It never hides an invalid value of an accepted form. While other problems keep connections from being checked, unsupported forms are listed only if the sidecar has no `initials`.
@@ -105,15 +108,30 @@ The proposed schedule lists init events in composition order, then periodic even
 
 ## Replay dataset
 
-Repeat `--scenario` to override the manifest's default CSV with an ordered list of paths. Python validates each CSV before compiling and writes a temporary binary dataset. Generated C depends on the manifest and schedule, independently of scenario lengths, values or column order.
+Repeat `--scenario` to override the manifest's default CSV with an ordered list of paths. Python validates each scenario before compiling and writes a temporary binary dataset. Generated C depends on the manifest and schedule, independently of scenario lengths, values or column order.
 
-The private dataset layout is little-endian. A uint32 row count and uint32 column count precede one uint32 generated field ID per CSV column (excluding time_ms). The remaining data is a row-major sequence of typed scalar values, with exactly one row per base tick starting at zero. Integer and boolean fields of 8 or 16 bits use two bytes (two's complement when signed), 32-bit integer fields four bytes and float32 fields four IEEE 754 binary32 bytes. The C runtime rejects integer values outside the range of the field. The C runtime streams rows, derives time from the tick index, applies the requested inputs, dispatches runnables and evaluates expected values. Missing, truncated or malformed data fails replay. Memory used for replay data is proportional to the number of fields, independently of scenario length. The binary layout is an internal build artifact.
+The private dataset layout is little-endian. A uint32 row count and uint32 column count precede one uint32 generated field ID per CSV column (excluding time_ms). The remaining data is a row-major sequence of typed scalar values, with exactly one row per base tick starting at zero. Integer and boolean fields of 8 or 16 bits use two bytes (two's complement when signed), 32-bit integer fields four bytes and float32 fields four IEEE 754 binary32 bytes. The C runtime rejects integer values outside the range of the field. The C runtime streams rows, derives time from the tick index, applies the requested inputs, dispatches runnables and evaluates expected values. Missing, truncated or malformed data fails replay. Memory used for replay data is proportional to the number of fields, independently of scenario length. The binary layout is an internal build artifact. The executable takes the dataset name and optionally `--quiet`, `--warmup MS` and `--record FILE`. Work directories of earlier versions still replay CSV and raw BLF scenarios with expected values; NOT CHECKED runs, warm-up, log scenarios and baselines ask for a regeneration.
 
 ## Assumptions
 
 For composition projects the runner lists, per scenario, what was not set: unconnected inputs and operations, external inputs without a `set.` column (held at their initial value), default responses whose columns are missing and inter-runnable variables that are read and never written. An aggregate input is listed once when no leaf is set, otherwise by missing leaf. Lines follow manifest order: signals, services, inter-runnable variables. The list is printed before the replay (before the whole CTest run on CMake) and stored as one `assumption` property per line in the JUnit testcase. It never changes a verdict. Legacy manifests do not distinguish inputs from internal cells and list nothing. The data is part of the generation metadata; a work directory without it still replays and lists nothing.
 
 ## Regression workflow
+
+### Verdicts
+
+| Verdict | Exit code | When |
+|---|---:|---|
+| PASS | 0 | Expected values exist outside the warm-up and all match |
+| UNCHANGED | 0 | Compared with a baseline without a difference |
+| FAIL, CHANGED, ERROR | 1 | A mismatch, a difference, or an input, build, execution or comparison error |
+| NOT CHECKED | 3 | The run finished, but nothing was compared |
+
+`warmup_ms` of a log scenario, or `--warmup-ms N` for CSV and raw BLF scenarios, replays the ticks before that time without comparing expected values or a baseline there. With expected values and a baseline both results are printed and the worse one decides. A batch exits with 1 if any scenario failed, changed or could not be compared, else 3 if any was not checked. A batch that is not all PASS ends with one line per scenario.
+
+The native program prints `NOT CHECKED` and returns 3 when it compared nothing. Python accepts that only with this last line, because `abort()` also returns 3 on Windows, and treats exit code 0 of a scenario without expected values as a failure. CTest knows only passed and failed, so the CMake backend starts the executable directly for runs with a warm-up, without expected values or with a record. JUnit reports NOT CHECKED as `skipped`, CHANGED as `failure` and a refused comparison as `error`.
+
+### Stages
 
 The default CLI performs generation, validation, build and replay in a temporary directory. Each individual stage (`--stage generate`, `--stage build`, `--stage replay`) requires a `--work-dir` initialized by generation. The directory retains generated sources, native executables and generation/build metadata. The build stage requires generated sources but no scenario data. Replay validates scenarios and uses the retained executable without compiling. A changed input or generated artifact requires regeneration; a changed executable or missing build requires a successful build. The workspace is exclusive to one invocation at a time.
 
@@ -125,7 +143,7 @@ The default CLI performs generation, validation, build and replay in a temporary
 
 ### Comparison policy and JUnit
 
-`--quiet` passes the same argument to the native program, which then prints only the failing line, `FAIL` or `PASS`; the assumption list is still printed. Verdicts and exit codes are unchanged. Quiet replay starts the executable directly on both backends, numbers the lines of a batch as CTest does, and writes the JUnit structure of the direct backend. A work directory of an earlier version has to be regenerated for it. A scenario without any `expect.` column is rejected.
+`--quiet` passes the same argument to the native program, which then prints only the failing line, `FAIL`, `PASS` or `NOT CHECKED`; the assumption list is still printed. Verdicts and exit codes are unchanged. Quiet replay starts the executable directly on both backends, numbers the lines of a batch as CTest does, and writes the JUnit structure of the direct backend. A work directory of an earlier version has to be regenerated for it. A scenario without any `expect.` column runs as NOT CHECKED on the command line; the library helper `generate()` still rejects it.
 
 `ctest -V` holds the whole output of a test in memory: about 1.2 GB for the 540 MB trace of 50 SWCs over 30,000 ticks, and it crashed once at that size. When the datasets of a CMake replay exceed 4 MiB, the executable is started directly and its lines are streamed with the same `N: ` numbers, without the CTest header and summary. The JUnit report then keeps the last 1000 lines of each trace, which include any failure, and says how many were omitted.
 
@@ -160,6 +178,45 @@ The optional `python-can` package supplies BLF decoding. Use a JSON scenario des
 ```
 
 `blf` is a relative or absolute BLF path. All fields are raw unsigned little-endian bit slices of length 1–16, with bit zero at the least significant bit of the first payload byte. Only unsigned columns of up to 16 bits can be mapped; signed, 32-bit and float32 columns are rejected by name. Optional `extended` and `channel` select identifier type and channel. Time is relative to the first CAN message, rounded to microseconds and assigned to consecutive base-tick intervals starting at zero. Each mapped column must occur exactly once in each of the specified `rows`; absent, duplicate, out-of-order or undersized samples fail. Frames beyond the replay window are ignored. The adapter does not perform DBC scaling or sample-and-hold.
+
+The raw adapter above stays unchanged. Scaled and sample-and-hold replay of real logs uses a log scenario.
+
+## Log scenarios
+
+A JSON scenario with the key `log`:
+
+```json
+{
+  "log": "drive.blf",
+  "dbc": ["vehicle.dbc", {"file": "chassis.dbc", "channel": 2}],
+  "signals": "signals.xlsx",
+  "start_ms": 0,
+  "duration_ms": 60000,
+  "warmup_ms": 2000
+}
+```
+
+Paths are relative to the scenario file. Channels count from 1 as CAN tools show them (python-can channel 0 is channel 1); a DBC without a channel applies to all channels, and a message that then arrives on several is listed. `start_ms`, `duration_ms` and `warmup_ms` are optional. Time 0 is the first data frame plus `start_ms`. The run has one tick per base period from 0 up to the last frame, and at most the ticks before `duration_ms`.
+
+`signals` is a CAN Toolbox signal definitions file (XLSX, CSV, YAML, JSON or TXT), read by the vendored reader in `vendor/`. `Interface` and `Data Element` of an input row name the external input `INTERFACE_ELEMENT` of the composition: the port and data element of a root port. Every enabled input row needs a CAN signal or a constant; CAN Toolbox would use 0 instead. Output rows are listed as `logged output NAME is not judged` and not decoded. `Datatype` is ignored, because the implementation type is known.
+
+- Names of CAN signals and messages match exactly, otherwise ignoring case and other characters than letters and digits, as CAN Toolbox does. Only needed messages are decoded, with `cantools`: standard and extended identifiers, CAN FD, multiplexed, signed and float signals.
+- Without `Message`, the one message with that signal that has frames in the log is used. Several such messages are an error that lists them.
+- The value of an input is the CAN physical value, then the value map, then the formula. A constant takes its place. `scaling` turns it into the raw value: for integers rounded half away from zero and limited to the range of the type, which is listed with count and first time. A result that is not finite is an error.
+- A tick takes the last sample at or before its time; frames before time 0 count. Before its first sample an input keeps its initial value, which is listed, as is an input without any sample. Error and remote frames are ignored; frames that are too short, have another length than the message or cannot be decoded are skipped and listed. Frames are ordered by time stamp.
+- Services without a server need `responses` or `default` in the project.
+
+Problems of definitions, DBC and ports are collected and reported together. The log is read once and only the samples of needed messages are kept.
+
+## Recording and baselines
+
+`--save-baseline DIR` writes `DIR/NAME.silbase` per scenario, NAME being the file name of the scenario without its suffix; `--baseline DIR` compares with that file. A missing or damaged file is an error before the build. Saving never replaces a file, refuses two scenarios of one name and skips a failed run.
+
+With `--record` the native program appends after every tick all sender-receiver cells, the stub responses and count, status, inputs and successful outputs of the last call of every client operation, in little-endian binary with zero for values that do not exist. A footer marks a complete record. After a failed expected value it keeps running without further output, so that the record covers every tick. IRVs are not recorded: they are internal to a component and may change.
+
+A baseline is a ZIP file with `metadata.json` (format version, tick, number of ticks, warm-up, schedule, columns with type and scaling, assumptions, creation time, SHA-256 of the scenario, log, DBC, definitions and application sources, without absolute paths) and `data.bin`.
+
+The comparison is refused when tick, number of ticks, schedule, the set, type or scaling of the external inputs and stub responses, or any of their values in any tick differs; the first difference is named. Other input files with equal values are accepted and mentioned. After the warm-up every signal with a writer and every call of a service without a server is compared, exactly unless `--policy` gives a tolerance for `expect.NAME`. A signal or operation on one side only, or another type or scaling, is CHANGED. The report names the first tick with a difference with the values of all signals that differ in it, and per changed signal the number of ticks, the first one and the largest difference, limited to 20 lines each; `changes.json` in the work directory holds all. UNCHANGED does not prove that the behavior is correct.
 
 ### Optional LLVM coverage
 

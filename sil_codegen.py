@@ -97,9 +97,22 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
         kind = runtime_prefix + ('FLOAT' if field.is_float else 'SIGNED' if field.signed else 'UNSIGNED')
         code.append(f'    {{ {expected}, &{field.storage}, {field.minimum}.0, {field.limit or 0}.0, '
                     f'{comparison.get(name, 0)}, {field.width}u, {kind}, {int(field.required)}, {available} }},')
-    code += ['};', f'#define {runtime_prefix}BASE_TICK {tick}u',
+    code.extend(['};', 'typedef struct {', '    const void *value;', '    const uint16 *available;',
+                 '    uint8_t width;', f'}} {runtime_prefix}Record;',
+                 f'static const {runtime_prefix}Record {runtime_prefix}records[] = {{'])
+    record_size = 0
+    for column, (storage, available) in zip(project.model['columns'] if project.model else [], project.records):
+        available = f'&{available}' if available else 'NULL'
+        code.append(f'    {{ &{storage}, {available}, {column["width"]}u }},')
+        record_size += column['width']
+        kind = 'expect.' if column['kind'] != 'stub' else ''
+        column['tolerance'] = comparison.get(kind + column['name'], 0)
+    code += ['    { NULL, NULL, 0u }', '};', f'#define {runtime_prefix}RECORD_SIZE {record_size or 1}u',
+             f'#define {runtime_prefix}BASE_TICK {tick}u',
              # Set by the --quiet argument: only failing lines and the verdict are printed.
              f'static int {runtime_prefix}quiet;',
+             # Set by the --warmup argument: expected values of earlier ticks are not compared.
+             f'static uint32_t {runtime_prefix}warmup;',
              f'static void {runtime_prefix}dispatch(uint32_t {runtime_prefix}time_ms) {{']
     time = f'{runtime_prefix}time_ms'
     if project.before_dispatch:
@@ -260,7 +273,62 @@ static double sil_replay_load(const sil_replay_Field *field)
     return (double)*(const uint16 *)field->value;
 }
 
-static int sil_replay_run(FILE *data)
+static void sil_replay_put_u32(unsigned char *out, uint32_t value, unsigned width)
+{
+    for (unsigned i = 0; i < width; ++i) out[i] = (unsigned char)(value >> (8u * i));
+}
+
+/* One row of the record: little-endian, and zero for a value that does not exist in this tick. */
+static int sil_replay_record_tick(FILE *record)
+{
+    static unsigned char row[sil_replay_RECORD_SIZE];
+    size_t size = 0;
+    for (const sil_replay_Record *item = sil_replay_records; item->width; ++item) {
+        unsigned width = item->width;
+        uint32_t bits = 0;
+        if (!item->available || *item->available) {
+            if (width == 1u) {
+                uint8_t value;
+                memcpy(&value, item->value, sizeof(value));
+                bits = value;
+            } else if (width == 2u) {
+                uint16_t value;
+                memcpy(&value, item->value, sizeof(value));
+                bits = value;
+            } else {
+                memcpy(&bits, item->value, sizeof(bits));
+            }
+        }
+        sil_replay_put_u32(row + size, bits, width);
+        size += width;
+    }
+    return fwrite(row, 1, size, record) == size;
+}
+
+static int sil_replay_record_header(FILE *record)
+{
+    unsigned char header[12] = {'S', 'I', 'L', 'R', 'E', 'C', '0', '1'};
+    uint32_t size = 0;
+    for (const sil_replay_Record *item = sil_replay_records; item->width; ++item) size += item->width;
+    sil_replay_put_u32(header + 8, size, 4u);
+    return fwrite(header, 1, sizeof(header), record) == sizeof(header);
+}
+
+/* The footer marks a complete record; a process that ends before it leaves none. */
+static int sil_replay_record_footer(FILE *record, uint32_t ticks)
+{
+    unsigned char footer[12] = {0, 0, 0, 0, 'S', 'I', 'L', 'D', 'O', 'N', 'E', '1'};
+    sil_replay_put_u32(footer, ticks, 4u);
+    return fwrite(footer, 1, sizeof(footer), record) == sizeof(footer);
+}
+
+static int sil_replay_record_error(void)
+{
+    fputs("FAIL cannot write the replay record\n", stderr);
+    return 1;
+}
+
+static int sil_replay_run(FILE *data, FILE *record)
 {
     uint32_t row_count, column_count;
     uint32_t columns[sil_replay_FIELD_COUNT];
@@ -268,11 +336,12 @@ static int sil_replay_run(FILE *data)
     size_t row_size = 0;
     unsigned char seen[sil_replay_FIELD_COUNT] = {0};
     unsigned char row[4 * sil_replay_FIELD_COUNT];
-    int has_expected = 0;
+    int compared = 0, failed_run = 0;
 
     if (!sil_replay_read_u32(data, &row_count) || !sil_replay_read_u32(data, &column_count) ||
         !row_count || row_count - 1u > 2147483647u / sil_replay_BASE_TICK ||
-        !column_count || column_count > sil_replay_FIELD_COUNT) return sil_replay_invalid_dataset();
+        column_count > sil_replay_FIELD_COUNT) return sil_replay_invalid_dataset();
+    if (record && !sil_replay_record_header(record)) return sil_replay_record_error();
 
     for (uint32_t i = 0; i < column_count; ++i) {
         uint32_t id;
@@ -282,9 +351,7 @@ static int sil_replay_run(FILE *data)
         offsets[i] = row_size;
         row_size += sil_replay_fields[id].width == 4u ? 4u : 2u;
         seen[id] = 1;
-        if (sil_replay_fields[id].expected_name) has_expected = 1;
     }
-    if (!has_expected) return sil_replay_invalid_dataset();
     for (size_t i = 0; i < sil_replay_FIELD_COUNT; ++i) {
         if (sil_replay_fields[i].required && !seen[i]) return sil_replay_invalid_dataset();
     }
@@ -300,18 +367,22 @@ static int sil_replay_run(FILE *data)
             if (!field->expected_name) sil_replay_store(field, value);
         }
         sil_replay_dispatch(time_ms);
-        for (uint32_t i = 0; i < column_count; ++i) {
+        if (record && !sil_replay_record_tick(record)) return sil_replay_record_error();
+        if (failed_run || time_ms < sil_replay_warmup) continue;
+        for (uint32_t i = 0; i < column_count && !failed_run; ++i) {
             const sil_replay_Field *field = &sil_replay_fields[columns[i]];
             if (field->expected_name) {
                 double expected = sil_replay_row_value(row + offsets[i], field);
                 if (field->available && !*field->available) {
                     printf("%lu ms FAIL %s unavailable\n", (unsigned long)time_ms, field->expected_name);
                     if (sil_replay_quiet) puts("FAIL");
-                    return 1;
+                    failed_run = 1;
+                    break;
                 }
                 double actual = sil_replay_load(field);
                 double delta = actual >= expected ? actual - expected : expected - actual;
                 int failed = !isfinite(actual) || delta > field->tolerance;
+                compared = 1;
                 if (sil_replay_quiet && !failed) continue;
                 if (field->kind == sil_replay_FLOAT) {
                     printf("%lu ms %s=%.9g expected %.9g", (unsigned long)time_ms,
@@ -331,24 +402,55 @@ static int sil_replay_run(FILE *data)
                 putchar('\n');
                 if (failed) {
                     if (sil_replay_quiet) puts("FAIL");
-                    return 1;
+                    failed_run = 1;
                 }
             }
         }
+        if (failed_run) {
+            if (!record) return 1;
+            /* The record goes on to the last tick for the baseline comparison; nothing more is printed. */
+            sil_replay_quiet = 1;
+        }
     }
     if (fgetc(data) != EOF || ferror(data)) return sil_replay_invalid_dataset();
+    if (record && !sil_replay_record_footer(record, row_count)) return sil_replay_record_error();
+    if (failed_run) return 1;
+    if (!compared) {
+        puts("NOT CHECKED");
+        return 3;
+    }
     puts("PASS");
     return 0;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc == 3 && strcmp(argv[2], "--quiet") == 0) sil_replay_quiet = 1;
-    else if (argc != 2) return sil_replay_invalid_dataset();
+    const char *record_path = NULL;
+    FILE *record = NULL;
+    if (argc < 2) return sil_replay_invalid_dataset();
+    for (int i = 2; i < argc; ++i) {
+        if (strcmp(argv[i], "--quiet") == 0) {
+            sil_replay_quiet = 1;
+        } else if (strcmp(argv[i], "--record") == 0 && i + 1 < argc) {
+            record_path = argv[++i];
+        } else if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
+            for (const char *digit = argv[++i]; *digit; ++digit) {
+                if (*digit < '0' || *digit > '9') return sil_replay_invalid_dataset();
+                sil_replay_warmup = sil_replay_warmup * 10u + (uint32_t)(*digit - '0');
+            }
+        } else {
+            return sil_replay_invalid_dataset();
+        }
+    }
     FILE *data = fopen(argv[1], "rb");
     if (!data) return sil_replay_invalid_dataset();
-    int result = sil_replay_run(data);
+    if (record_path && !(record = fopen(record_path, "wb"))) {
+        fclose(data);
+        return sil_replay_record_error();
+    }
+    int result = sil_replay_run(data, record);
     fclose(data);
+    if (record && fclose(record) != 0) result = sil_replay_record_error();
     return result;
 }
 '''

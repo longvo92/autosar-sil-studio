@@ -1,5 +1,6 @@
 """Run validated scenarios on a native executable and emit regression reports."""
 from collections import deque
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,58 @@ from sil_scenarios import dataset_name
 LARGE_REPLAY = 4 * 1024 * 1024
 # Lines of a large trace that its JUnit report keeps; a failure is always at the end.
 REPORTED_LINES = 1000
+# The exit code of the command line for each verdict of a scenario.
+EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
+
+
+@dataclass
+class Outcome:
+    """The verdict of one scenario from its expected values and, if asked for, from its baseline."""
+
+    scenario: Path
+    expected: str
+    compared: str | None = None
+
+    @property
+    def verdict(self):
+        """The worse of both results; a comparison that compared nothing does not count."""
+        if self.expected == 'FAIL' or self.compared in (None, 'NOT CHECKED'):
+            return self.expected
+        if self.compared in ('CHANGED', 'ERROR'):
+            return self.compared
+        return 'PASS' if self.expected == 'PASS' else self.compared
+
+
+def exit_code(verdicts):
+    codes = {EXIT_CODES[verdict] for verdict in verdicts}
+    return 1 if 1 in codes else 3 if 3 in codes else 0
+
+
+def native_verdict(result, judged):
+    """What one native run says about the expected values.
+
+    A scenario without judged values must end with exit code 3 and say so in its last line: a crash can use the
+    same code, and an early exit with code 0 would look like a pass.
+    """
+    if judged:
+        return 'PASS' if result.returncode == 0 else 'FAIL'
+    lines = (result.stdout or '').rstrip().rsplit('\n', 1)
+    return 'NOT CHECKED' if result.returncode == 3 and lines[-1] == 'NOT CHECKED' else 'FAIL'
+
+
+def console(text):
+    # A path may hold characters that a redirected console cannot encode.
+    encoding = sys.stdout.encoding or 'utf-8'
+    print(text.encode(encoding, 'backslashreplace').decode(encoding), flush=True)
+
+
+def print_summary(outcomes):
+    """One line per scenario of a batch, unless every one of them simply passed."""
+    if len(outcomes) < 2 or all(outcome.verdict == 'PASS' and outcome.compared is None for outcome in outcomes):
+        return
+    for outcome in outcomes:
+        detail = f' (expected values {outcome.expected}, baseline {outcome.compared})' if outcome.compared else ''
+        console(f'{outcome.verdict:<12}{outcome.scenario}{detail}')
 
 
 class JunitReport:
@@ -70,12 +123,8 @@ def scenario_properties(testcase, scenario, assumptions):
 
 
 def print_assumptions(scenario, assumptions):
-    if not assumptions:
-        return
-    text = '\n'.join([f'Assumptions for {scenario}', *(f'  {line}' for line in assumptions)])
-    # A scenario path may hold characters that a redirected console cannot encode.
-    encoding = sys.stdout.encoding or 'utf-8'
-    print(text.encode(encoding, 'backslashreplace').decode(encoding), flush=True)
+    if assumptions:
+        console('\n'.join([f'Assumptions for {scenario}', *(f'  {line}' for line in assumptions)]))
 
 
 def replay_ctest(executable, directory, scenarios, report, assumptions):
@@ -106,7 +155,19 @@ def replay_ctest(executable, directory, scenarios, report, assumptions):
         else:
             result.check_returncode()
             raise ValueError('CTest did not produce a JUnit report')
-    result.check_returncode()
+    return result
+
+
+def ctest_outcomes(result, directory, scenarios):
+    """Read which tests of a CTest run failed; without that list a failed run names no passing scenario."""
+    if result.returncode == 0:
+        return [Outcome(scenario, 'PASS') for scenario in scenarios]
+    listed = directory / 'Testing/Temporary/LastTestsFailed.log'
+    if not listed.is_file():
+        return []
+    failed = {line.partition(':')[2] for line in listed.read_text(encoding='utf-8', errors='replace').splitlines()}
+    return [Outcome(scenario, 'FAIL' if test_name(index, len(scenarios)) in failed else 'PASS')
+            for index, scenario in enumerate(scenarios)]
 
 
 def run_prefixed(command, directory, env, prefix):
@@ -124,19 +185,27 @@ def run_prefixed(command, directory, env, prefix):
 
 
 def replay_direct(executable, directory, scenarios, report, profile_directory=None, *, assumptions, quiet=False,
-                  numbered=False):
+                  numbered=False, prefixed=False, judged=None, arguments=None, comparer=None, outcomes=None):
+    """Start the executable per scenario and return the last failed native run, if any.
+
+    judged says per scenario whether it has expected values to compare, arguments are extra ones of the executable,
+    and comparer(index, expected verdict) returns (baseline verdict or None, lines to report). The verdicts are
+    appended to outcomes.
+    """
     suite = ET.Element('testsuite', name='asw-sil', tests=str(len(scenarios)), errors='0')
-    failures, failure = 0, None
+    counts, failure = {'failure': 0, 'error': 0, 'skipped': 0}, None
     for index, scenario in enumerate(scenarios):
-        command = [executable, dataset_name(index), *(['--quiet'] if quiet else [])]
+        command = [executable, dataset_name(index), *(['--quiet'] if quiet else []),
+                   *(arguments[index] if arguments else [])]
         env = os.environ.copy()
         if profile_directory is not None:
             env['LLVM_PROFILE_FILE'] = str(profile_directory / f'scenario-{index + 1}-%p.profraw')
         print_assumptions(scenario, assumptions[index])
+        checked = judged is None or judged[index]
         start = time.perf_counter()
         # Quiet output does not name the scenario, so the lines of a batch are numbered as CTest does.
-        prefix = f'{index + 1}: ' if numbered or (quiet and len(scenarios) > 1) else ''
-        if report.path is None and not prefix:
+        prefix = f'{index + 1}: ' if numbered or ((quiet or prefixed) and len(scenarios) > 1) else ''
+        if report.path is None and not prefix and checked:
             result = subprocess.run(command, cwd=directory, env=env)
         elif report.path is None or numbered:
             result = run_prefixed(command, directory, env, prefix)
@@ -144,17 +213,41 @@ def replay_direct(executable, directory, scenarios, report, profile_directory=No
             result = subprocess.run(command, cwd=directory, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             print(''.join(prefix + line for line in result.stdout.splitlines(True)), end='', flush=True)
-        if report.path is not None:
-            testcase = ET.SubElement(suite, 'testcase', name=test_name(index, len(scenarios)),
-                                     time=f'{time.perf_counter() - start:.6f}')
-            scenario_properties(testcase, scenario, assumptions[index])
-            ET.SubElement(testcase, 'system-out').text = result.stdout
-            if result.returncode:
-                ET.SubElement(testcase, 'failure', message=f'Native replay returned {result.returncode}').text = result.stdout
-        if result.returncode:
-            failures += 1
+        seconds = time.perf_counter() - start
+        outcome = Outcome(scenario, native_verdict(result, checked))
+        lines = []
+        if outcome.expected == 'FAIL' and not checked:
+            lines.append(f'FAIL the native replay ended with code {result.returncode} and without a verdict')
+        if comparer is not None:
+            outcome.compared, more = comparer(index, outcome.expected)
+            lines.extend(more)
+        for line in lines:
+            console(prefix + line)
+        if outcomes is not None:
+            outcomes.append(outcome)
+        if outcome.expected == 'FAIL' and result.returncode:
             failure = result
-    suite.set('failures', str(failures))
+        if report.path is None:
+            continue
+        testcase = ET.SubElement(suite, 'testcase', name=test_name(index, len(scenarios)), time=f'{seconds:.6f}')
+        scenario_properties(testcase, scenario, assumptions[index])
+        output = result.stdout + ''.join(f'{line}\n' for line in lines)
+        ET.SubElement(testcase, 'system-out').text = output
+        kind = None
+        if outcome.expected == 'FAIL':
+            kind, message = 'failure', f'Native replay returned {result.returncode}'
+        elif outcome.verdict == 'CHANGED':
+            kind, message = 'failure', lines[0]
+        elif outcome.verdict == 'ERROR':
+            kind, message = 'error', lines[0]
+        elif outcome.verdict == 'NOT CHECKED':
+            kind, message = 'skipped', 'NOT CHECKED: nothing was compared'
+        if kind:
+            counts[kind] += 1
+            ET.SubElement(testcase, kind, message=message).text = output
+    suite.set('failures', str(counts['failure']))
+    suite.set('errors', str(counts['error']))
+    suite.set('skipped', str(counts['skipped']))
     report.publish(suite)
     return failure
 
@@ -180,24 +273,36 @@ def llvm_coverage(executable, profile_directory, output, profdata, cov, scenario
 
 
 def replay_workspace(executable, directory, state, scenarios, report, assumptions, coverage_dir=None,
-                     profdata='llvm-profdata', cov='llvm-cov', quiet=False):
-    numbered = False
+                     profdata='llvm-profdata', cov='llvm-cov', quiet=False, judged=None, arguments=None, comparer=None):
+    """Replay all scenarios and return their verdicts; a failed native run raises after they are reported."""
+    numbered = prefixed = False
     if state['settings']['backend'] == 'cmake':
         size = sum((directory / dataset_name(index)).stat().st_size for index in range(len(scenarios)))
         # A large trace keeps the line numbers of CTest, but not its memory use.
         numbered = not quiet and size > LARGE_REPLAY
+        # CTest only knows passed and failed tests and runs them without further arguments.
+        plain = (judged is None or all(judged)) and not (arguments and any(arguments)) and comparer is None
         # CTest adds its own output around every line, so a quiet replay starts the executable itself.
-        if not quiet and not numbered:
-            replay_ctest(executable, directory, scenarios, report, assumptions)
-            return
+        if not quiet and not numbered and plain:
+            result = replay_ctest(executable, directory, scenarios, report, assumptions)
+            outcomes = ctest_outcomes(result, directory, scenarios)
+            if result.returncode:
+                print_summary(outcomes)
+            result.check_returncode()
+            return [outcome.verdict for outcome in outcomes]
+        prefixed = not quiet
     raw = None
     if state['settings']['coverage']:
         check(coverage_dir is not None, 'Missing LLVM coverage output directory')
         raw = directory / 'profiles'
         raw.mkdir()
+    outcomes = []
     failure = replay_direct(executable, directory, scenarios, report, raw, assumptions=assumptions, quiet=quiet,
-                            numbered=numbered)
+                            numbered=numbered, prefixed=prefixed, judged=judged, arguments=arguments,
+                            comparer=comparer, outcomes=outcomes)
     if raw is not None:
         llvm_coverage(executable, raw, coverage_dir, profdata, cov, len(scenarios))
+    print_summary(outcomes)
     if failure is not None:
         failure.check_returncode()
+    return [outcome.verdict for outcome in outcomes]
