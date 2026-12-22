@@ -580,6 +580,8 @@ class Importer:
         self.folders = CodegenFolders(base, config.get('codegen', []), read_xml, LEAF_TYPES, inputs)
         self.types = ImplementationTypes(index, problems)
         self.ports, self.parents, self.instances, self.leaves = {}, {}, {}, {}
+        # The component prototype of every instance below the root composition.
+        self.prototypes = {}
         self.members_cache = {}
         # Items with a recorded problem: whatever depends on them is skipped instead of reported.
         self.failed_ports, self.failed_prototypes = set(), set()
@@ -676,6 +678,7 @@ class Importer:
             prototype.fail(f'Unsupported composition member {prototype.tag}')
         child = self.index.resolve(prototype.one('TYPE-TREF'), (*LEAF_TYPES, COMPOSITION))
         children[prototype.path] = child
+        self.prototypes[scope + (prototype.name,)] = prototype
         self.instantiate(child, scope + (prototype.name,), (*ancestry, component.path))
 
     def add_connector(self, scope, children, connector):

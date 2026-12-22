@@ -30,6 +30,18 @@ The `components` object selects the instance-scoped manifest. See `examples/comp
 - `includes` lists include folders and marks a component as generated application code. Its compile order is the generated component folder, the generated root, then these folders. `shared_sources` are compiled once, however many instances list them.
 - `schedule` entries specify `instance`, `runnable`, `event` (`init` or `periodic`) and a unique nonnegative `order`. Periodic entries also specify positive `period_ms` and optional nonnegative `offset_ms` (default zero). Events run in ascending order; init events must have orders before periodic events. In each scenario init executes once at time zero, after applying the first row and before periodic dispatch. Periodic events are due at their offset and at subsequent period intervals. The base tick is the GCD of periods and offsets, or 1 ms for init-only schedules. Each runnable has one explicit event in this slice; provided C/S server functions are invoked through their connectors.
 
+### Global symbols
+
+Components, and the shared utility folders they use, may define the same global. Initialized globals and functions would not link, and MSVC (and GCC with `-fcommon`) would silently merge uninitialized ones into one variable. With two or more separately compiled units, the build therefore compiles their objects, reads the symbol tables (COFF, also `/bigobj`, and ELF64) and renames only the names that several units define. Each unit has a force-included header in the build tree with `#define NAME sil_cINDEX_NAME` for a component, INDEX being its position in the manifest, or `sil_sINDEX_NAME` for a shared folder. Only the units with renames are compiled again, and the objects are checked once more before the link. Two instances of one source get separate state the same way. The headers are not part of the hashed generated sources.
+
+- A component uses its own shared folders: the folders of its `shared_sources` and `includes`. A name that such a folder defines and the component does not follows the folder, renamed or not.
+- A use of a name that the unit does not define and several others do is an error that names them, as is a name that two own shared folders of a component define.
+- A use of a global of exactly one other component builds, with `component B uses SYMBOL of component A directly, outside the RTE`.
+- Weak and COMDAT definitions that the linker may merge, such as compiler constants and inline library functions, are ignored, as are the uninitialized statics that MSVC keeps for inline functions. Inline functions with external linkage therefore stay one copy.
+- A colliding name that is not a C identifier and an object that cannot be read are errors. Link time code generation (`/GL`, `-flto`) produces such objects, so it cannot be used when there are several units.
+
+`symbols.json` in the work directory lists every renamed symbol with its components or shared folders and source files, and the direct uses. The report is stored with a cached executable and written again on a cache hit. Work directories of earlier versions build as before, without isolation.
+
 The schema rejects unresolved, duplicated and direction-incompatible endpoints and operation signatures. Implicit, queued, asynchronous and PIM features are outside the supported composition schema. The native compiler checks the generated declarations against included application source. Optional `--check-prototypes` uses Clang or clang-tidy to elevate incompatible pointer types, missing prototypes and integer conversions to errors before building.
 
 ### Generated headers
@@ -85,6 +97,12 @@ Implementation data types support VALUE, TYPE_REFERENCE, fixed ARRAY and STRUCTU
 
 One import reports every independent problem, checked per file, component feature, port, connector, interface member, type, runnable, event, schedule entry, initial value and connection group. A single problem keeps the `file:line: message` form. Several are listed under `N problems found during ARXML import`, each once, ordered by the project's file list and then by line. Problems that only follow from another are left out, so fixing one can reveal more: unreadable or unindexable files and broken data type maps stop the import before instantiation, connections are checked only when every port, component prototype and connector resolves, and the schedule of an instance is checked only when all of its events are understood. A manifest is produced only when nothing was found.
 
+### Project creation
+
+`--create-project NEW.json --root DIR` searches the root for the composition export, outside `*_autosar_rtw`, `stub`, `slprj` and `html`, and takes the folder that holds it as the only `arxml` entry, so the interfaces, types, component and timing files must be in it too. Without `--composition` it takes the only composition that no other one contains. It writes `root` (relative to the new file, absolute across drives), `arxml`, `composition`, `codegen`, `schedule` and `responses`, never replaces a file and writes none when the import or the includes of the generated code have a problem.
+
+The proposed schedule lists init events in composition order, then periodic events. `EXECUTION-ORDER-CONSTRAINT` successor references order the events they connect, also through runnables that are not periodic; references without a component instance apply within each instance of the type. Events that no constraint connects follow, shorter periods first, then composition order. Where the constraints leave two connected events open, the same rule decides. A cycle is a problem; nested element groups are unsupported. The output marks every entry as taken from the timing ARXML or as a proposal. `responses` gets `{"status": 0}` for unconnected operations without OUT and INOUT arguments; the other operations without a server are listed.
+
 ## Replay dataset
 
 Repeat `--scenario` to override the manifest's default CSV with an ordered list of paths. Python validates each CSV before compiling and writes a temporary binary dataset. Generated C depends on the manifest and schedule, independently of scenario lengths, values or column order.
@@ -106,6 +124,10 @@ The default CLI performs generation, validation, build and replay in a temporary
 `--batch FILE` accepts a JSON array of scenario paths. Each path is relative to the batch file directory or absolute. Explicit repeated `--scenario` paths run first, followed by each batch list in CLI order. All scenarios are validated before an application build and each is executed in its own process.
 
 ### Comparison policy and JUnit
+
+`--quiet` passes the same argument to the native program, which then prints only the failing line, `FAIL` or `PASS`; the assumption list is still printed. Verdicts and exit codes are unchanged. Quiet replay starts the executable directly on both backends, numbers the lines of a batch as CTest does, and writes the JUnit structure of the direct backend. A work directory of an earlier version has to be regenerated for it. A scenario without any `expect.` column is rejected.
+
+`ctest -V` holds the whole output of a test in memory: about 1.2 GB for the 540 MB trace of 50 SWCs over 30,000 ticks, and it crashed once at that size. When the datasets of a CMake replay exceed 4 MiB, the executable is started directly and its lines are streamed with the same `N: ` numbers, without the CTest header and summary. The JUnit report then keeps the last 1000 lines of each trace, which include any failure, and says how many were omitted.
 
 Exact comparison is the default. An optional `--policy FILE` JSON object maps expected column names to explicit policies, for example:
 

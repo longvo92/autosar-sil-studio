@@ -32,13 +32,13 @@ Separate code generation, build and replay CLI stages. Cache by source, header, 
 
 # Next milestones
 
-M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 is in progress; M6 to M8 are not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
+M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 meets its completion conditions; M6 to M8 are not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
 
 ## M5 · Run real SWCs
 
 Signed and 32-bit integers, explicit IRV, NvM and DEM operations, import from the Embedded Coder folder, and connections between many SWCs.
 
-In progress: signed and 32-bit integers, the all-problems ARXML report, the CMake lookup, scalar application initial values, unconnected required ports, constant stub responses, the per-run assumption list, explicit IRV and import from unchanged Embedded Coder folders are done; NvM operations, isolation of colliding global symbols and the 50-SWC run are not started.
+Implemented: signed and 32-bit integers, the all-problems ARXML report, the CMake lookup, scalar application initial values, unconnected required ports, constant stub responses, the per-run assumption list, explicit IRV, import from unchanged Embedded Coder folders, isolation of colliding global symbols, quiet replay and project creation. NvM operations with `void*` buffers are not supported; `Controller_SWC`, the sample that uses them, is rejected.
 
 The acceptance model is a new synthetic SWC from the owner. It has no PIM and uses explicit IRV, `sint16`, `uint32`, two periods, a DEM operation and a `const volatile` parameter. `Controller_SWC` becomes a negative test: it must be rejected for PIM and implicit IRV.
 
@@ -47,6 +47,14 @@ Done when:
 - the acceptance SWC and `SensorAdapter_SWC` import, build and replay together from their unchanged folders, without a per-SWC script;
 - a generated project of 50 connected SWCs builds and replays 30,000 ticks, with build and replay times recorded;
 - unsupported features and symbol collisions are reported with their source location.
+
+Results, on Windows with CMake and MSVC 19.44:
+
+- Acceptance: met. `SensorAdapter_SWC` and the acceptance SWC import, build and replay together from their unchanged folders. The delivered scenario of 600 ticks passes with a hand-written project and with one from `--create-project`, both with the same trace, and the source files keep their checksums.
+- 50 SWCs: met with the synthetic composition of `scripts/scale_check.py`: 150 runnables, 203 signals, 253 columns, 30,000 ticks and 4 symbols that every component or its shared folder defines. Import 3.0 s, generation 2.2 s, first build 74.4 s, second build from the cache 7.6 s, replay 29.7 s with the full trace and 8.9 s quiet (both including CSV validation), executable 256 KiB. The test suite runs the same check with 5 SWCs and 200 ticks. Times are of one run on one PC.
+- Reporting: met. Unsupported features are reported with ARXML file and line; `ClassicSample` is rejected, among other features for the PIM and implicit IRV of `Controller_SWC`. Colliding symbols are isolated and listed in `symbols.json` with their components and source files; a use that cannot be isolated is an error that names them. Source locations of symbols are files, without line numbers.
+
+The GCC and Clang paths, including ELF objects, were not run.
 
 ## M6 · Replay CAN logs and compare releases
 

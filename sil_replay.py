@@ -1,4 +1,5 @@
 """Run validated scenarios on a native executable and emit regression reports."""
+from collections import deque
 import os
 from pathlib import Path
 import shutil
@@ -12,6 +13,13 @@ from sil_build import find_ctest
 from sil_codegen import cmake_quote
 from sil_contract import check
 from sil_scenarios import dataset_name
+
+
+# Dataset bytes above which the trace is too large for CTest, which holds the whole output of a test in memory
+# (about 500 MB of trace for 18 MB of data).
+LARGE_REPLAY = 4 * 1024 * 1024
+# Lines of a large trace that its JUnit report keeps; a failure is always at the end.
+REPORTED_LINES = 1000
 
 
 class JunitReport:
@@ -101,22 +109,42 @@ def replay_ctest(executable, directory, scenarios, report, assumptions):
     result.check_returncode()
 
 
-def replay_direct(executable, directory, scenarios, report, profile_directory=None, *, assumptions):
+def run_prefixed(command, directory, env, prefix):
+    """Run the replay and number its lines as they arrive; only the last lines are kept for a report."""
+    tail, count = deque(maxlen=REPORTED_LINES), 0
+    with subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True) as process:
+        for line in process.stdout:
+            sys.stdout.write(prefix + line)
+            tail.append(line)
+            count += 1
+    sys.stdout.flush()
+    omitted = f'({count - len(tail)} earlier lines omitted)\n' if count > len(tail) else ''
+    return subprocess.CompletedProcess(command, process.returncode, omitted + ''.join(tail))
+
+
+def replay_direct(executable, directory, scenarios, report, profile_directory=None, *, assumptions, quiet=False,
+                  numbered=False):
     suite = ET.Element('testsuite', name='asw-sil', tests=str(len(scenarios)), errors='0')
     failures, failure = 0, None
     for index, scenario in enumerate(scenarios):
-        command = [executable, dataset_name(index)]
+        command = [executable, dataset_name(index), *(['--quiet'] if quiet else [])]
         env = os.environ.copy()
         if profile_directory is not None:
             env['LLVM_PROFILE_FILE'] = str(profile_directory / f'scenario-{index + 1}-%p.profraw')
         print_assumptions(scenario, assumptions[index])
         start = time.perf_counter()
-        if report.path is None:
+        # Quiet output does not name the scenario, so the lines of a batch are numbered as CTest does.
+        prefix = f'{index + 1}: ' if numbered or (quiet and len(scenarios) > 1) else ''
+        if report.path is None and not prefix:
             result = subprocess.run(command, cwd=directory, env=env)
+        elif report.path is None or numbered:
+            result = run_prefixed(command, directory, env, prefix)
         else:
             result = subprocess.run(command, cwd=directory, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            print(result.stdout, end='', flush=True)
+            print(''.join(prefix + line for line in result.stdout.splitlines(True)), end='', flush=True)
+        if report.path is not None:
             testcase = ET.SubElement(suite, 'testcase', name=test_name(index, len(scenarios)),
                                      time=f'{time.perf_counter() - start:.6f}')
             scenario_properties(testcase, scenario, assumptions[index])
@@ -152,16 +180,23 @@ def llvm_coverage(executable, profile_directory, output, profdata, cov, scenario
 
 
 def replay_workspace(executable, directory, state, scenarios, report, assumptions, coverage_dir=None,
-                     profdata='llvm-profdata', cov='llvm-cov'):
+                     profdata='llvm-profdata', cov='llvm-cov', quiet=False):
+    numbered = False
     if state['settings']['backend'] == 'cmake':
-        replay_ctest(executable, directory, scenarios, report, assumptions)
-        return
+        size = sum((directory / dataset_name(index)).stat().st_size for index in range(len(scenarios)))
+        # A large trace keeps the line numbers of CTest, but not its memory use.
+        numbered = not quiet and size > LARGE_REPLAY
+        # CTest adds its own output around every line, so a quiet replay starts the executable itself.
+        if not quiet and not numbered:
+            replay_ctest(executable, directory, scenarios, report, assumptions)
+            return
     raw = None
     if state['settings']['coverage']:
         check(coverage_dir is not None, 'Missing LLVM coverage output directory')
         raw = directory / 'profiles'
         raw.mkdir()
-    failure = replay_direct(executable, directory, scenarios, report, raw, assumptions=assumptions)
+    failure = replay_direct(executable, directory, scenarios, report, raw, assumptions=assumptions, quiet=quiet,
+                            numbered=numbered)
     if raw is not None:
         llvm_coverage(executable, raw, coverage_dir, profdata, cov, len(scenarios))
     if failure is not None:

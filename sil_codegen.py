@@ -98,10 +98,12 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
         code.append(f'    {{ {expected}, &{field.storage}, {field.minimum}.0, {field.limit or 0}.0, '
                     f'{comparison.get(name, 0)}, {field.width}u, {kind}, {int(field.required)}, {available} }},')
     code += ['};', f'#define {runtime_prefix}BASE_TICK {tick}u',
+             # Set by the --quiet argument: only failing lines and the verdict are printed.
+             f'static int {runtime_prefix}quiet;',
              f'static void {runtime_prefix}dispatch(uint32_t {runtime_prefix}time_ms) {{']
     time = f'{runtime_prefix}time_ms'
     if project.before_dispatch:
-        code.append(f'    {project.before_dispatch}({time});')
+        code.append(f'    {project.before_dispatch}({time}, {runtime_prefix}quiet);')
     for event in project.events:
         if event.period is None:
             condition = f'{time} == 0'
@@ -137,19 +139,30 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
         if group.include_dir is None:
             continue
         target = f'sil_component_{index}'
+        rename = f'${{CMAKE_CURRENT_BINARY_DIR}}/rename/{index}.h'
         cmake.append(f'add_library({target} OBJECT')
         cmake.extend('  ' + cmake_quote(f.as_posix()) for f in group.sources)
         folders = ''.join(f' {cmake_quote(folder.as_posix())}' for folder in group.includes)
         cmake.extend([')', f'target_include_directories({target} PRIVATE '
                       f'"${{CMAKE_CURRENT_SOURCE_DIR}}/{group.include_dir}" "${{CMAKE_CURRENT_SOURCE_DIR}}"{folders})',
                       f'set_target_properties({target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)',
-                      f'target_sources(sil_demo PRIVATE $<TARGET_OBJECTS:{target}>)'])
+                      f'target_sources(sil_demo PRIVATE $<TARGET_OBJECTS:{target}>)',
+                      # The build renames colliding globals here; the header is included even while empty.
+                      f'if(NOT EXISTS "{rename}")', f'  file(WRITE "{rename}" "")', 'endif()',
+                      'if(MSVC)', f'  target_compile_options({target} PRIVATE "/FI{rename}")', 'else()',
+                      f'  target_compile_options({target} PRIVATE "SHELL:-include \\"{rename}\\"")', 'endif()',
+                      f'file(GENERATE OUTPUT "${{CMAKE_CURRENT_BINARY_DIR}}/objects/$<CONFIG>/{index}.txt" '
+                      f'CONTENT "$<JOIN:$<TARGET_OBJECTS:{target}>,\\n>")'])
         if cflags:
             cmake.append(f'target_compile_options({target} PRIVATE ' + ' '.join(map(cmake_quote, cflags)) + ')')
         if group.foreign:
             cmake.extend(['if(MSVC)', f'  target_compile_options({target} PRIVATE /we4013)', 'else()',
                           f'  target_compile_options({target} PRIVATE -Werror=implicit-function-declaration)',
                           'endif()'])
+    targets = [f'sil_component_{index}' for index, group in enumerate(project.groups) if group.include_dir is not None]
+    if targets:
+        # Compiles the component objects without linking them.
+        cmake.extend(['add_custom_target(sil_objects)', f'add_dependencies(sil_objects {" ".join(targets)})'])
     if any(group.foreign for group in project.groups):
         # Generated code calls the C math library, which is separate outside Windows.
         cmake.extend(['if(NOT WIN32)', '  target_link_libraries(sil_demo PRIVATE m)', 'endif()'])
@@ -293,9 +306,13 @@ static int sil_replay_run(FILE *data)
                 double expected = sil_replay_row_value(row + offsets[i], field);
                 if (field->available && !*field->available) {
                     printf("%lu ms FAIL %s unavailable\n", (unsigned long)time_ms, field->expected_name);
+                    if (sil_replay_quiet) puts("FAIL");
                     return 1;
                 }
                 double actual = sil_replay_load(field);
+                double delta = actual >= expected ? actual - expected : expected - actual;
+                int failed = !isfinite(actual) || delta > field->tolerance;
+                if (sil_replay_quiet && !failed) continue;
                 if (field->kind == sil_replay_FLOAT) {
                     printf("%lu ms %s=%.9g expected %.9g", (unsigned long)time_ms,
                            field->expected_name, actual, expected);
@@ -312,8 +329,10 @@ static int sil_replay_run(FILE *data)
                     if (field->tolerance) printf(" tolerance %lu", (unsigned long)field->tolerance);
                 }
                 putchar('\n');
-                double delta = actual >= expected ? actual - expected : expected - actual;
-                if (!isfinite(actual) || delta > field->tolerance) return 1;
+                if (failed) {
+                    if (sil_replay_quiet) puts("FAIL");
+                    return 1;
+                }
             }
         }
     }
@@ -324,7 +343,8 @@ static int sil_replay_run(FILE *data)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) return sil_replay_invalid_dataset();
+    if (argc == 3 && strcmp(argv[2], "--quiet") == 0) sil_replay_quiet = 1;
+    else if (argc != 2) return sil_replay_invalid_dataset();
     FILE *data = fopen(argv[1], "rb");
     if (!data) return sil_replay_invalid_dataset();
     int result = sil_replay_run(data);

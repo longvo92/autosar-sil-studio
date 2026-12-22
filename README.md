@@ -52,7 +52,16 @@ CSV remains the default. `--batch` accepts a JSON list of scenario paths, `--pol
 
 ## Use generated code
 
-Point an ARXML project at unchanged Embedded Coder output. Nothing is written into those folders.
+Start by creating a project from the codegen root, the folder that holds the composition ARXML export and the `*_autosar_rtw` folders. Nothing is written into those folders.
+
+```powershell
+python sil.py --create-project ../my-test/project.json --root ../codegen/MySystem
+python sil.py ../my-test/project.json --scenario ../codegen/MySystem/scenario.csv
+```
+
+The folder of the new file must exist, and an existing file is never replaced. The command finds the composition, proposes a schedule and answers unconnected operations that return no data, such as a DEM report. Check the schedule: the output says which part comes from an execution order constraint of a timing ARXML and which part is only a proposal. It also lists the operations that still need a response. Add `--composition /Path/Name` when the root holds several compositions.
+
+The created file is an ordinary ARXML project, which can also be written by hand:
 
 ```json
 {
@@ -70,9 +79,13 @@ Point an ARXML project at unchanged Embedded Coder output. Nothing is written in
 
 `root` holds the composition ARXML export and the `*_autosar_rtw` folders; `scenario` stays next to the project file. Each component finds its folder by the component ARXML inside it, and shared utilities come from `slprj/autosar/_sharedutils`. The build supplies the RTE, the AUTOSAR standard headers and empty memory maps; `stub` folders are ignored.
 
-List every init and timing event in `schedule`, in execution order. To answer an unconnected service such as DEM, add `"responses": {"Controller_Port_Operation": {"status": 0}}`. An event missing from `schedule` is reported with its AUTOSAR path, and `--export-manifest` shows the service names.
+`schedule` lists every init and timing event in execution order. To answer an unconnected service such as DEM, add `"responses": {"Controller_Port_Operation": {"status": 0}}`. An event missing from `schedule` is reported with its AUTOSAR path, and `--export-manifest` shows the service names.
 
-Limits: the code must be generated for the word sizes of the host; PIM, implicit communication, queued S/R and asynchronous C/S are rejected; components that define the same global symbol do not link yet.
+Components that define the same global, such as a calibration parameter or a shared utility of another release, keep their own copy: the build renames those symbols per component and lists them in `symbols.json` of the work directory.
+
+For long runs add `--quiet`: the replay prints only failing lines, the verdict and the assumptions. `python scripts/scale_check.py --components 50 --ticks 30000` measures a synthetic composition of that size.
+
+Limits: the code must be generated for the word sizes of the host; PIM, implicit communication, queued S/R and asynchronous C/S are rejected.
 
 ## What to expect
 
@@ -98,7 +111,7 @@ Keep public fixtures synthetic. Keep company files, mappings, logs and credentia
 
 ```powershell
 git init -b main
-git add .github .gitignore AGENTS.md README.md docs examples sil*.py tests
+git add .github .gitignore AGENTS.md README.md docs examples scripts sil*.py tests
 git diff --cached --stat
 git diff --cached
 git commit -m "Add native ASW SIL starter and synthetic replay tests"

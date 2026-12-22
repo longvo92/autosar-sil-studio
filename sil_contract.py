@@ -138,6 +138,10 @@ class SourceGroup:
     includes: tuple[Path, ...] = ()
     # Generated application code: its warnings are not errors, a call to an undeclared function is.
     foreign: bool = False
+    # The instance or shared folder of a separately compiled group, whose globals can be renamed.
+    name: str = ''
+    # Positions in the group list of the shared folders whose files belong to this component.
+    shared: tuple[int, ...] = ()
 
 
 @dataclass

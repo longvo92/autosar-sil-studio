@@ -1,6 +1,6 @@
 # Product vision
 
-Status: approved on 2026-12-22. This describes the target. M5 to M8 are not complete; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
+Status: approved on 2026-12-22. This describes the target. M5 is complete, M6 to M8 are not; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
 
 ## Purpose
 
@@ -46,6 +46,7 @@ The tool finds and explains problems. It never edits application code.
 | PIM | Not supported; import rejects it | The company stack does not use it |
 | Connections | Taken from the composition ARXML | It exists for the 5 to 50 SWCs; typing or guessing connections is not needed |
 | Runnable order | Declared by the user in the project file | The owner decides the order. A timing ARXML with an execution order constraint can propose it later |
+| Colliding globals | Rename at compile time, only the symbols that several components define | One executable stays easy to debug, and no component is changed or left sharing a variable |
 | User interface | PySide6 desktop application over the same engine as the CLI | Same stack as CAN Toolbox; the core stays headless |
 
 ## Verdicts
@@ -85,7 +86,7 @@ Comparing directly with logged ECU outputs is a later option. It also needs a ti
 
 A typical test connects 5 to 50 SWCs, with a fastest period of 10 ms. Logs last about 1 minute and at most 5 minutes, which is 6,000 to 30,000 ticks. This has consequences:
 
-- **Global symbols can collide.** Generated C has non-static globals, and calibration names such as `DIAG_ENA_C` carry no model prefix. The core separates only RTE and runnable symbols today, so two SWCs that define the same global fail to link. The import must report such a collision with both sources, and M5 must decide how to isolate them.
+- **Global symbols can collide.** Generated C has non-static globals, and calibration names such as `DIAG_ENA_C` carry no model prefix. Uninitialized globals are worse: the linker can merge them silently, so two SWCs share one variable. The build finds such names and keeps them apart.
 - **Connections come from the composition ARXML.** Ports it leaves unconnected are listed in the report; an unconnected input needs a log signal or a constant.
 - **One broken SWC must not hide the others.** Import reports the problems of all SWCs in one pass.
 - **Traces get large.** As an estimate, 50 SWCs with 40 signals of 4 bytes over 30,000 ticks give about 240 MB. The trace needs a binary format, and the scope loads only the selected signals.
@@ -120,6 +121,5 @@ M5 runs real SWCs, M6 replays CAN logs and compares releases, M7 adds the scope,
 ## Open questions
 
 1. Does every SWC in a run come from the same release? If versions can be mixed, the report must list the version of each one.
-2. How should colliding globals be isolated: renaming them at compile time, or one DLL per SWC? This needs a trial in M5, because it also affects debugging in M8.
-3. Should the CAN Toolbox definitions reader be copied with a sync check, or moved to a shared package? Its DBC decoding brings third-party packages, which must stay optional for the JSON and CSV core.
-4. Do company license terms allow MSVC Build Tools for colleagues? GCC is the fallback for running, but debugging it needs a separate trial.
+2. Should the CAN Toolbox definitions reader be copied with a sync check, or moved to a shared package? Its DBC decoding brings third-party packages, which must stay optional for the JSON and CSV core.
+3. Do company license terms allow MSVC Build Tools for colleagues? GCC is the fallback for running, but debugging it needs a separate trial.

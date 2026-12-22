@@ -19,6 +19,7 @@ from sil_headers import STANDARD_HEADERS
 from sil_model import parse_composition
 from sil_scenarios import read_json
 from sil_sources import explicit_paths, follow
+from sil_symbols import Unit, check_isolated, plan_isolation, rename_header
 
 
 NATIVE_SUFFIXES = {'.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.def'}
@@ -196,6 +197,8 @@ def group_state(group):
     state = {'sources': [str(source) for source in group.sources], 'include_dir': group.include_dir}
     if group.foreign:
         state.update(includes=[str(folder) for folder in group.includes], foreign=True)
+    if group.name:
+        state.update(name=group.name, shared=list(group.shared))
     return state
 
 
@@ -209,7 +212,7 @@ def generate_workspace(project, work, settings):
         check(inputs == input_hash(project, work, settings), 'Project inputs changed during generation')
         payload = {'version': 1, 'project': str(project), 'inputs': inputs, 'settings': settings,
                    'code': code_hash(candidate, files), 'files': files, 'tick': tick, 'default': default,
-                   'assumptions': generated.assumptions,
+                   'assumptions': generated.assumptions, 'quiet': True,
                    'fields': [[name, asdict(field)] for name, field in generated.fields.items()],
                    'groups': [group_state(group) for group in generated.groups]}
         generation = hash_data(payload)
@@ -261,7 +264,8 @@ def replay_fields(state):
 
 def source_groups(state):
     return [SourceGroup([Path(source) for source in group['sources']], group['include_dir'],
-                        tuple(map(Path, group.get('includes', ()))), group.get('foreign', False))
+                        tuple(map(Path, group.get('includes', ()))), group.get('foreign', False),
+                        group.get('name', ''), tuple(group.get('shared', ())))
             for group in state['groups']]
 
 
@@ -331,28 +335,30 @@ def publish_binary(source, destination):
 
 
 def restore_cache(cache, key, destination):
+    """Return the symbol report of a restored executable, or None without a usable entry."""
     if cache is None or not (cache / f'{key}.zip').is_file():
-        return False
+        return None
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
         tmp = Path(stream.name)
     try:
         with zipfile.ZipFile(cache / f'{key}.zip') as archive:
             metadata = json.loads(archive.read('metadata.json'))
+            report = json.loads(archive.read('symbols.json')) if 'symbols.json' in archive.namelist() else {}
             with archive.open('program') as source, tmp.open('wb') as output:
                 shutil.copyfileobj(source, output)
         if metadata != {'key': key, 'sha256': hash_file(tmp)}:
-            return False
+            return None
         tmp.chmod(0o755)
         os.replace(tmp, destination)
-        return True
+        return report
     except (OSError, ValueError, KeyError, zipfile.BadZipFile):
-        return False
+        return None
     finally:
         tmp.unlink(missing_ok=True)
 
 
-def save_cache(cache, key, executable):
+def save_cache(cache, key, executable, report):
     if cache is None:
         return
     cache.mkdir(parents=True, exist_ok=True)
@@ -362,12 +368,92 @@ def save_cache(cache, key, executable):
         with zipfile.ZipFile(tmp, 'w') as archive:
             archive.write(executable, 'program')
             archive.writestr('metadata.json', json.dumps({'key': key, 'sha256': hash_file(executable)}))
+            archive.writestr('symbols.json', json.dumps(report))
         os.replace(tmp, cache / f'{key}.zip')
     finally:
         tmp.unlink(missing_ok=True)
 
 
-def direct_commands(state, root, output):
+def rename_path(directory, index):
+    return directory / 'rename' / f'{index}.h'
+
+
+def set_renames(path, text, objects):
+    """Write a changed rename header and delete the objects that depend on it.
+
+    Without their objects the sources are compiled again. Time stamps alone are not enough, because MSBuild does
+    not track files below the temporary folder.
+    """
+    if path.is_file() and path.read_text(encoding='utf-8') == text:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _, obj in objects:
+        obj.unlink(missing_ok=True)
+    path.write_text(text, encoding='utf-8')
+
+
+def isolation_units(state):
+    """Return the positions of the groups whose globals can collide; a single group cannot."""
+    positions = [index for index, group in enumerate(state['groups']) if 'name' in group]
+    return positions if len(positions) > 1 else []
+
+
+def isolate_symbols(state, directory, objects, compile_groups):
+    """Compile the components, rename the globals that several of them define and compile those again.
+
+    objects returns the (source, object) pairs of one group; compile_groups compiles the named group positions.
+    """
+    positions = isolation_units(state)
+    if not positions:
+        compile_groups([index for index, group in enumerate(state['groups']) if group['include_dir'] is not None])
+        return {}
+    for index in positions:
+        set_renames(rename_path(directory, index), '', objects(index))
+    compile_groups(positions)
+    units = []
+    for index in positions:
+        group = state['groups'][index]
+        kind, number = group['include_dir'].split('/')
+        component = kind == 'components'
+        units.append(Unit(group['name'], component, f'sil_{"c" if component else "s"}{number}_', objects(index),
+                          tuple(positions.index(shared) for shared in group['shared'])))
+    renames, report = plan_isolation(units)
+    renamed = [index for index, names in zip(positions, renames) if names]
+    if renamed:
+        for index, names in zip(positions, renames):
+            set_renames(rename_path(directory, index), rename_header(names), objects(index))
+        compile_groups(renamed)
+        check_isolated(units)
+    return report
+
+
+def publish_symbols(work, report):
+    """Print what a build isolated and keep the full list in the work directory."""
+    if not report.get('isolated') and not report.get('direct'):
+        return
+    atomic_json(work / 'symbols.json', report)
+    if report['isolated']:
+        print(f'Isolated {len(report["isolated"])} global symbols that several components define; '
+              'the list is in symbols.json of the work directory', flush=True)
+    for use in report['direct']:
+        print(f'component {use["user"]} uses {use["symbol"]} of component {use["owner"]} directly, '
+              'outside the RTE', flush=True)
+
+
+def cmake_objects(state, root, index):
+    lists = root / 'build/objects'
+    # A single-configuration generator may use another build type than the requested one.
+    folders = [lists / 'Debug'] if (lists / 'Debug').is_dir() else [path for path in lists.iterdir() if path.is_dir()]
+    listing = (folders[0] if len(folders) == 1 else lists) / f'{index}.txt'
+    paths = [Path(line) for line in listing.read_text(encoding='utf-8').splitlines() if line]
+    sources = state['groups'][index]['sources']
+    # CMake lists the objects in the order of the sources of the target.
+    check(len(paths) == len(sources), f'Expected {len(sources)} objects in {listing}')
+    return list(zip(sources, paths))
+
+
+def direct_plan(state, root, output):
+    """Return the compile steps as (group position, source, object, command) and the link command."""
     settings = state['settings']
     compiler = settings['compiler'] or 'gcc'
     warnings = [compiler, '-std=c11', '-Wall', '-Wextra']
@@ -379,28 +465,65 @@ def direct_commands(state, root, output):
         for target in (flags, foreign_flags):
             target.extend(['-fprofile-instr-generate', '-fcoverage-mapping'])
         link_flags.append('-fprofile-instr-generate')
-    commands, link_inputs = [], []
+    steps, link_inputs = [], []
     groups = source_groups(state)
     if not WINDOWS and any(group.foreign for group in groups):
         link_flags.append('-lm')
-    for group in groups:
+    for index, group in enumerate(groups):
         if group.include_dir is None:
             link_inputs.extend(group.sources)
         else:
             folders = [argument for folder in group.includes for argument in ('-I', folder)]
+            rename = ['-include', rename_path(root, index)] if group.name else []
             for source in group.sources:
                 obj = root / f'component-{len(link_inputs)}.o'
-                commands.append([*(foreign_flags if group.foreign else flags), '-I', root / group.include_dir,
-                                 '-I', root, *folders, '-c', source, '-o', obj])
+                steps.append((index, source, obj,
+                              [*(foreign_flags if group.foreign else flags), *rename, '-I', root / group.include_dir,
+                               '-I', root, *folders, '-c', source, '-o', obj]))
                 link_inputs.append(obj)
-    commands.append([*flags, '-I', root, root / 'main.c', *link_inputs, *link_flags, '-o', output])
-    return commands
+    return steps, [*flags, '-I', root, root / 'main.c', *link_inputs, *link_flags, '-o', output]
+
+
+def direct_commands(state, root, output):
+    steps, link = direct_plan(state, root, output)
+    return [*(command for *_, command in steps), link]
+
+
+def build_direct(state, root, output):
+    steps, link = direct_plan(state, root, output)
+
+    def compile_groups(positions):
+        for index, _, _, command in steps:
+            if index in positions:
+                subprocess.run(command, cwd=root, check=True)
+
+    def objects(position):
+        return [(source, obj) for index, source, obj, _ in steps if index == position]
+
+    # Every compile command of a named group includes its header, also when nothing can collide.
+    for index, group in enumerate(state['groups']):
+        if 'name' in group:
+            set_renames(rename_path(root, index), '', objects(index))
+    report = isolate_symbols(state, root, objects, compile_groups)
+    subprocess.run(link, cwd=root, check=True)
+    return report
+
+
+def build_cmake(state, root, cmake):
+    build = [cmake, '--build', 'build', '--config', 'Debug']
+    report = {}
+    if isolation_units(state):
+        report = isolate_symbols(state, root / 'build', lambda index: cmake_objects(state, root, index),
+                                 lambda _: subprocess.run([*build, '--target', 'sil_objects'], cwd=root, check=True))
+    subprocess.run(build, cwd=root, check=True)
+    return report
 
 
 def build_workspace(work, state, cache=None, prototype_tool=None):
     verify_generation(work, state)
     # A failed or interrupted build must not leave the previous success marker valid.
     (work / 'build.json').unlink(missing_ok=True)
+    (work / 'symbols.json').unlink(missing_ok=True)
     root = source_directory(work, state)
     settings = state['settings']
     # Report a missing CMake before any native tool runs.
@@ -416,23 +539,23 @@ def build_workspace(work, state, cache=None, prototype_tool=None):
         identity = cmake_identity(root / 'build')
         key = cache_key(state, identity, root)
         output = root / 'build/bin' / ('sil_demo.exe' if os.name == 'nt' else 'sil_demo')
-        commands = [[cmake, '--build', 'build', '--config', 'Debug']]
     else:
         identity = {'compiler': executable_identity(settings['compiler'] or 'gcc')}
         key = cache_key(state, identity, root)
         output = root / 'sil_demo.exe'
-        commands = direct_commands(state, root, output)
-    if restore_cache(cache, key, destination):
+    report = restore_cache(cache, key, destination)
+    if report is not None:
         print(f'Build cache hit {key[:12]}', flush=True)
     else:
         if cache is not None:
             print(f'Build cache miss {key[:12]}', flush=True)
-        for command in commands:
-            subprocess.run(command, cwd=root, check=True)
+        report = (build_cmake(state, root, cmake) if settings['backend'] == 'cmake'
+                  else build_direct(state, root, output))
         check(output.is_file(), f'Native build did not produce {output}')
         verify_generation(work, state)
         publish_binary(output, destination)
-        save_cache(cache, key, destination)
+        save_cache(cache, key, destination, report)
+    publish_symbols(work, report)
     verify_generation(work, state)
     atomic_json(work / 'build.json', {'generation': state['id'], 'key': key, 'sha256': hash_file(destination)})
     return destination

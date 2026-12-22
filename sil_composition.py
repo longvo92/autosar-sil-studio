@@ -1,4 +1,6 @@
 """Generate instance-scoped native RTE code from the typed composition IR."""
+from dataclasses import replace
+
 from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, check
 from sil_headers import STANDARD_HEADERS, rte_type_header
 from sil_model import parse_composition
@@ -68,13 +70,14 @@ def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
         source = f'*arg_{i}' if arg.direction == 'inout' or types.aggregate(arg.type_name) else f'arg_{i}'
         code.append(f'    {arg.type_name} input_{i};')
         code.append('    ' + copy_value(types, arg.type_name, f'input_{i}', source))
-    code.append(f'    printf("%lu ms call {endpoint.name} begin count=%u", '
+    code.append('    if (!sil_m2_quiet) {')
+    code.append(f'        printf("%lu ms call {endpoint.name} begin count=%u", '
                 f'(unsigned long)sil_m2_time_ms, (unsigned){count});')
     for i, arg, _ in inputs:
         for leaf in types.leaves(arg.type_name):
             fmt, cast = trace_format(leaf)
-            code.append(f'    printf(" {arg.name}{leaf.suffix}.in={fmt}", ({cast})input_{i}{leaf.suffix});')
-    code.append("    putchar('\\n');")
+            code.append(f'        printf(" {arg.name}{leaf.suffix}.in={fmt}", ({cast})input_{i}{leaf.suffix});')
+    code += ["        putchar('\\n');", '    }']
 
     if isinstance(target, str):
         code.append(f'    Std_ReturnType result = {target}('
@@ -90,17 +93,21 @@ def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
 
     code.append(f'    {status} = result;')
     code.extend('    ' + copy_value(types, arg.type_name, var, f'input_{i}') for i, arg, var in inputs)
-    code.append(f'    printf("%lu ms call {endpoint.name} return status=%u", '
-                '(unsigned long)sil_m2_time_ms, (unsigned)result);')
     if outputs:
         code += [f'    {success} = (uint16)(result == E_OK);', '    if (result == E_OK) {']
+        code.extend('        ' + copy_value(types, arg.type_name, var, f'*arg_{i}') for i, arg, var in outputs)
+        code.append('    }')
+    code.append('    if (!sil_m2_quiet) {')
+    code.append(f'        printf("%lu ms call {endpoint.name} return status=%u", '
+                '(unsigned long)sil_m2_time_ms, (unsigned)result);')
+    if outputs:
+        code.append('        if (result == E_OK) {')
         for i, arg, var in outputs:
-            code.append('        ' + copy_value(types, arg.type_name, var, f'*arg_{i}'))
             for leaf in types.leaves(arg.type_name):
                 fmt, cast = trace_format(leaf)
-                code.append(f'        printf(" {arg.name}{leaf.suffix}.out={fmt}", ({cast}){var}{leaf.suffix});')
-        code.append('    }')
-    code += ["    putchar('\\n');", '    return result;', '}']
+                code.append(f'            printf(" {arg.name}{leaf.suffix}.out={fmt}", ({cast}){var}{leaf.suffix});')
+        code.append('        }')
+    code += ["        putchar('\\n');", '    }', '    return result;', '}']
 
 
 def assumption_metadata(model):
@@ -162,7 +169,8 @@ def generate_typed(model, include_dirs=()):
 
     for index, component in enumerate(model.components):
         directory = f'components/{index}'
-        groups.append(SourceGroup(component.sources, directory, component.includes, component.foreign))
+        groups.append(SourceGroup(component.sources, directory, component.includes, component.foreign,
+                                  component.instance))
         header = ['#pragma once', '#include "Rte_Type.h"']
         headers[f'{directory}/{component.header}'] = component_headers[component.instance] = header
         support(component.sources, component.includes, directory, component.foreign, component.header)
@@ -175,8 +183,14 @@ def generate_typed(model, include_dirs=()):
     # A shared utility is compiled once, however many components need it.
     for index, (folder, sources) in enumerate(shared.items()):
         directory = f'shared/{index}'
-        groups.append(SourceGroup(sorted(sources), directory, (folder,), True))
+        groups.append(SourceGroup(sorted(sources), directory, (folder,), True, str(folder)))
         support(sorted(sources), (folder,), directory, True)
+    # A component owns the shared folders that it takes files from or includes.
+    positions = {folder: len(model.components) + index for index, folder in enumerate(shared)}
+    for index, component in enumerate(model.components):
+        own = {positions[folder] for folder in (*(source.parent for source in component.shared), *component.includes)
+               if folder in positions}
+        groups[index] = replace(groups[index], shared=tuple(sorted(own)))
     check(not unresolved, '\n'.join(dict.fromkeys(f'{file}:{line}: Unresolved include "{name}"'
                                                   for file, line, name in unresolved)))
 
@@ -211,7 +225,7 @@ def generate_typed(model, include_dirs=()):
 
     resets, call_index = [], 0
     if model.services:
-        code.append('static uint32_t sil_m2_time_ms;')
+        code += ['static uint32_t sil_m2_time_ms;', 'static int sil_m2_quiet;']
     for index, service in enumerate(model.services):
         if service.server:
             target = symbols[service.server.name]
@@ -239,8 +253,8 @@ def generate_typed(model, include_dirs=()):
     before_dispatch = None
     if call_index:
         before_dispatch = 'sil_m2_begin_tick'
-        code += [f'static void {before_dispatch}(uint32_t time_ms) {{', '    sil_m2_time_ms = time_ms;',
-                 *resets, '}']
+        code += [f'static void {before_dispatch}(uint32_t time_ms, int quiet) {{', '    sil_m2_time_ms = time_ms;',
+                 '    sil_m2_quiet = quiet;', *resets, '}']
     events = [Event(declare(event.instance, event.name, lambda symbol: f'void {symbol}(void)'), event.period,
                     event.offset) for event in model.events]
     return ProjectCode(headers, code, fields, groups, events, before_dispatch, assumption_metadata(model))
