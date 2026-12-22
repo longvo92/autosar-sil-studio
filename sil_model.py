@@ -38,6 +38,16 @@ class Signal:
     initializer: str
     writer: Endpoint | None
     readers: tuple[Endpoint, ...]
+    value: object
+    unconnected: bool = False
+
+
+@dataclass(frozen=True)
+class Response:
+    """Constant answer of a service that has no server."""
+
+    status: int
+    outputs: tuple[tuple[str, object], ...]
 
 
 @dataclass(frozen=True)
@@ -45,6 +55,8 @@ class Service:
     name: str
     clients: tuple[Endpoint, ...]
     server: Endpoint | None
+    default: Response | None = None
+    unconnected: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,26 @@ def parse_arguments(spec, types):
         result.append(Argument(identifier(name), direction, type_name))
     check(len({a.name for a in result}) == len(result), 'Duplicate operation argument')
     return tuple(result)
+
+
+def unconnected_flag(name, spec, provider):
+    """Return the optional marker of an entry whose provider port is not connected."""
+    if 'unconnected' not in spec:
+        return False
+    check(isinstance(spec['unconnected'], bool), f'Invalid unconnected flag for {name}')
+    check(provider not in spec, f'Unconnected entry {name} has a {provider}')
+    return spec['unconnected']
+
+
+def parse_response(name, spec, arguments, types):
+    keys(spec, ('status',), ('out',))
+    outputs = [argument for argument in arguments if argument.direction != 'in']
+    values = mapping(spec.get('out', {}))
+    check(set(values) == {argument.name for argument in outputs},
+          f'Default response of {name} must give every OUT and INOUT argument')
+    return Response(number(spec['status'], 255),
+                    tuple((argument.name, types.value(argument.type_name, values[argument.name]))
+                          for argument in outputs))
 
 
 def parse_composition(cfg, path):
@@ -152,7 +184,7 @@ def parse_composition(cfg, path):
     signals = []
     for name, signal in mapping(cfg['signals']).items():
         identifier(name)
-        keys(signal, ('readers',), ('writer', 'initial'))
+        keys(signal, ('readers',), ('writer', 'initial', 'unconnected'))
         check(isinstance(signal['readers'], list) and (signal['readers'] or 'writer' in signal), f'Empty signal {name}')
         writer = connect(signal['writer'], 'write') if 'writer' in signal else None
         readers = tuple(connect(reader, 'read') for reader in signal['readers'])
@@ -160,19 +192,24 @@ def parse_composition(cfg, path):
         type_name = linked[0].arguments[0].type_name
         check(all(endpoint.arguments[0].type_name == type_name for endpoint in linked),
               f'Signal type mismatch for {name}')
-        initializer = types.initializer(type_name, signal.get('initial', DEFAULT_INITIALIZER))
-        signals.append(Signal(name, type_name, initializer, writer, readers))
+        initial = signal.get('initial', DEFAULT_INITIALIZER)
+        signals.append(Signal(name, type_name, types.initializer(type_name, initial), writer, readers,
+                              types.value(type_name, initial), unconnected_flag(name, signal, 'writer')))
 
     services = []
     for name, service in mapping(cfg['services']).items():
         identifier(name)
-        keys(service, ('clients',), ('server',))
+        keys(service, ('clients',), ('server', 'default', 'unconnected'))
         check(isinstance(service['clients'], list) and service['clients'], f'Missing clients for {name}')
         clients = tuple(connect(client, 'call') for client in service['clients'])
         server = connect(service['server'], 'server') if 'server' in service else None
         linked = (*clients, server) if server else clients
         check(all(endpoint.arguments == clients[0].arguments for endpoint in linked), f'Operation signature mismatch for {name}')
-        services.append(Service(name, clients, server))
+        default = None
+        if 'default' in service:
+            check(server is None, f'Default response for a service with a server {name}')
+            default = parse_response(name, service['default'], clients[0].arguments, types)
+        services.append(Service(name, clients, server, default, unconnected_flag(name, service, 'server')))
     check(used == endpoints.keys(), f'Unresolved endpoints: {", ".join(sorted(endpoints.keys() - used))}')
 
     ordered = {}

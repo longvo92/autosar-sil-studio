@@ -1,5 +1,5 @@
 """Shared native replay and build contracts."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from pathlib import Path
 import re
@@ -142,3 +142,5 @@ class ProjectCode:
     groups: list[SourceGroup]
     events: list[Event]
     before_dispatch: str | None = None
+    # Open ends of a composition that a scenario may leave to their constant values.
+    assumptions: list[dict] = field(default_factory=list)

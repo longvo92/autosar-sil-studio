@@ -38,7 +38,7 @@ M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 is in progress; M6 to
 
 Signed and 32-bit integers, explicit IRV, NvM and DEM operations, import from the Embedded Coder folder, and connections between many SWCs.
 
-In progress: signed and 32-bit integers, the all-problems ARXML report and the CMake lookup are done; the rest of M5 is not started.
+In progress: signed and 32-bit integers, the all-problems ARXML report, the CMake lookup, scalar application initial values, unconnected required ports, constant stub responses and the per-run assumption list are done; the rest of M5 is not started.
 
 The acceptance model is a new synthetic SWC from the owner. It has no PIM and uses explicit IRV, `sint16`, `uint32`, two periods, a DEM operation and a `const volatile` parameter. `Controller_SWC` becomes a negative test: it must be rejected for PIM and implicit IRV.
 

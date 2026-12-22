@@ -158,6 +158,27 @@ def write_dataset(scenario, dataset, fields, tick):
             check(count, 'Empty scenario')
             output.seek(0)
             output.write(struct.pack('<I', count))
+    return columns
+
+
+def assumption_lines(assumptions, columns):
+    """List what one scenario leaves open or leaves to constant values."""
+    supplied = set(columns)
+    lines = []
+    for entry in assumptions:
+        kind, name, fields = entry['kind'], entry['name'], entry['fields']
+        if entry['unconnected']:
+            lines.append(f'unconnected {kind} {name}')
+        missing = [(label, value) for column, label, value in fields if column not in supplied]
+        if not missing:
+            continue
+        if kind == 'operation':
+            lines.append(f'operation {name} answers ' + ' '.join(f'{label}={value}' for label, value in missing))
+        elif len(missing) == len(fields):
+            lines.append(f'input {name} held at {entry["value"]}')
+        else:
+            lines.extend(f'input {label} held at {value}' for label, value in missing)
+    return lines
 
 
 def dataset_name(index):
@@ -165,9 +186,12 @@ def dataset_name(index):
 
 
 def prepare_datasets(scenarios, directory, fields, tick):
+    """Encode every scenario and return the columns each one supplies."""
     directory.mkdir(parents=True, exist_ok=True)
+    columns = []
     for index, scenario in enumerate(scenarios):
         try:
-            write_dataset(scenario, directory / dataset_name(index), fields, tick)
+            columns.append(write_dataset(scenario, directory / dataset_name(index), fields, tick))
         except (ValueError, csv.Error, OSError) as exc:
             raise ValueError(f'{scenario}: {exc}') from exc
+    return columns

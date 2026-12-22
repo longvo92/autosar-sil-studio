@@ -1,10 +1,12 @@
 """Import a bounded AUTOSAR Classic ARXML subset into the composition manifest."""
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
+import re
 from xml.parsers import expat
 
-from sil_contract import check, float32_number, identifier, keys, mapping, number
+from sil_contract import check, float32_number, identifier, integer, keys, mapping, number
 from sil_types import BUILTIN_TYPES
 
 
@@ -13,6 +15,8 @@ LEAF_TYPES = ('APPLICATION-SW-COMPONENT-TYPE', 'SERVICE-SW-COMPONENT-TYPE', 'SEN
 COMPOSITION = 'COMPOSITION-SW-COMPONENT-TYPE'
 PORT_TYPES = ('P-PORT-PROTOTYPE', 'R-PORT-PROTOTYPE')
 INTERFACES = ('SENDER-RECEIVER-INTERFACE', 'CLIENT-SERVER-INTERFACE')
+DATA_TYPES = ('IMPLEMENTATION-DATA-TYPE', 'APPLICATION-PRIMITIVE-DATA-TYPE', 'APPLICATION-ARRAY-DATA-TYPE',
+              'APPLICATION-RECORD-DATA-TYPE')
 BASE_TYPES = {
     **{(size, 'NONE'): f'uint{size}' for size in ('8', '16', '32')},
     **{(size, '2C'): f'sint{size}' for size in ('8', '16', '32')},
@@ -25,6 +29,10 @@ UNSUPPORTED_FEATURES = {'PR-PORT-PROTOTYPE', 'QUEUED-RECEIVER-COM-SPEC', 'QUEUED
                         'PER-INSTANCE-MEMORY', 'AR-TYPED-PER-INSTANCE-MEMORY'}
 IRV_DECLARATIONS = ('EXPLICIT-INTER-RUNNABLE-VARIABLES', 'IMPLICIT-INTER-RUNNABLE-VARIABLES')
 IRV_ACCESSES = ('READ-LOCAL-VARIABLES', 'WRITTEN-LOCAL-VARIABLES')
+UNSUPPORTED_VALUE = 'Unsupported ARXML initial value; use the explicit sidecar for aggregate initialization'
+DECIMAL_TEXT = re.compile(r'[+-]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?')
+# Exporters round factors such as 0.1 or 1/3, so an integer raw value may be missed by this much.
+RAW_TOLERANCE = Fraction(1, 10 ** 6)
 # Errors that belong to one input item; anything else is a defect of the importer itself.
 ITEM_ERRORS = (ValueError, TypeError, KeyError)
 
@@ -215,8 +223,7 @@ class ImplementationTypes:
         self.maps.setdefault(app.text(), []).append(impl)
 
     def reference(self, ref):
-        node = self.index.resolve(ref, ('IMPLEMENTATION-DATA-TYPE', 'APPLICATION-PRIMITIVE-DATA-TYPE',
-                                       'APPLICATION-ARRAY-DATA-TYPE', 'APPLICATION-RECORD-DATA-TYPE'))
+        node = self.index.resolve(ref, DATA_TYPES)
         if node.tag != 'IMPLEMENTATION-DATA-TYPE':
             references = self.maps.get(node.path, [])
             if len({r.text() for r in references}) != 1:
@@ -309,6 +316,195 @@ class ImplementationTypes:
         return name
 
 
+def exact_number(node):
+    """Read decimal text without going through a binary float."""
+    text = node.text()
+    if not DECIMAL_TEXT.fullmatch(text):
+        node.fail(f'Invalid decimal value {text!r}')
+    return Fraction(Decimal(text))
+
+
+class UnsupportedInitial(Exception):
+    """A form of initial value that is not read; an explicit sidecar value replaces it."""
+
+    def __init__(self, error):
+        super().__init__(str(error))
+        self.error = error
+
+
+class InitialValues:
+    """Convert INIT-VALUE specifications to raw values of scalar implementation types."""
+
+    def __init__(self, index, types):
+        self.index, self.types = index, types
+
+    def scalar(self, type_name):
+        """Follow aliases; return the final type name and its built-in scalar, if it is one."""
+        while self.types.definitions.get(type_name, {}).get('kind') == 'alias':
+            type_name = self.types.definitions[type_name]['target']
+        return type_name, BUILTIN_TYPES.get(type_name)
+
+    def comparable(self, value, type_name):
+        """Give a sidecar value the form of a converted ARXML value; the model rejects invalid ones."""
+        scalar = self.scalar(type_name)[1]
+        if scalar is None:
+            return value
+        try:
+            return float32_number(value) if scalar.is_float else integer(value, scalar.minimum, scalar.limit)
+        except ValueError:
+            return value
+
+    def raw(self, member, type_name, holder):
+        site, spec = self.specification(holder)
+        type_name, scalar = self.scalar(type_name)
+        if spec.tag == 'NUMERICAL-VALUE-SPECIFICATION':
+            if scalar is None:
+                raise UnsupportedInitial(site.error(
+                    f'Numerical initial value for aggregate type {type_name}; use the explicit sidecar'))
+            return self.numerical(site, spec, scalar)
+        if spec.tag != 'APPLICATION-VALUE-SPECIFICATION':
+            raise UnsupportedInitial(site.error(UNSUPPORTED_VALUE))
+        category = spec.text('CATEGORY')
+        if category not in ('VALUE', 'BOOLEAN'):
+            raise UnsupportedInitial(site.error(
+                f'Unsupported APPLICATION-VALUE-SPECIFICATION category {category}; use the explicit sidecar'))
+        if scalar is None:
+            raise UnsupportedInitial(site.error(
+                f'Application initial value for aggregate type {type_name}; use the explicit sidecar'))
+        return self.physical(member, site, spec, category, scalar)
+
+    def specification(self, holder):
+        """Follow constant references; return where to report a bad value and its specification."""
+        seen = set()
+        while True:
+            if len(holder.children) != 1:
+                holder.fail(UNSUPPORTED_VALUE)
+            spec = holder.children[0]
+            if spec.tag != 'CONSTANT-REFERENCE':
+                return holder, spec
+            ref = spec.one('CONSTANT-REF')
+            constant = self.index.resolve(ref, ('CONSTANT-SPECIFICATION',))
+            if constant in seen:
+                ref.fail(f'Cyclic constant reference {constant.path}')
+            seen.add(constant)
+            holder = constant.one('VALUE-SPEC')
+
+    def numerical(self, site, spec, scalar):
+        raw = spec.text('VALUE')
+        try:
+            if scalar.is_float:
+                return float32_number(raw)
+            result = Decimal(raw)
+            if (not result.is_finite() or result != result.to_integral_value()
+                    or not scalar.minimum <= result <= scalar.limit):
+                raise ValueError('Invalid numerical initial value')
+        except (InvalidOperation, ValueError) as exc:
+            site.fail(str(exc))
+        return int(result)
+
+    def physical(self, member, site, spec, category, scalar):
+        content = spec.one('SW-VALUE-CONT')
+        values = content.one('SW-VALUES-PHYS').children
+        if len(values) != 1 or values[0].tag not in ('V', 'VF', 'VT'):
+            site.fail('Expected exactly one physical value')
+        value, text = values[0], values[0].text()
+        method, kind = self.compu_method(member), None
+        if method is not None:
+            node = method.one('CATEGORY', required=False)
+            kind = node.text() if node else '(none)'
+            if kind not in ('IDENTICAL', 'LINEAR', 'TEXTTABLE'):
+                raise UnsupportedInitial(site.error(
+                    f'Unsupported CompuMethod category {kind} of {method.path}; use the explicit sidecar'))
+            units = [node.one('UNIT-REF', required=False) for node in (content, method)]
+            if all(unit is not None for unit in units) and units[0].text() != units[1].text():
+                site.fail(f'Value unit {units[0].text()} differs from unit {units[1].text()} of {method.path}; '
+                          'unit conversion is unsupported')
+
+        boolean = scalar.name == 'boolean' or category == 'BOOLEAN'
+        if value.tag == 'VT':
+            if kind == 'TEXTTABLE':
+                result = self.text_table_value(site, method, text)
+            elif boolean and kind in (None, 'IDENTICAL') and text.lower() in ('true', 'false'):
+                result = Fraction(text.lower() == 'true')
+            else:
+                site.fail(f'Unsupported text value {text!r} without a text table')
+        else:
+            result = exact_number(value)
+            if kind == 'TEXTTABLE' and not (boolean and result in (0, 1)):
+                site.fail(f'Numerical value {text} cannot be used with TEXTTABLE CompuMethod {method.path}')
+            if kind == 'LINEAR':
+                result = self.linear(method, result)
+
+        source = f'Physical value {text} with CompuMethod {method.path if method else "(identical)"}'
+        if scalar.is_float:
+            try:
+                return float32_number(float(result))
+            except (OverflowError, ValueError):
+                site.fail(f'{source} is outside the float32 range')
+        raw = round(result)
+        if abs(result - raw) > RAW_TOLERANCE:
+            # An absurd exponent does not fit a float; keep the exact fraction in that case.
+            shown = float(result) if abs(result) < 10 ** 300 else result
+            site.fail(f'{source} gives raw value {shown}, which is not an integer')
+        if not scalar.minimum <= raw <= scalar.limit:
+            site.fail(f'{source} gives raw value {raw}, outside the {scalar.name} range')
+        return raw
+
+    def compu_method(self, member):
+        """Return the CompuMethod of a data element, otherwise the first one along its type references."""
+        node, found = member, self.own_compu_method(member)
+        if found is None:
+            node = self.index.resolve(member.one('TYPE-TREF'), DATA_TYPES)
+            found = self.own_compu_method(node)
+        if found is None and node.tag != 'IMPLEMENTATION-DATA-TYPE':
+            node = self.index.resolve(self.types.maps[node.path][0], ('IMPLEMENTATION-DATA-TYPE',))
+            found = self.own_compu_method(node)
+        while found is None and node.text('CATEGORY') == 'TYPE_REFERENCE':
+            ref = next(node.descendants('IMPLEMENTATION-DATA-TYPE-REF'))
+            node = self.index.resolve(ref, ('IMPLEMENTATION-DATA-TYPE',))
+            found = self.own_compu_method(node)
+        return found
+
+    def own_compu_method(self, node):
+        props = node.one('SW-DATA-DEF-PROPS', required=False)
+        refs = list(props.descendants('COMPU-METHOD-REF')) if props else []
+        if len({ref.text() for ref in refs}) > 1:
+            node.fail('Ambiguous CompuMethod references')
+        return self.index.resolve(refs[0], ('COMPU-METHOD',)) if refs else None
+
+    def linear(self, method, value):
+        forward = method.one('COMPU-INTERNAL-TO-PHYS', required=False)
+        direction = method.one('COMPU-PHYS-TO-INTERNAL', required=False) if forward is None else forward
+        scales = direction.items('COMPU-SCALES') if direction else []
+        numerator, denominator = [], []
+        if len(scales) == 1 and scales[0].tag == 'COMPU-SCALE':
+            coefficients = scales[0].one('COMPU-RATIONAL-COEFFS')
+            numerator = [exact_number(node) for node in coefficients.items('COMPU-NUMERATOR')]
+            denominator = [exact_number(node) for node in coefficients.items('COMPU-DENOMINATOR')]
+        if len(numerator) != 2 or len(denominator) != 1 or not numerator[1] or not denominator[0]:
+            method.fail('LINEAR CompuMethod needs one COMPU-SCALE with two numerator values, '
+                        'one denominator value and nonzero n1 and d0')
+        (n0, n1), (d0,) = numerator, denominator
+        # phys = (n0 + n1 * raw) / d0 is inverted; a PHYS-TO-INTERNAL formula applies as it stands.
+        return (value * d0 - n0) / n1 if forward is not None else (n0 + n1 * value) / d0
+
+    def text_table_value(self, site, method, text):
+        matches = []
+        for scale in method.one('COMPU-INTERNAL-TO-PHYS').items('COMPU-SCALES'):
+            constant = scale.one('COMPU-CONST', required=False)
+            label = constant.one('VT', required=False) if constant else None
+            if label is not None and label.text() == text:
+                matches.append(scale)
+        if len(matches) != 1:
+            found = 'Several text table entries match' if matches else 'No text table entry matches'
+            site.fail(f'{found} {text!r} in {method.path}')
+        limits = [matches[0].one(tag) for tag in ('LOWER-LIMIT', 'UPPER-LIMIT')]
+        lower, upper = map(exact_number, limits)
+        if lower != upper or any(limit.attrs.get('INTERVAL-TYPE', 'CLOSED') != 'CLOSED' for limit in limits):
+            site.fail(f'Text table entry {text!r} of {method.path} is a range')
+        return lower
+
+
 @dataclass(frozen=True)
 class Port:
     scope: tuple
@@ -367,7 +563,11 @@ class Importer:
         # Instances whose event list has a problem, so nothing can be concluded about their schedule.
         self.incomplete_events = set()
         self.failed_connectors = False
+        self.called = set()
+        self.values = InitialValues(index, self.types)
         self.initial_values = {}
+        # Problems that a sidecar value replaces, until the signal of the port and element is known.
+        self.unsupported = {}
         self.manifest = {'components': {}, 'signals': {}, 'services': {}, 'schedule': []}
 
     def find(self, key):
@@ -528,7 +728,7 @@ class Importer:
             port = self.port(scope, ref.one('CONTEXT-R-PORT-REF'))
             if port.provided or port.interface.tag != INTERFACES[1]:
                 ref.fail('Invalid synchronous client access')
-            self.member(port, ref.one('TARGET-REQUIRED-OPERATION-REF'))
+            self.called.add((port.key, self.member(port, ref.one('TARGET-REQUIRED-OPERATION-REF')).path))
 
     def behavior(self, component, scope):
         """Return the scheduled and served runnables of a leaf, and whether all of its events were understood."""
@@ -683,28 +883,14 @@ class Importer:
         if value is None:
             return
         member = self.member(port, spec.one('DATA-ELEMENT-REF'))
-        self.initial_values.setdefault((port.key, member.path), set()).add(self.initial(port, member, value))
-
-    def initial(self, port, member, value):
-        if len(value.children) != 1 or value.children[0].tag != 'NUMERICAL-VALUE-SPECIFICATION':
-            value.fail('Unsupported ARXML initial value; use the explicit sidecar for aggregate initialization')
-        raw = value.children[0].text('VALUE')
         type_name = next(detail for node, detail in self.members(port.interface) if node is member)
-        while self.types.definitions.get(type_name, {}).get('kind') == 'alias':
-            type_name = self.types.definitions[type_name]['target']
-        scalar = BUILTIN_TYPES.get(type_name)
-        if scalar is None:
-            value.fail(f'Numerical initial value for aggregate type {type_name}; use the explicit sidecar')
+        key = port.key, member.path
         try:
-            if scalar.is_float:
-                return float32_number(raw)
-            result = Decimal(raw)
-            if (not result.is_finite() or result != result.to_integral_value()
-                    or not scalar.minimum <= result <= scalar.limit):
-                raise ValueError('Invalid numerical initial value')
-        except (InvalidOperation, ValueError) as exc:
-            value.fail(str(exc))
-        return int(result)
+            raw = self.values.raw(member, type_name, value)
+        except UnsupportedInitial as exc:
+            self.unsupported.setdefault(key, []).append(exc.error)
+        else:
+            self.initial_values.setdefault(key, set()).add(raw)
 
     def build_connections(self):
         groups = {}
@@ -713,9 +899,24 @@ class Importer:
         leaf_scopes = {scope for scope, _ in self.leaves.values()}
         initials = mapping(self.config.get('initials', {})).copy()
         results = [self.problems.attempt(self.add_group, ports, leaf_scopes, initials) for ports in groups.values()]
-        # A rejected group has not consumed its sidecar values.
-        if all(results) and initials:
-            raise ArxmlError(f'{self.path}: Unknown initial signals {sorted(initials)}')
+        # A rejected group has not consumed its sidecar values or created its services.
+        complete = all(results)
+        if complete and initials:
+            self.problems.add(ArxmlError(f'{self.path}: Unknown initial signals {sorted(initials)}'))
+        self.problems.attempt(self.add_responses, complete)
+
+    def add_responses(self, complete):
+        responses = mapping(self.config.get('responses', {}))
+        services = self.manifest['services']
+        served = sorted(name for name in responses if 'server' in services.get(name, {}))
+        if served:
+            self.problems.add(ArxmlError(f'{self.path}: Response for services with a server {served}'))
+        unknown = sorted(set(responses) - set(services))
+        if complete and unknown:
+            self.problems.add(ArxmlError(f'{self.path}: Unknown response services {unknown}'))
+        for name, response in responses.items():
+            if name in services and 'server' not in services[name]:
+                services[name]['default'] = response
 
     def add_group(self, ports, leaf_scopes, initials):
         boundary = [port for port in ports if not port.scope]
@@ -726,39 +927,66 @@ class Importer:
         providers = [port for port in leaves if port.provided]
         requesters = [port for port in leaves if not port.provided]
         interface = ports[0].interface
+        # Required ports that nothing provides, typically DEM or NvM, become external inputs and stubs.
+        unconnected = not root and not any(port.provided for port in ports)
         if root and not root.provided:
             valid = not providers and bool(requesters)
-        elif root and interface.tag == INTERFACES[0]:
-            valid = len(providers) == 1
+        elif unconnected:
+            valid = True
+        elif interface.tag == INTERFACES[0]:
+            # Without a requester a provided port is an unused output; a required composition port dangles.
+            valid = len(providers) == 1 and (bool(root or requesters) or all(port.provided for port in ports))
         else:
             valid = len(providers) == 1 and bool(requesters)
         if not valid:
             ports[0].node.fail('Unresolved or ambiguous provider/requester connection')
         if root and root.provided and interface.tag == INTERFACES[1]:
             root.node.fail('External calls to provided C/S ports are unsupported')
-        stem = root.node.name if root else f'{providers[0].instance}_{providers[0].node.name}'
-        for member, _ in self.members(interface):
+        origin = root or (None if unconnected else providers[0])
+        if unconnected:
+            depth = min(len(port.scope) for port in ports)
+            outermost = [port for port in ports if len(port.scope) == depth]
+            if len(outermost) > 1:
+                outermost[0].node.fail('Ambiguous or unresolved delegated port')
+            origin = outermost[0]
+        stem = origin.node.name if root else f'{origin.instance}_{origin.node.name}'
+        for member, detail in self.members(interface):
             name = f'{stem}_{member.name}'
+            if (unconnected and interface.tag == INTERFACES[1]
+                    and not any((port.key, member.path) in self.called for port in requesters)):
+                # Service interfaces declare many operations; one without a call point needs no stub.
+                for port in requesters:
+                    del self.manifest['components'][port.instance]['cs'][f'{port.node.name}.{member.name}']
+                continue
             if interface.tag == INTERFACES[0]:
                 spec = {'readers': [port.endpoint(member) for port in requesters]}
                 if providers:
                     spec['writer'] = providers[0].endpoint(member)
+                elif unconnected:
+                    spec['unconnected'] = True
                 values = set().union(*(self.initial_values.get((port.key, member.path), ()) for port in ports))
                 known = not any(port.key in self.failed_initials for port in ports)
                 if known and len(values) > 1:
                     member.fail('Conflicting signal initial values')
+                replaced = [error for port in ports
+                            for error in self.unsupported.pop((port.key, member.path), ())]
                 if name in initials:
                     value = initials.pop(name)
-                    if known and values and value != next(iter(values)):
+                    if known and values and self.values.comparable(value, detail) != next(iter(values)):
                         member.fail('Sidecar conflicts with ARXML initial value')
                     spec['initial'] = value
-                elif values:
-                    spec['initial'] = next(iter(values))
+                else:
+                    for error in replaced:
+                        self.problems.add(error)
+                    if values:
+                        spec['initial'] = next(iter(values))
                 target = self.manifest['signals']
             else:
                 spec = {'clients': [port.endpoint(member) for port in requesters]}
                 if providers:
                     spec['server'] = providers[0].endpoint(member)
+                elif unconnected:
+                    spec['unconnected'] = True
                 target = self.manifest['services']
             if name in target:
                 member.fail(f'Ambiguous connection name {name}')
@@ -778,6 +1006,12 @@ class Importer:
             # Missing ports or links would show up as unconnected ports that are in fact connected.
             if not (self.failed_ports or self.failed_prototypes or self.failed_connectors):
                 self.problems.attempt(self.build_connections)
+            # A value left here never reached a signal name, so no sidecar value is known to replace it.
+            # It is reported when the sidecar is empty, and whenever nothing else blocks the import.
+            if not (self.config.get('initials') and self.problems.found):
+                for errors in self.unsupported.values():
+                    for error in errors:
+                        self.problems.add(error)
         self.problems.raise_found()
         if self.types.definitions:
             self.manifest['types'] = self.types.definitions
@@ -796,7 +1030,7 @@ def add_file(path, name, files):
 
 def import_arxml(config, path):
     try:
-        keys(config, ('arxml', 'composition', 'instances', 'schedule'), ('scenario', 'initials'))
+        keys(config, ('arxml', 'composition', 'instances', 'schedule'), ('scenario', 'initials', 'responses'))
         check(isinstance(config['arxml'], list) and config['arxml'], 'Missing ARXML files')
         files = []
         problems = Problems(path, files)

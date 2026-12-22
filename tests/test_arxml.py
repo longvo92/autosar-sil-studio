@@ -339,6 +339,116 @@ class TestArxml(unittest.TestCase):
         self.mutate('components.arxml', '<EVENTS><TIMING-EVENT>', f'<{implicit}/><EVENTS><TIMING-EVENT>')
         load_manifest(self.path)
 
+    def remove(self, composition, tag, name):
+        source = self.path.with_name('compositions.arxml')
+        text = source.read_text()
+        start = text.index(f'<{tag}><SHORT-NAME>{name}</SHORT-NAME>', text.index(f'<SHORT-NAME>{composition}</SHORT-NAME>'))
+        end = text.index(f'</{tag}>', start) + len(f'</{tag}>')
+        source.write_text(text[:start] + text[end:])
+
+    def rename(self, renames):
+        for path in (self.csv, self.path):
+            text = path.read_text()
+            for old, new in renames.items():
+                text = text.replace(old, new)
+            path.write_text(text)
+
+    def disconnect_root(self):
+        for port, connector in (('Input', 'RootInput'), ('Output', 'RootOutput'), ('Remote', 'RootRemote')):
+            self.remove('Root', 'DELEGATION-SW-CONNECTOR', connector)
+            self.remove('Root', 'R-PORT-PROTOTYPE' if port != 'Output' else 'P-PORT-PROTOTYPE', port)
+
+    def test_unconnected_leaf_ports_import_export_and_replay(self):
+        self.disconnect_root()
+        for port, connector, tag in (('Ingress', 'DelegateInput', 'R-PORT-PROTOTYPE'),
+                                     ('Egress', 'DelegateOutput', 'P-PORT-PROTOTYPE'),
+                                     ('Remote', 'DelegateRemote', 'R-PORT-PROTOTYPE')):
+            self.remove('Cluster', 'DELEGATION-SW-CONNECTOR', connector)
+            self.remove('Cluster', tag, port)
+        self.rename({'Input_Data': 'cluster__source_In_Data', 'Output_Value': 'cluster__consumer_Result_Value',
+                     'Remote_Adjust': 'cluster__consumer_Remote_Adjust'})
+        manifest = load_manifest(self.path)
+        signal = manifest['signals']['cluster__source_In_Data']
+        self.assertIs(signal['unconnected'], True)
+        self.assertNotIn('writer', signal)
+        self.assertEqual(signal['readers'], ['cluster__source.In.Data'])
+        service = manifest['services']['cluster__consumer_Remote_Adjust']
+        self.assertEqual(service, {'clients': ['cluster__consumer.Remote.Adjust'], 'unconnected': True})
+        unused = manifest['signals']['cluster__consumer_Result_Value']
+        self.assertEqual(unused, {'readers': [], 'writer': 'cluster__consumer.Result.Value'})
+
+        exported = self.path.with_name('resolved.json')
+        result = self.run_case('--export-manifest', str(exported))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(exported.read_text()), manifest)
+        for project in (self.path, exported):
+            result = self.run_case(project=project)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn('15 ms expect.cluster__consumer_Result_Value=287 expected 287', result.stdout)
+            self.assertIn('  unconnected input cluster__source_In_Data\n'
+                          '  unconnected operation cluster__consumer_Remote_Adjust\n', result.stdout)
+
+    def test_unconnected_operation_without_call_point_needs_no_stub(self):
+        self.disconnect_root()
+        cfg = json.loads(self.path.read_text())
+        cfg['initials'] = {'cluster_Ingress_Data': cfg['initials'].pop('Input_Data')}
+        self.path.write_text(json.dumps(cfg))
+        source = self.path.with_name('components.arxml')
+        text = source.read_text()
+        start = text.index('<SYNCHRONOUS-SERVER-CALL-POINT><SHORT-NAME>RemoteCall</SHORT-NAME>')
+        end = text.index('</SYNCHRONOUS-SERVER-CALL-POINT>', start) + len('</SYNCHRONOUS-SERVER-CALL-POINT>')
+        source.write_text(text[:start] + text[end:])
+        manifest = load_manifest(self.path)
+        self.assertNotIn('cluster_Remote_Adjust', manifest['services'])
+        operations = manifest['components']['cluster__consumer']['cs']
+        self.assertEqual(list(operations), ['Local.Adjust'])
+        parse_composition(manifest, self.path)
+
+    def test_nested_composition_port_without_outer_connection(self):
+        self.disconnect_root()
+        cfg = json.loads(self.path.read_text())
+        cfg['initials'] = {'cluster_Ingress_Data': cfg['initials'].pop('Input_Data')}
+        self.path.write_text(json.dumps(cfg))
+        manifest = load_manifest(self.path)
+        signal = manifest['signals']['cluster_Ingress_Data']
+        self.assertEqual((signal['unconnected'], signal['readers']), (True, ['cluster__source.In.Data']))
+        self.assertIs(manifest['services']['cluster_Remote_Adjust']['unconnected'], True)
+        # The provided composition port only ends one level further out: an unused output, not an assumption.
+        self.assertEqual(manifest['signals']['cluster__consumer_Result_Value'],
+                         {'readers': [], 'writer': 'cluster__consumer.Result.Value'})
+
+    def test_unconnected_provided_operation_is_rejected(self):
+        self.remove('Cluster', 'ASSEMBLY-SW-CONNECTOR', 'LocalConnection')
+        self.import_problems([r'components\.arxml:\d+: Unresolved or ambiguous provider/requester connection'])
+
+    def test_dangling_composition_port_is_rejected(self):
+        self.remove('Cluster', 'DELEGATION-SW-CONNECTOR', 'DelegateInput')
+        self.remove('Root', 'DELEGATION-SW-CONNECTOR', 'RootInput')
+        self.import_problems([r'compositions\.arxml:\d+: Ambiguous or unresolved delegated port'] * 2)
+
+    def test_sidecar_responses(self):
+        cfg = json.loads(self.path.read_text())
+        response = {'status': 0, 'out': {'result': [20, 30], 'state': 8}}
+        cfg['responses'] = {'Remote_Adjust': response}
+        self.path.write_text(json.dumps(cfg))
+        self.assertEqual(load_manifest(self.path)['services']['Remote_Adjust']['default'], response)
+        with self.csv.open(newline='') as stream:
+            rows = [{name: value for name, value in row.items()
+                     if not name.startswith(('status.', 'out.'))} for row in csv.DictReader(stream)][:2]
+        with self.csv.open('w', newline='') as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        result = self.run_case()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('5 ms expect.Output_Value=84 expected 84', result.stdout)
+        self.assertIn('  operation Remote_Adjust answers status=0 out.result[0]=20 out.result[1]=30 out.state=8\n',
+                      result.stdout)
+        cfg['responses'] = {'Nope': response, 'cluster__source_Srv_Adjust': response}
+        self.path.write_text(json.dumps(cfg))
+        self.import_problems([r"Response for services with a server \['cluster__source_Srv_Adjust'\]",
+                              r"Unknown response services \['Nope'\]"])
+
     @unittest.skipUnless(CLANG, 'Optional Clang tooling is unavailable')
     def test_optional_prototype_check(self):
         result = self.run_case('--check-prototypes', '--clang', CLANG)
@@ -361,3 +471,305 @@ class TestArxml(unittest.TestCase):
         result = self.run_case('--backend', 'gcc', '--compiler', 'clang')
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn('15 ms expect.Output_Value=287 expected 287', result.stdout)
+
+
+BASES = {'uint8': ('8', 'NONE'), 'uint16': ('16', 'NONE'), 'sint16': ('16', '2C'), 'float32': ('32', 'IEEE754'),
+         'boolean': ('8', 'BOOLEAN')}
+SIGNAL = 'writer_Out_Value'
+
+
+def named(tag, name, body=''):
+    return f'<{tag}><SHORT-NAME>{name}</SHORT-NAME>{body}</{tag}>'
+
+
+def data_props(body):
+    return ('<SW-DATA-DEF-PROPS><SW-DATA-DEF-PROPS-VARIANTS><SW-DATA-DEF-PROPS-CONDITIONAL>'
+            f'{body}</SW-DATA-DEF-PROPS-CONDITIONAL></SW-DATA-DEF-PROPS-VARIANTS></SW-DATA-DEF-PROPS>')
+
+
+def ref(tag, dest, name):
+    return f'<{tag} DEST="{dest}">/P/{name}</{tag}>'
+
+
+def method_ref(name):
+    return data_props(ref('COMPU-METHOD-REF', 'COMPU-METHOD', name)) if name else ''
+
+
+def unit_ref(name):
+    return ref('UNIT-REF', 'UNIT', name) if name else ''
+
+
+def compu_method(name, category, scales='', direction='COMPU-INTERNAL-TO-PHYS', unit=None):
+    body = f'<CATEGORY>{category}</CATEGORY>{unit_ref(unit)}'
+    if scales:
+        body += f'<{direction}><COMPU-SCALES>{scales}</COMPU-SCALES></{direction}>'
+    return named('COMPU-METHOD', name, body)
+
+
+def linear(name, numerator, denominator=('1',), **options):
+    def values(items):
+        return ''.join(f'<V>{item}</V>' for item in items)
+
+    return compu_method(name, 'LINEAR', '<COMPU-SCALE><COMPU-RATIONAL-COEFFS>'
+                        f'<COMPU-NUMERATOR>{values(numerator)}</COMPU-NUMERATOR>'
+                        f'<COMPU-DENOMINATOR>{values(denominator)}</COMPU-DENOMINATOR>'
+                        '</COMPU-RATIONAL-COEFFS></COMPU-SCALE>', **options)
+
+
+def texttable(name, entries):
+    scales = ''.join(f'<COMPU-SCALE><LOWER-LIMIT INTERVAL-TYPE="CLOSED">{low}</LOWER-LIMIT>'
+                     f'<UPPER-LIMIT INTERVAL-TYPE="CLOSED">{high}</UPPER-LIMIT>'
+                     f'<COMPU-CONST><VT>{text}</VT></COMPU-CONST></COMPU-SCALE>' for low, high, text in entries)
+    return compu_method(name, 'TEXTTABLE', scales)
+
+
+def physical(value, category='VALUE', tag='V', unit=None):
+    return (f'<APPLICATION-VALUE-SPECIFICATION><CATEGORY>{category}</CATEGORY><SW-VALUE-CONT>{unit_ref(unit)}'
+            f'<SW-VALUES-PHYS><{tag}>{value}</{tag}></SW-VALUES-PHYS></SW-VALUE-CONT>'
+            '</APPLICATION-VALUE-SPECIFICATION>')
+
+
+def numerical(value):
+    return f'<NUMERICAL-VALUE-SPECIFICATION><VALUE>{value}</VALUE></NUMERICAL-VALUE-SPECIFICATION>'
+
+
+def constant_reference(name):
+    return f'<CONSTANT-REFERENCE>{ref("CONSTANT-REF", "CONSTANT-SPECIFICATION", name)}</CONSTANT-REFERENCE>'
+
+
+def constant(name, value):
+    return named('CONSTANT-SPECIFICATION', name, f'<VALUE-SPEC>{value}</VALUE-SPEC>')
+
+
+# phys = -40 + 0.1 * raw
+OFFSET = linear('Scale', ('-40', '0.1'))
+ARRAY_VALUE = '<ARRAY-VALUE-SPECIFICATION/>'
+
+
+class TestArxmlInitialValues(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / 'project.json'
+
+    def write(self, sent=None, received=None, *, impl='uint16', element='Value', application='', own='',
+              implementation='', methods=(), extra=(), sidecar=None, connector='ASSEMBLY-SW-CONNECTOR'):
+        base = 'uint16' if impl == 'record' else impl
+        size, encoding = BASES[base]
+
+        def implementation_type(name, category, body):
+            return named('IMPLEMENTATION-DATA-TYPE', name, f'<CATEGORY>{category}</CATEGORY>{body}')
+
+        def alias_ref(name):
+            return data_props(ref('IMPLEMENTATION-DATA-TYPE-REF', 'IMPLEMENTATION-DATA-TYPE', name))
+
+        base_ref = ref('BASE-TYPE-REF', 'SW-BASE-TYPE', 'Base')
+        if implementation:
+            base_ref += ref('COMPU-METHOD-REF', 'COMPU-METHOD', implementation)
+        fields = ''.join(named('IMPLEMENTATION-DATA-TYPE-ELEMENT', field,
+                               '<CATEGORY>TYPE_REFERENCE</CATEGORY>' + alias_ref('Value')) for field in ('low', 'high'))
+        types = [
+            named('SW-BASE-TYPE', 'Base',
+                  f'<BASE-TYPE-SIZE>{size}</BASE-TYPE-SIZE><BASE-TYPE-ENCODING>{encoding}</BASE-TYPE-ENCODING>'),
+            implementation_type('Value', 'VALUE', data_props(base_ref)),
+            implementation_type('Alias', 'TYPE_REFERENCE', alias_ref('Value')),
+            implementation_type('Record', 'STRUCTURE', f'<SUB-ELEMENTS>{fields}</SUB-ELEMENTS>'),
+            named('APPLICATION-PRIMITIVE-DATA-TYPE', 'App', method_ref(application)),
+            named('DATA-TYPE-MAPPING-SET', 'Maps', '<DATA-TYPE-MAPS><DATA-TYPE-MAP>'
+                  + ref('APPLICATION-DATA-TYPE-REF', 'APPLICATION-PRIMITIVE-DATA-TYPE', 'App')
+                  + ref('IMPLEMENTATION-DATA-TYPE-REF', 'IMPLEMENTATION-DATA-TYPE',
+                        'Record' if impl == 'record' else 'Alias')
+                  + '</DATA-TYPE-MAP></DATA-TYPE-MAPS>'),
+        ]
+        if element == 'Value':
+            tref = ref('TYPE-TREF', 'APPLICATION-PRIMITIVE-DATA-TYPE', 'App')
+        else:
+            tref = ref('TYPE-TREF', 'IMPLEMENTATION-DATA-TYPE', element)
+        interface = named('SENDER-RECEIVER-INTERFACE', 'If', '<DATA-ELEMENTS>'
+                          + named('VARIABLE-DATA-PROTOTYPE', 'Value', method_ref(own) + tref) + '</DATA-ELEMENTS>')
+
+        def component(name, tag, port, side, spec, value):
+            specs = ''
+            if value is not None:
+                specs = (f'<{side}-COM-SPECS><{spec}>'
+                         + ref('DATA-ELEMENT-REF', 'VARIABLE-DATA-PROTOTYPE', 'If/Value')
+                         + f'<INIT-VALUE>{value}</INIT-VALUE></{spec}></{side}-COM-SPECS>')
+            ports = named(tag, port, specs + ref(f'{side}-INTERFACE-TREF', 'SENDER-RECEIVER-INTERFACE', 'If'))
+            event = named('TIMING-EVENT', 'Tick', ref('START-ON-EVENT-REF', 'RUNNABLE-ENTITY', f'{name}/B/Run')
+                          + '<PERIOD>0.01</PERIOD>')
+            behavior = named('SWC-INTERNAL-BEHAVIOR', 'B', f'<EVENTS>{event}</EVENTS><RUNNABLES>'
+                             + named('RUNNABLE-ENTITY', 'Run', '<SYMBOL>Step</SYMBOL>') + '</RUNNABLES>')
+            return named('APPLICATION-SW-COMPONENT-TYPE', name,
+                         f'<PORTS>{ports}</PORTS><INTERNAL-BEHAVIORS>{behavior}</INTERNAL-BEHAVIORS>')
+
+        def iref(tag, instance, type_name, port_tag, port):
+            return (f'<{tag}-IREF>' + ref('CONTEXT-COMPONENT-REF', 'SW-COMPONENT-PROTOTYPE', f'Top/{instance}')
+                    + ref(f'TARGET-{port_tag[0]}-PORT-REF', port_tag, f'{type_name}/{port}') + f'</{tag}-IREF>')
+
+        prototypes = ''.join(named('SW-COMPONENT-PROTOTYPE', name,
+                                   ref('TYPE-TREF', 'APPLICATION-SW-COMPONENT-TYPE', name.title()))
+                             for name in ('writer', 'reader'))
+        connection = named(connector, 'Link', iref('PROVIDER', 'writer', 'Writer', 'P-PORT-PROTOTYPE', 'Out')
+                           + iref('REQUESTER', 'reader', 'Reader', 'R-PORT-PROTOTYPE', 'In'))
+        elements = [
+            *types, interface, *methods, *extra, named('UNIT', 'kmh'), named('UNIT', 'mps'),
+            component('Writer', 'P-PORT-PROTOTYPE', 'Out', 'PROVIDED', 'NONQUEUED-SENDER-COM-SPEC', sent),
+            component('Reader', 'R-PORT-PROTOTYPE', 'In', 'REQUIRED', 'NONQUEUED-RECEIVER-COM-SPEC', received),
+            named('COMPOSITION-SW-COMPONENT-TYPE', 'Top',
+                  f'<COMPONENTS>{prototypes}</COMPONENTS><CONNECTORS>{connection}</CONNECTORS>'),
+        ]
+        self.path.with_name('model.arxml').write_text(
+            '<AUTOSAR xmlns="http://autosar.org/schema/r4.0"><AR-PACKAGES>'
+            + named('AR-PACKAGE', 'P', f'<ELEMENTS>{"".join(elements)}</ELEMENTS>') + '</AR-PACKAGES></AUTOSAR>')
+        cfg = {'arxml': ['model.arxml'], 'composition': '/P/Top',
+               'instances': {name: {'sources': [f'{name}.c']} for name in ('writer', 'reader')},
+               'schedule': [{'instance': name, 'event': 'Tick', 'order': order}
+                            for order, name in enumerate(('writer', 'reader'))]}
+        if sidecar is not None:
+            cfg['initials'] = {SIGNAL: sidecar}
+        self.path.write_text(json.dumps(cfg))
+
+    def initial(self, *args, **options):
+        self.write(*args, **options)
+        return load_manifest(self.path)['signals'][SIGNAL]['initial']
+
+    def rejected(self, pattern, *args, **options):
+        self.write(*args, **options)
+        with self.assertRaisesRegex(ArxmlError, pattern):
+            load_manifest(self.path)
+
+    def test_linear_physical_values(self):
+        # Each raw value is worked out by hand from the coefficients of its CompuMethod.
+        cases = [
+            (OFFSET, 'uint16', '25', 650),                                      # (25 + 40) / 0.1
+            (OFFSET, 'uint16', '-40', 0),
+            (OFFSET, 'sint16', '-55', -150),                                    # (-55 + 40) / 0.1
+            (linear('Scale', ('0', '1'), ('128',)), 'sint16', '-1.5', -192),    # -1.5 * 128
+            (linear('Scale', ('10', '2'), ('4',)), 'uint16', '7.5', 10),        # (7.5 * 4 - 10) / 2
+            (linear('Scale', ('400', '10'), direction='COMPU-PHYS-TO-INTERNAL'), 'uint16', '-12.3', 277),
+            (OFFSET, 'float32', '1.25', 412.5),                                 # (1.25 + 40) / 0.1
+            # An exporter writes 1/3 with a finite number of digits: 1 / 0.333333333333333 is 3.000000000000003.
+            (linear('Scale', ('0', '0.333333333333333')), 'uint16', '1', 3),
+        ]
+        for method, impl, value, raw in cases:
+            with self.subTest(method=method, impl=impl, value=value):
+                result = self.initial(physical(value), impl=impl, application='Scale', methods=[method])
+                self.assertEqual((result, type(result)), (raw, type(raw)))
+
+    def test_identical_values(self):
+        identical = compu_method('Same', 'IDENTICAL')
+        self.assertEqual(self.initial(physical('42'), application='Same', methods=[identical]), 42)
+        self.assertEqual(self.initial(physical('7', tag='VF')), 7)
+        self.assertEqual(self.initial(physical('1.5E+2')), 150)
+        self.assertEqual(self.initial(physical('3.0000005')), 3)
+
+    def test_physical_value_must_be_exact_and_in_range(self):
+        cases = [
+            (OFFSET, 'uint16', '25.05', r'Physical value 25\.05 .*/P/Scale.* 650\.5'),
+            (OFFSET, 'uint16', '-40.1', r'Physical value -40\.1 .*/P/Scale.* -1.*range'),
+            (OFFSET, 'uint8', '0', r'Physical value 0 .*/P/Scale.* 400.*range'),
+            (compu_method('Scale', 'IDENTICAL'), 'uint16', '3.000002', r'Physical value 3\.000002 .* 3\.000002'),
+            (OFFSET, 'uint16', '0x10', 'Invalid decimal value'),
+            (linear('Scale', ('1', '0')), 'uint16', '1', 'LINEAR CompuMethod'),
+            (linear('Scale', ('1', '2', '3')), 'uint16', '1', 'LINEAR CompuMethod'),
+            (linear('Scale', ('0', '3')), 'uint16', '1e400', 'not an integer'),
+        ]
+        for method, impl, value, pattern in cases:
+            with self.subTest(value=value, pattern=pattern):
+                self.rejected(rf'model\.arxml:\d+: .*{pattern}', physical(value), impl=impl, application='Scale',
+                              methods=[method])
+
+    def test_text_tables_and_booleans(self):
+        mode = texttable('Mode', [(0, 0, 'OFF'), (1, 1, 'ON'), (2, 2, 'AUTO'), (3, 5, 'ERROR'),
+                                  (6, 6, 'TWIN'), (7, 7, 'TWIN')])
+        options = {'impl': 'uint8', 'application': 'Mode', 'methods': [mode]}
+        self.assertEqual(self.initial(physical('AUTO', tag='VT'), **options), 2)
+        for value, tag, pattern in (('SLEEP', 'VT', "No text table entry .*'SLEEP'"),
+                                    ('ERROR', 'VT', 'range'),
+                                    ('TWIN', 'VT', "Several text table entries .*'TWIN'"),
+                                    ('1', 'V', 'Numerical value 1 .*TEXTTABLE')):
+            with self.subTest(value=value):
+                self.rejected(pattern, physical(value, tag=tag), **options)
+        table = texttable('Flag', [(0, 0, 'FALSE'), (1, 1, 'TRUE')])
+        options = {'impl': 'boolean', 'application': 'Flag', 'methods': [table]}
+        self.assertEqual(self.initial(physical('TRUE', 'BOOLEAN', 'VT'), **options), 1)
+        self.assertEqual(self.initial(physical('1', 'BOOLEAN'), **options), 1)
+        self.rejected('Numerical value 2 .*TEXTTABLE', physical('2', 'BOOLEAN'), **options)
+        for text, raw in (('True', 1), ('fALSE', 0)):
+            with self.subTest(text=text):
+                self.assertEqual(self.initial(physical(text, 'BOOLEAN', 'VT'), impl='boolean'), raw)
+        self.rejected("Unsupported text value 'yes'", physical('yes', 'BOOLEAN', 'VT'), impl='boolean')
+        self.rejected("Unsupported text value 'high'", physical('high', tag='VT'))
+
+    def test_units_and_categories(self):
+        method = linear('Scale', ('0', '1'), unit='kmh')
+        options = {'application': 'Scale', 'methods': [method]}
+        self.assertEqual(self.initial(physical('5', unit='kmh'), **options), 5)
+        self.rejected('unit conversion is unsupported', physical('5', unit='mps'), **options)
+        table = compu_method('Scale', 'SCALE_LINEAR')
+        self.rejected('Unsupported CompuMethod category SCALE_LINEAR', physical('5'), application='Scale',
+                      methods=[table])
+        self.rejected('Unsupported APPLICATION-VALUE-SPECIFICATION category CURVE', physical('5', 'CURVE'))
+        self.rejected('exactly one physical value', physical('5</V><V>6'))
+
+    def test_compu_method_lookup(self):
+        double = linear('Double', ('0', '2'))
+        tenth = linear('Tenth', ('0', '0.1'))
+        methods = [double, tenth]
+        self.assertEqual(self.initial(physical('4'), application='Tenth', own='Double', methods=methods), 2)
+        self.assertEqual(self.initial(physical('4'), application='Tenth', implementation='Double',
+                                      methods=methods), 40)
+        self.assertEqual(self.initial(physical('4'), implementation='Double', methods=methods), 2)
+        self.assertEqual(self.initial(physical('4'), element='Alias', implementation='Double', methods=methods), 2)
+
+    def test_constant_references(self):
+        constants = [constant('First', constant_reference('Second')), constant('Second', physical('25'))]
+        options = {'application': 'Scale', 'methods': [OFFSET]}
+        self.assertEqual(self.initial(constant_reference('First'), extra=constants, **options), 650)
+        loop = [constant('First', constant_reference('Second')), constant('Second', constant_reference('First'))]
+        self.rejected(r'model\.arxml:\d+: Cyclic constant reference /P/', constant_reference('First'), extra=loop,
+                      **options)
+        self.rejected('Unresolved reference /P/Missing', constant_reference('Missing'), **options)
+        # A cycle is a defect of the model, so the sidecar does not hide it.
+        self.rejected('Cyclic constant reference', constant_reference('First'), extra=loop, sidecar=1, **options)
+
+    def test_sidecar_replaces_unsupported_forms_only(self):
+        unsupported = [
+            (ARRAY_VALUE, {}, 'Unsupported ARXML initial value', 5),
+            (physical('5'), {'application': 'Scale', 'methods': [compu_method('Scale', 'SCALE_LINEAR')]},
+             'SCALE_LINEAR', 5),
+            (physical('5', 'CURVE'), {}, 'CURVE', 5),
+            (numerical('5'), {'impl': 'record'}, 'aggregate type Record', {'low': 1, 'high': 2}),
+            (physical('5'), {'impl': 'record'}, 'aggregate type Record', {'low': 1, 'high': 2}),
+            (constant_reference('Whole'), {'impl': 'record', 'extra': [constant('Whole', ARRAY_VALUE)]},
+             'Unsupported ARXML initial value', {'low': 1, 'high': 2}),
+        ]
+        for value, options, pattern, replacement in unsupported:
+            with self.subTest(value=value, pattern=pattern):
+                self.rejected(pattern, value, **options)
+                self.assertEqual(self.initial(value, sidecar=replacement, **options), replacement)
+        self.rejected(r'25\.05', physical('25.05'), application='Scale', methods=[OFFSET], sidecar=650)
+
+    def test_unsupported_forms_when_connections_are_not_checked(self):
+        options = {'connector': 'PASS-THROUGH-SW-CONNECTOR'}
+        self.write(ARRAY_VALUE, **options)
+        with self.assertRaises(ArxmlError) as raised:
+            load_manifest(self.path)
+        self.assertIn('Unsupported ARXML initial value', str(raised.exception))
+        self.write(ARRAY_VALUE, sidecar=5, **options)
+        with self.assertRaises(ArxmlError) as raised:
+            load_manifest(self.path)
+        self.assertNotIn('initial value', str(raised.exception))
+        self.assertIn('Unsupported connector', str(raised.exception))
+
+    def test_ports_and_sidecar_are_compared_after_conversion(self):
+        options = {'application': 'Scale', 'methods': [OFFSET]}
+        self.assertEqual(self.initial(physical('25'), numerical('650'), **options), 650)
+        self.rejected('Conflicting signal initial values', physical('25'), numerical('25'), **options)
+        self.assertEqual(self.initial(physical('25'), sidecar=650, **options), 650)
+        self.rejected('Sidecar conflicts with ARXML initial value', physical('25'), sidecar=25, **options)
+
+    def test_float32_sidecar_is_compared_in_binary32(self):
+        self.assertEqual(self.initial(numerical('0.1'), impl='float32', sidecar=0.1), 0.1)
+        self.assertEqual(self.initial(physical('0.1'), impl='float32', sidecar=0.1), 0.1)
+        self.rejected('Sidecar conflicts', numerical('0.1'), impl='float32', sidecar=0.2)

@@ -1,6 +1,7 @@
 """Generate instance-scoped native RTE code from the typed composition IR."""
 from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, TYPE_HEADER
 from sil_model import parse_composition
+from sil_types import value_leaves, value_text
 
 
 def signature(symbol, args, types):
@@ -100,6 +101,28 @@ def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
     code += ["    putchar('\\n');", '    return result;', '}']
 
 
+def assumption_metadata(model):
+    """Describe, in manifest order, what a replay assumes unless its scenario supplies the columns."""
+    entries = []
+    for signal in model.signals:
+        if not signal.writer:
+            fields = [[f'set.{signal.name}{suffix}', f'{signal.name}{suffix}', value_text(value)]
+                      for suffix, value in value_leaves(signal.value)]
+            entries.append({'kind': 'input', 'name': signal.name, 'unconnected': signal.unconnected,
+                            'value': value_text(signal.value), 'fields': fields})
+    for service in model.services:
+        if not service.server and (service.unconnected or service.default):
+            fields = []
+            if service.default:
+                fields.append([f'status.{service.name}', 'status', str(service.default.status)])
+                fields.extend([f'out.{service.name}.{name}{suffix}', f'out.{name}{suffix}', value_text(value)]
+                              for name, output in service.default.outputs
+                              for suffix, value in value_leaves(output))
+            entries.append({'kind': 'operation', 'name': service.name, 'unconnected': service.unconnected,
+                            'fields': fields})
+    return entries
+
+
 def generate_typed(model):
     types = model.types
     headers = {'Rte_Type.h': [*TYPE_HEADER, *types.declarations]}
@@ -146,15 +169,20 @@ def generate_typed(model):
         if service.server:
             target = symbols[service.server.name]
         else:
+            # A default response initializes the stub, so its scenario columns become optional.
+            default = service.default
+            values = dict(default.outputs) if default else {}
             status = f'sil_m2_stub_{index}_status'
-            code.append(f'static uint16 {status};')
-            fields[f'status.{service.name}'] = ReplayField(status, 255, True)
+            code.append(f'static uint16 {status};' if default is None else f'static uint16 {status} = {default.status};')
+            fields[f'status.{service.name}'] = ReplayField(status, 255, default is None)
             responses = {}
             for i, arg in enumerate(service.clients[0].arguments):
                 if arg.direction != 'in':
                     var = f'sil_m2_stub_{index}_out_{i}'
-                    code.append(f'static {arg.type_name} {var};')
-                    add_projection(fields, f'out.{service.name}.{arg.name}', var, arg.type_name, types, required=True)
+                    initial = '' if default is None else f' = {types.initializer(arg.type_name, values[arg.name])}'
+                    code.append(f'static {arg.type_name} {var}{initial};')
+                    add_projection(fields, f'out.{service.name}.{arg.name}', var, arg.type_name, types,
+                                   required=default is None)
                     responses[i] = var
             target = (status, responses)
         for client in service.clients:
@@ -167,7 +195,7 @@ def generate_typed(model):
         code += [f'static void {before_dispatch}(uint32_t time_ms) {{', '    sil_m2_time_ms = time_ms;',
                  *resets, '}']
     events = [Event(declare(event.instance, event.name), event.period, event.offset) for event in model.events]
-    return ProjectCode(headers, code, fields, groups, events, before_dispatch)
+    return ProjectCode(headers, code, fields, groups, events, before_dispatch, assumption_metadata(model))
 
 
 def generate_composition(cfg, path):

@@ -186,6 +186,7 @@ def generate_workspace(project, work, settings):
         check(inputs == input_hash(project, work, settings), 'Project inputs changed during generation')
         payload = {'version': 1, 'project': str(project), 'inputs': inputs, 'settings': settings,
                    'code': code_hash(candidate, files), 'files': files, 'tick': tick, 'default': default,
+                   'assumptions': generated.assumptions,
                    'fields': [[name, asdict(field)] for name, field in generated.fields.items()],
                    'groups': [{'sources': [str(source) for source in group.sources], 'include_dir': group.include_dir}
                               for group in generated.groups]}

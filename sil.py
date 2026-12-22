@@ -14,7 +14,7 @@ from sil_codegen import generate, generate_legacy, load_manifest, prepare_projec
 from sil_composition import generate_composition
 from sil_contract import check
 from sil_replay import JunitReport, replay_workspace
-from sil_scenarios import dataset_name, prepare_datasets, scenario_paths, write_dataset
+from sil_scenarios import assumption_lines, dataset_name, prepare_datasets, scenario_paths, write_dataset
 
 
 DEFAULT_PROJECT = Path('examples/demo/project.json')
@@ -75,10 +75,12 @@ def run_in_workspace(args, work, report):
         # Validate every dataset before invoking any compiler, even in batch mode.
         with tempfile.TemporaryDirectory(prefix='replay-', dir=work) as folder:
             replay_dir = Path(folder).resolve()
-            prepare_datasets(scenarios, replay_dir, replay_fields(state), state['tick'])
+            columns = prepare_datasets(scenarios, replay_dir, replay_fields(state), state['tick'])
+            # A work directory of an earlier version has no assumption metadata.
+            assumptions = [assumption_lines(state.get('assumptions', []), names) for names in columns]
             executable = (build_workspace(work, state, cache, prototype_tool) if args.stage == 'all'
                           else load_executable(work, state))
-            replay_workspace(executable, replay_dir, state, scenarios, report, coverage_dir,
+            replay_workspace(executable, replay_dir, state, scenarios, report, assumptions, coverage_dir,
                              tool_path(args.llvm_profdata), tool_path(args.llvm_cov))
 
 

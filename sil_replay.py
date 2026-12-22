@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -51,14 +52,25 @@ def test_name(index, count):
     return 'replay' if count == 1 else f'replay_{index + 1}'
 
 
-def scenario_property(testcase, scenario):
+def scenario_properties(testcase, scenario, assumptions):
     properties = testcase.find('properties')
     if properties is None:
         properties = ET.SubElement(testcase, 'properties')
     ET.SubElement(properties, 'property', name='scenario', value=str(scenario))
+    for line in assumptions:
+        ET.SubElement(properties, 'property', name='assumption', value=line)
 
 
-def replay_ctest(executable, directory, scenarios, report):
+def print_assumptions(scenario, assumptions):
+    if not assumptions:
+        return
+    text = '\n'.join([f'Assumptions for {scenario}', *(f'  {line}' for line in assumptions)])
+    # A scenario path may hold characters that a redirected console cannot encode.
+    encoding = sys.stdout.encoding or 'utf-8'
+    print(text.encode(encoding, 'backslashreplace').decode(encoding), flush=True)
+
+
+def replay_ctest(executable, directory, scenarios, report, assumptions):
     lines = []
     for index, _ in enumerate(scenarios):
         name = test_name(index, len(scenarios))
@@ -69,6 +81,9 @@ def replay_ctest(executable, directory, scenarios, report):
     raw_report = directory / 'junit.xml'
     if report.path is not None:
         command.extend(['--output-junit', str(raw_report)])
+    # One CTest run replays every scenario, so their assumptions precede it.
+    for scenario, lines in zip(scenarios, assumptions):
+        print_assumptions(scenario, lines)
     result = subprocess.run(command, cwd=directory)
     if report.path is not None:
         if raw_report.is_file():
@@ -78,7 +93,7 @@ def replay_ctest(executable, directory, scenarios, report):
             for index, scenario in enumerate(scenarios):
                 name = test_name(index, len(scenarios))
                 check(name in cases, f'Missing JUnit result for {name}')
-                scenario_property(cases[name], scenario)
+                scenario_properties(cases[name], scenario, assumptions[index])
             report.publish(suite)
         else:
             result.check_returncode()
@@ -86,7 +101,7 @@ def replay_ctest(executable, directory, scenarios, report):
     result.check_returncode()
 
 
-def replay_direct(executable, directory, scenarios, report, profile_directory=None):
+def replay_direct(executable, directory, scenarios, report, profile_directory=None, *, assumptions):
     suite = ET.Element('testsuite', name='asw-sil', tests=str(len(scenarios)), errors='0')
     failures, failure = 0, None
     for index, scenario in enumerate(scenarios):
@@ -94,6 +109,7 @@ def replay_direct(executable, directory, scenarios, report, profile_directory=No
         env = os.environ.copy()
         if profile_directory is not None:
             env['LLVM_PROFILE_FILE'] = str(profile_directory / f'scenario-{index + 1}-%p.profraw')
+        print_assumptions(scenario, assumptions[index])
         start = time.perf_counter()
         if report.path is None:
             result = subprocess.run(command, cwd=directory, env=env)
@@ -103,7 +119,7 @@ def replay_direct(executable, directory, scenarios, report, profile_directory=No
             print(result.stdout, end='', flush=True)
             testcase = ET.SubElement(suite, 'testcase', name=test_name(index, len(scenarios)),
                                      time=f'{time.perf_counter() - start:.6f}')
-            scenario_property(testcase, scenario)
+            scenario_properties(testcase, scenario, assumptions[index])
             ET.SubElement(testcase, 'system-out').text = result.stdout
             if result.returncode:
                 ET.SubElement(testcase, 'failure', message=f'Native replay returned {result.returncode}').text = result.stdout
@@ -135,17 +151,17 @@ def llvm_coverage(executable, profile_directory, output, profdata, cov, scenario
         shutil.copyfile(artifact, output / artifact.name)
 
 
-def replay_workspace(executable, directory, state, scenarios, report, coverage_dir=None,
+def replay_workspace(executable, directory, state, scenarios, report, assumptions, coverage_dir=None,
                      profdata='llvm-profdata', cov='llvm-cov'):
     if state['settings']['backend'] == 'cmake':
-        replay_ctest(executable, directory, scenarios, report)
+        replay_ctest(executable, directory, scenarios, report, assumptions)
         return
     raw = None
     if state['settings']['coverage']:
         check(coverage_dir is not None, 'Missing LLVM coverage output directory')
         raw = directory / 'profiles'
         raw.mkdir()
-    failure = replay_direct(executable, directory, scenarios, report, raw)
+    failure = replay_direct(executable, directory, scenarios, report, raw, assumptions=assumptions)
     if raw is not None:
         llvm_coverage(executable, raw, coverage_dir, profdata, cov, len(scenarios))
     if failure is not None:

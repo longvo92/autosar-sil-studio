@@ -46,6 +46,8 @@ python sil.py --stage build --work-dir out/sil --cache-dir out/cache
 python sil.py --stage replay --work-dir out/sil --junit out/results.xml
 ```
 
+A port that a composition leaves unconnected becomes an input or a stub. To give a stub a constant answer, add `default` to the service in a JSON manifest, or `responses` to an ARXML project; its CSV columns then become optional. For a composition, each run lists under `Assumptions for <scenario>` what the scenario did not set, such as inputs held at their initial value.
+
 CSV remains the default. `--batch` accepts a JSON list of scenario paths, `--policy` defines per-signal comparisons, and BLF scenarios use an optional `python-can` adapter. `--coverage` enables optional LLVM coverage on direct Clang builds. See the [contracts](docs/TECHNICAL_DECISIONS.md) for the JSON formats and tool requirements.
 
 ## What to expect

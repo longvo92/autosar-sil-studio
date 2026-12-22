@@ -124,21 +124,57 @@ class Types:
             for member, target in definition.members:
                 yield from self.leaves(target, f'{suffix}.{member}')
 
-    def initializer(self, name, value=DEFAULT_INITIALIZER):
+    def value(self, name, value=DEFAULT_INITIALIZER):
+        """Validate an initializer and return it as numbers, lists and dicts in leaf order."""
         definition = self.base(name)
         if definition.kind == 'scalar':
             value = 0 if value is DEFAULT_INITIALIZER else value
             if definition.is_float:
-                return repr(float32_number(value)) + 'f'
-            return c_literal(integer(value, definition.minimum, definition.limit), definition)
-        if value is DEFAULT_INITIALIZER:
-            return '{0}'
+                return float32_number(value)
+            return integer(value, definition.minimum, definition.limit)
         if definition.kind == 'array':
+            if value is DEFAULT_INITIALIZER:
+                value = [value] * definition.length
             check(isinstance(value, list) and len(value) == definition.length,
                   f'Invalid initializer for {name}')
+            return [self.value(definition.target, item) for item in value]
+        if value is DEFAULT_INITIALIZER:
+            value = dict.fromkeys((field for field, _ in definition.members), value)
+        check(isinstance(value, dict) and set(value) == {field for field, _ in definition.members},
+              f'Invalid initializer for {name}')
+        return {field: self.value(target, value[field]) for field, target in definition.members}
+
+    def initializer(self, name, value=DEFAULT_INITIALIZER):
+        definition = self.base(name)
+        if definition.kind == 'scalar':
+            value = self.value(name, value)
+            return repr(value) + 'f' if definition.is_float else c_literal(value, definition)
+        if value is DEFAULT_INITIALIZER:
+            return '{0}'
+        value = self.value(name, value)
+        if definition.kind == 'array':
             items = [self.initializer(definition.target, item) for item in value]
         else:
-            check(isinstance(value, dict) and set(value) == {field for field, _ in definition.members},
-                  f'Invalid initializer for {name}')
             items = [self.initializer(target, value[field]) for field, target in definition.members]
         return '{ ' + ', '.join(items) + ' }'
+
+
+def value_leaves(value, suffix=''):
+    """Yield (suffix, number) for each scalar of a validated value, matching Types.leaves."""
+    if isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from value_leaves(item, f'{suffix}[{i}]')
+    elif isinstance(value, dict):
+        for member, item in value.items():
+            yield from value_leaves(item, f'{suffix}.{member}')
+    else:
+        yield suffix, value
+
+
+def value_text(value):
+    """Spell a validated value the way the trace spells numbers."""
+    if isinstance(value, list):
+        return '[' + ', '.join(map(value_text, value)) + ']'
+    if isinstance(value, dict):
+        return '{' + ', '.join(f'{member}: {value_text(item)}' for member, item in value.items()) + '}'
+    return f'{value:.9g}' if isinstance(value, float) else str(value)
