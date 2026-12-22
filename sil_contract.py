@@ -23,6 +23,13 @@ def number(value, limit=65535):
     return int(value)
 
 
+def integer(value, minimum, maximum):
+    """Parse a signed or unsigned integer within an inclusive range."""
+    check(isinstance(value, (int, str)) and not isinstance(value, bool)
+          and re.fullmatch(r'-?[0-9]+', str(value)) and minimum <= int(value) <= maximum, f'Invalid value {value}')
+    return int(value)
+
+
 def real_number(value):
     check(isinstance(value, (int, float, str)) and not isinstance(value, bool)
           and (not isinstance(value, str) or re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', value)),
@@ -78,17 +85,40 @@ def mapping(obj):
 
 
 TYPE_HEADER = ['#pragma once', '#include <stdint.h>', 'typedef uint8_t uint8;',
-               'typedef uint16_t uint16;', 'typedef uint8_t boolean;', 'typedef float float32;',
+               'typedef uint16_t uint16;', 'typedef uint32_t uint32;', 'typedef int8_t sint8;',
+               'typedef int16_t sint16;', 'typedef int32_t sint32;', 'typedef uint8_t boolean;',
+               'typedef float float32;',
                'typedef uint8_t Std_ReturnType;', '#define E_OK 0u', '#define E_NOT_OK 1u']
 
 
+class ScalarRange:
+    """Value domain of a scalar: float32 has no integer limit and a negative minimum means signed."""
+
+    @property
+    def is_float(self):
+        return self.limit is None
+
+    @property
+    def signed(self):
+        return self.minimum < 0
+
+
 @dataclass(frozen=True)
-class ReplayField:
+class ReplayField(ScalarRange):
     storage: str
     limit: int | None = 65535
     required: bool = False
     available: str | None = None
     width: int = 2
+    minimum: int = 0
+
+    @property
+    def row_code(self):
+        """struct code of this field in a dataset row; the C runtime derives its size from the same width."""
+        if self.is_float:
+            return 'f'
+        code = 'i' if self.width == 4 else 'h'
+        return code if self.signed else code.upper()
 
 
 @dataclass(frozen=True)

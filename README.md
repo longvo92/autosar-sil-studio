@@ -4,7 +4,7 @@ Run AUTOSAR Classic application C on a PC with generated explicit RTE functions 
 
 ## Quick start
 
-Use Python 3.10+, CMake 3.20+ with CTest, and a C11 compiler. On Windows install Visual Studio 2022 Build Tools with MSVC and Windows SDK. Run from the extracted repository root.
+Use Python 3.10+, CMake 3.20+ with CTest, and a C11 compiler. On Windows install Visual Studio 2022 Build Tools with MSVC, the Windows SDK and "C++ CMake tools for Windows"; that CMake is found without a PATH change. Run from the extracted repository root.
 
 ```powershell
 python sil.py

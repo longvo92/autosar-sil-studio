@@ -5,6 +5,7 @@ from pathlib import Path
 from xml.parsers import expat
 
 from sil_contract import check, float32_number, identifier, keys, mapping, number
+from sil_types import BUILTIN_TYPES
 
 
 AUTOSAR_NS = 'http://autosar.org/schema/r4.0'
@@ -12,10 +13,71 @@ LEAF_TYPES = ('APPLICATION-SW-COMPONENT-TYPE', 'SERVICE-SW-COMPONENT-TYPE', 'SEN
 COMPOSITION = 'COMPOSITION-SW-COMPONENT-TYPE'
 PORT_TYPES = ('P-PORT-PROTOTYPE', 'R-PORT-PROTOTYPE')
 INTERFACES = ('SENDER-RECEIVER-INTERFACE', 'CLIENT-SERVER-INTERFACE')
+BASE_TYPES = {
+    **{(size, 'NONE'): f'uint{size}' for size in ('8', '16', '32')},
+    **{(size, '2C'): f'sint{size}' for size in ('8', '16', '32')},
+    ('1', 'BOOLEAN'): 'boolean', ('8', 'BOOLEAN'): 'boolean', ('32', 'IEEE754'): 'float32',
+}
+UNSUPPORTED_FEATURES = {'PR-PORT-PROTOTYPE', 'QUEUED-RECEIVER-COM-SPEC', 'QUEUED-SENDER-COM-SPEC',
+                        'DATA-READ-ACCESSS', 'DATA-WRITE-ACCESSS', 'DATA-READ-ACCESS', 'DATA-WRITE-ACCESS',
+                        'DATA-RECEIVE-POINT-BY-VALUES',
+                        'ASYNCHRONOUS-SERVER-CALL-POINT', 'ASYNCHRONOUS-SERVER-CALL-RESULT-POINT',
+                        'PER-INSTANCE-MEMORY', 'AR-TYPED-PER-INSTANCE-MEMORY'}
+IRV_DECLARATIONS = ('EXPLICIT-INTER-RUNNABLE-VARIABLES', 'IMPLICIT-INTER-RUNNABLE-VARIABLES')
+IRV_ACCESSES = ('READ-LOCAL-VARIABLES', 'WRITTEN-LOCAL-VARIABLES')
+# Errors that belong to one input item; anything else is a defect of the importer itself.
+ITEM_ERRORS = (ValueError, TypeError, KeyError)
 
 
 class ArxmlError(ValueError):
-    pass
+    def __init__(self, message, file=None, line=0):
+        super().__init__(message)
+        self.file, self.line = file, line
+
+
+class ArxmlErrors(ArxmlError):
+    """Several independent import problems, in project file and line order."""
+
+    def __init__(self, errors):
+        super().__init__('\n'.join([f'{len(errors)} problems found during ARXML import',
+                                    *(f'  {error}' for error in errors)]))
+        self.errors = errors
+
+
+class Skip(Exception):
+    """The item depends on another item whose problem is already recorded."""
+
+
+class Problems:
+    """Collect each independent import problem once."""
+
+    def __init__(self, project, files):
+        self.project, self.files, self.found = project, files, {}
+
+    def add(self, error):
+        if not isinstance(error, ArxmlError):
+            error = ArxmlError(f'{self.project}: {error}')
+        self.found.setdefault(str(error), error)
+
+    def attempt(self, action, *args):
+        """Run one independent item; return False if it failed or depends on a failed item."""
+        try:
+            action(*args)
+        except Skip:
+            return False
+        except ITEM_ERRORS as exc:
+            self.add(exc)
+            return False
+        return True
+
+    def raise_found(self):
+        if not self.found:
+            return
+        order = {file: index for index, file in enumerate(self.files)}
+        errors = sorted(self.found.values(), key=lambda error: (order.get(error.file, len(order)), error.line))
+        if len(errors) == 1:
+            raise errors[0]
+        raise ArxmlErrors(errors)
 
 
 @dataclass(eq=False)
@@ -28,8 +90,12 @@ class Node:
     content: str = ''
     path: str = ''
 
+    def error(self, message):
+        return ArxmlError(f'{self.file}:{self.line}: {message}' + (f' ({self.path})' if self.path else ''),
+                          self.file, self.line)
+
     def fail(self, message):
-        raise ArxmlError(f'{self.file}:{self.line}: {message}' + (f' ({self.path})' if self.path else ''))
+        raise self.error(message)
 
     def one(self, tag, required=True):
         nodes = [child for child in self.children if child.tag == tag]
@@ -63,7 +129,8 @@ def read_xml(path):
     def start(name, attrs):
         namespace, _, tag = name.rpartition(' ')
         if namespace != AUTOSAR_NS:
-            raise ArxmlError(f'{path}:{parser.CurrentLineNumber}: Unsupported XML namespace {namespace}')
+            raise ArxmlError(f'{path}:{parser.CurrentLineNumber}: Unsupported XML namespace {namespace}',
+                             path, parser.CurrentLineNumber)
         node = Node(tag, attrs, path, parser.CurrentLineNumber)
         (stack[-1].children if stack else roots).append(node)
         stack.append(node)
@@ -73,7 +140,7 @@ def read_xml(path):
             stack[-1].content += value
 
     def reject_dtd(*_):
-        raise ArxmlError(f'{path}:{parser.CurrentLineNumber}: DTD is unsupported')
+        raise ArxmlError(f'{path}:{parser.CurrentLineNumber}: DTD is unsupported', path, parser.CurrentLineNumber)
 
     parser.StartElementHandler = start
     parser.EndElementHandler = lambda _: stack.pop()
@@ -82,35 +149,46 @@ def read_xml(path):
     try:
         with path.open('rb') as stream:
             parser.ParseFile(stream)
+    except ArxmlError:
+        raise
     except expat.ExpatError as exc:
-        raise ArxmlError(f'{path}:{exc.lineno}: {exc}') from exc
+        raise ArxmlError(f'{path}:{exc.lineno}: {exc}', path, exc.lineno) from exc
+    except (OSError, LookupError, ValueError) as exc:
+        raise ArxmlError(f'{path}: {exc}', path) from exc
     if not roots or roots[0].tag != 'AUTOSAR':
-        raise ArxmlError(f'{path}:1: Expected AUTOSAR root')
+        raise ArxmlError(f'{path}:1: Expected AUTOSAR root', path, 1)
     return roots[0]
 
 
 class Index:
-    def __init__(self, files):
-        self.nodes = {}
-        self.roots = [read_xml(file) for file in files]
+    def __init__(self, files, problems):
+        self.nodes, self.roots, self.problems = {}, [], problems
+        for file in files:
+            problems.attempt(self.read, file)
         for root in self.roots:
             self.add(root, '')
 
+    def read(self, file):
+        self.roots.append(read_xml(file))
+
     def add(self, node, parent):
+        # The children of an unnamed or duplicate element cannot be addressed, so they are not indexed.
+        if self.problems.attempt(self.register, node, parent):
+            for child in node.children:
+                self.add(child, node.path or parent)
+
+    def register(self, node, parent):
         short = node.one('SHORT-NAME', required=False)
         if short:
             try:
                 name = identifier(short.text())
             except ValueError as exc:
                 short.fail(str(exc))
-            parent = f'{parent}/{name}'
-            node.path = parent
-            previous = self.nodes.get(parent)
+            node.path = f'{parent}/{name}'
+            previous = self.nodes.get(node.path)
             if previous and not (node.tag == previous.tag == 'AR-PACKAGE'):
-                node.fail(f'Duplicate AUTOSAR path {parent}')
-            self.nodes[parent] = node
-        for child in node.children:
-            self.add(child, parent)
+                node.fail(f'Duplicate AUTOSAR path {node.path}')
+            self.nodes[node.path] = node
 
     def resolve(self, ref, tags):
         target = self.nodes.get(ref.text())
@@ -122,15 +200,19 @@ class Index:
 
 
 class ImplementationTypes:
-    def __init__(self, index):
-        self.index = index
-        self.definitions, self.owners, self.active, self.resolved = {}, {}, set(), {}
+    def __init__(self, index, problems):
+        self.index, self.problems = index, problems
+        self.definitions, self.owners, self.resolved = {}, {}, {}
+        self.active, self.failed = set(), set()
         self.maps = {}
         for root in index.roots:
             for entry in root.descendants('DATA-TYPE-MAP'):
-                app = entry.one('APPLICATION-DATA-TYPE-REF')
-                impl = entry.one('IMPLEMENTATION-DATA-TYPE-REF')
-                self.maps.setdefault(app.text(), []).append(impl)
+                problems.attempt(self.add_map, entry)
+
+    def add_map(self, entry):
+        app = entry.one('APPLICATION-DATA-TYPE-REF')
+        impl = entry.one('IMPLEMENTATION-DATA-TYPE-REF')
+        self.maps.setdefault(app.text(), []).append(impl)
 
     def reference(self, ref):
         node = self.index.resolve(ref, ('IMPLEMENTATION-DATA-TYPE', 'APPLICATION-PRIMITIVE-DATA-TYPE',
@@ -148,8 +230,7 @@ class ImplementationTypes:
             node.fail('Expected a single SW base type reference')
         base = self.index.resolve(refs[0], ('SW-BASE-TYPE',))
         size, encoding = base.text('BASE-TYPE-SIZE'), base.text('BASE-TYPE-ENCODING')
-        result = {('8', 'NONE'): 'uint8', ('16', 'NONE'): 'uint16', ('8', 'BOOLEAN'): 'boolean',
-                  ('32', 'IEEE754'): 'float32'}.get((size, encoding))
+        result = BASE_TYPES.get((size, encoding))
         if result is None:
             base.fail(f'Unsupported SW base type {size}/{encoding}')
         return result
@@ -166,9 +247,24 @@ class ImplementationTypes:
     def implementation(self, node):
         if node.path in self.resolved:
             return self.resolved[node.path]
+        if node.path in self.failed:
+            raise Skip
         if node.path in self.active:
             node.fail('Cyclic implementation type')
         self.active.add(node.path)
+        try:
+            name = self.resolved[node.path] = self.declare(node)
+        except (Skip, *ITEM_ERRORS):
+            self.failed.add(node.path)
+            raise
+        finally:
+            self.active.discard(node.path)
+        return name
+
+    def add_field(self, element, fields):
+        fields.append([element.name, self.element_type(element)])
+
+    def declare(self, node):
         name, category = node.name, node.text('CATEGORY')
         if category == 'VALUE':
             spec = {'kind': 'alias', 'target': self.scalar(node)}
@@ -195,10 +291,14 @@ class ImplementationTypes:
                 node.fail('Unsupported record elements')
             if len({element.name for element in elements}) != len(elements):
                 node.fail('Duplicate record element')
-            spec = {'kind': 'record', 'fields': [[element.name, self.element_type(element)] for element in elements]}
+            fields = []
+            results = [self.problems.attempt(self.add_field, element, fields) for element in elements]
+            if not all(results):
+                raise Skip
+            spec = {'kind': 'record', 'fields': fields}
         else:
             node.fail(f'Unsupported implementation type category {category}')
-        if name in ('uint8', 'uint16', 'boolean', 'float32'):
+        if name in BUILTIN_TYPES:
             if spec != {'kind': 'alias', 'target': name}:
                 node.fail(f'Conflicting built-in type {name}')
         else:
@@ -206,8 +306,6 @@ class ImplementationTypes:
                 node.fail(f'Ambiguous C type name {name}')
             self.owners[name] = node.path
             self.definitions[name] = spec
-        self.resolved[node.path] = name
-        self.active.remove(node.path)
         return name
 
 
@@ -234,24 +332,42 @@ class Port:
 
 
 def unsupported_modes(node):
-    unsupported = {'PR-PORT-PROTOTYPE', 'QUEUED-RECEIVER-COM-SPEC', 'QUEUED-SENDER-COM-SPEC',
-                   'DATA-READ-ACCESSS', 'DATA-WRITE-ACCESSS', 'DATA-READ-ACCESS', 'DATA-WRITE-ACCESS',
-                   'DATA-RECEIVE-POINT-BY-VALUES',
-                   'ASYNCHRONOUS-SERVER-CALL-POINT', 'ASYNCHRONOUS-SERVER-CALL-RESULT-POINT',
-                   'PER-INSTANCE-MEMORY', 'AR-TYPED-PER-INSTANCE-MEMORY'}
-    for child in node.descendants():
-        if child.tag in unsupported or ('PER-INSTANCE-MEMORY' in child.tag and child.children):
-            child.fail(f'Unsupported feature {child.tag}')
-        if child.tag in ('IS-QUEUED', 'SW-IMPL-POLICY') and child.text().upper() in ('TRUE', 'QUEUED'):
-            child.fail(f'Unsupported queued communication {child.tag}')
+    """Return (element, message) for every unsupported feature, without descending into a reported element."""
+    found = []
+
+    def walk(parent):
+        for child in parent.children:
+            if child.tag in UNSUPPORTED_FEATURES or ('PER-INSTANCE-MEMORY' in child.tag and child.children):
+                found.append((child, f'Unsupported feature {child.tag}'))
+            elif child.tag in IRV_DECLARATIONS and child.children:
+                found.append((child, f'Unsupported feature {child.tag}'))
+            elif child.tag in IRV_ACCESSES and child.children:
+                found.append((child, f'Unsupported feature {child.tag} (inter-runnable variables)'))
+            elif child.tag in ('IS-QUEUED', 'SW-IMPL-POLICY') and child.text().upper() in ('TRUE', 'QUEUED'):
+                found.append((child, f'Unsupported queued communication {child.tag}'))
+            else:
+                walk(child)
+
+    walk(node)
+    # Accesses to a reported declaration are consequences of it.
+    if any(child.tag in IRV_DECLARATIONS for child, _ in found):
+        found = [(child, message) for child, message in found if child.tag not in IRV_ACCESSES]
+    return found
 
 
 class Importer:
-    def __init__(self, index, config, path):
-        self.index, self.config, self.path = index, config, path
-        self.types = ImplementationTypes(index)
+    def __init__(self, index, config, path, problems):
+        self.index, self.config, self.path, self.problems = index, config, path, problems
+        self.types = ImplementationTypes(index, problems)
         self.ports, self.parents, self.instances, self.leaves = {}, {}, {}, {}
         self.members_cache = {}
+        # Items with a recorded problem: whatever depends on them is skipped instead of reported.
+        self.failed_ports, self.failed_prototypes = set(), set()
+        self.failed_initials = set()
+        # Instances whose event list has a problem, so nothing can be concluded about their schedule.
+        self.incomplete_events = set()
+        self.failed_connectors = False
+        self.initial_values = {}
         self.manifest = {'components': {}, 'signals': {}, 'services': {}, 'schedule': []}
 
     def find(self, key):
@@ -271,6 +387,8 @@ class Importer:
         self.parents[second_root] = first_root
 
     def port(self, scope, ref):
+        if (scope, ref.text()) in self.failed_ports:
+            raise Skip
         node = self.index.resolve(ref, PORT_TYPES)
         port = self.ports.get((scope, node.path))
         if port is None:
@@ -278,25 +396,28 @@ class Importer:
         return port
 
     def iref(self, scope, children, iref, provided):
-        component = self.index.resolve(iref.one('CONTEXT-COMPONENT-REF'), ('SW-COMPONENT-PROTOTYPE',))
+        ref = iref.one('CONTEXT-COMPONENT-REF')
+        if (scope, ref.text()) in self.failed_prototypes:
+            raise Skip
+        component = self.index.resolve(ref, ('SW-COMPONENT-PROTOTYPE',))
         if component.path not in children:
             iref.fail('Connector component is outside this composition')
         return self.port(scope + (component.name,), iref.one('TARGET-P-PORT-REF' if provided else 'TARGET-R-PORT-REF'))
 
+    def report_unsupported(self, node):
+        found = unsupported_modes(node)
+        for element, message in found:
+            self.problems.add(element.error(message))
+        return {element for element, _ in found}
+
     def instantiate(self, component, scope, ancestry):
         if component.path in ancestry:
             component.fail('Cyclic composition instantiation')
-        unsupported_modes(component)
+        reported = self.report_unsupported(component)
         self.instances[scope] = component
         for node in component.items('PORTS'):
-            if node.tag not in PORT_TYPES:
-                node.fail(f'Unsupported port {node.tag}')
-            ref = node.one('PROVIDED-INTERFACE-TREF' if node.tag == PORT_TYPES[0] else 'REQUIRED-INTERFACE-TREF')
-            interface = self.index.resolve(ref, INTERFACES)
-            unsupported_modes(interface)
-            port = Port(scope, node, interface)
-            self.ports[port.key] = port
-            self.parents[port.key] = port.key
+            if node in reported or not self.problems.attempt(self.add_port, scope, node):
+                self.failed_ports.add((scope, node.path))
         if component.tag != COMPOSITION:
             name = '__'.join(scope)
             if name in self.leaves:
@@ -305,53 +426,85 @@ class Importer:
             return
         children = {}
         for prototype in component.items('COMPONENTS'):
-            if prototype.tag != 'SW-COMPONENT-PROTOTYPE':
-                prototype.fail(f'Unsupported composition member {prototype.tag}')
-            child = self.index.resolve(prototype.one('TYPE-TREF'), (*LEAF_TYPES, COMPOSITION))
-            children[prototype.path] = child
-            self.instantiate(child, scope + (prototype.name,), (*ancestry, component.path))
+            if prototype in reported or not self.problems.attempt(
+                    self.add_child, component, prototype, scope, ancestry, children):
+                self.failed_prototypes.add((scope, prototype.path))
         for connector in component.items('CONNECTORS'):
-            if connector.tag == 'ASSEMBLY-SW-CONNECTOR':
-                provider = self.iref(scope, children, connector.one('PROVIDER-IREF'), True)
-                requester = self.iref(scope, children, connector.one('REQUESTER-IREF'), False)
-                if not provider.provided or requester.provided:
-                    connector.fail('Assembly connector direction mismatch')
-                self.link(provider, requester, connector)
-            elif connector.tag == 'DELEGATION-SW-CONNECTOR':
-                outer = self.port(scope, connector.one('OUTER-PORT-REF'))
-                inner_ref = connector.one('INNER-PORT-IREF').one('P-PORT-IN-COMPOSITION-INSTANCE-REF'
-                                                                if outer.provided else 'R-PORT-IN-COMPOSITION-INSTANCE-REF')
-                inner = self.iref(scope, children, inner_ref, outer.provided)
-                self.link(outer, inner, connector, delegation=True)
-            else:
-                connector.fail(f'Unsupported connector {connector.tag}')
+            if not self.problems.attempt(self.add_connector, scope, children, connector):
+                self.failed_connectors = True
+
+    def add_port(self, scope, node):
+        if node.tag not in PORT_TYPES:
+            node.fail(f'Unsupported port {node.tag}')
+        ref = node.one('PROVIDED-INTERFACE-TREF' if node.tag == PORT_TYPES[0] else 'REQUIRED-INTERFACE-TREF')
+        interface = self.index.resolve(ref, INTERFACES)
+        self.report_unsupported(interface)
+        port = Port(scope, node, interface)
+        self.ports[port.key] = port
+        self.parents[port.key] = port.key
+
+    def add_child(self, component, prototype, scope, ancestry, children):
+        if prototype.tag != 'SW-COMPONENT-PROTOTYPE':
+            prototype.fail(f'Unsupported composition member {prototype.tag}')
+        child = self.index.resolve(prototype.one('TYPE-TREF'), (*LEAF_TYPES, COMPOSITION))
+        children[prototype.path] = child
+        self.instantiate(child, scope + (prototype.name,), (*ancestry, component.path))
+
+    def add_connector(self, scope, children, connector):
+        if connector.tag == 'ASSEMBLY-SW-CONNECTOR':
+            provider = self.iref(scope, children, connector.one('PROVIDER-IREF'), True)
+            requester = self.iref(scope, children, connector.one('REQUESTER-IREF'), False)
+            if not provider.provided or requester.provided:
+                connector.fail('Assembly connector direction mismatch')
+            self.link(provider, requester, connector)
+        elif connector.tag == 'DELEGATION-SW-CONNECTOR':
+            outer = self.port(scope, connector.one('OUTER-PORT-REF'))
+            inner_ref = connector.one('INNER-PORT-IREF').one('P-PORT-IN-COMPOSITION-INSTANCE-REF'
+                                                            if outer.provided else 'R-PORT-IN-COMPOSITION-INSTANCE-REF')
+            inner = self.iref(scope, children, inner_ref, outer.provided)
+            self.link(outer, inner, connector, delegation=True)
+        else:
+            connector.fail(f'Unsupported connector {connector.tag}')
 
     def members(self, interface):
-        if interface.path in self.members_cache:
-            return self.members_cache[interface.path]
-        result = []
-        if interface.tag == INTERFACES[0]:
-            for member in interface.items('DATA-ELEMENTS'):
-                if member.tag != 'VARIABLE-DATA-PROTOTYPE':
-                    member.fail(f'Unsupported data element {member.tag}')
-                result.append((member, self.types.reference(member.one('TYPE-TREF'))))
-        else:
-            for operation in interface.items('OPERATIONS'):
-                if operation.tag != 'CLIENT-SERVER-OPERATION':
-                    operation.fail(f'Unsupported operation {operation.tag}')
-                args = []
-                for arg in operation.items('ARGUMENTS'):
-                    if arg.tag != 'ARGUMENT-DATA-PROTOTYPE':
-                        arg.fail(f'Unsupported operation argument {arg.tag}')
-                    direction = arg.text('DIRECTION').lower()
-                    if direction not in ('in', 'out', 'inout'):
-                        arg.fail(f'Unsupported argument direction {direction}')
-                    args.append([arg.name, direction, self.types.reference(arg.one('TYPE-TREF'))])
-                result.append((operation, args))
-        if not result:
+        if interface.path not in self.members_cache:
+            self.members_cache[interface.path] = self.read_members(interface)
+        if self.members_cache[interface.path] is None:
+            raise Skip
+        return self.members_cache[interface.path]
+
+    def read_members(self, interface):
+        """Check every member of an interface; return None if any of them has a problem."""
+        sender_receiver = interface.tag == INTERFACES[0]
+        nodes = interface.items('DATA-ELEMENTS' if sender_receiver else 'OPERATIONS')
+        if not nodes:
             interface.fail('Empty interface')
-        self.members_cache[interface.path] = result
-        return result
+        add = self.add_data_element if sender_receiver else self.add_operation
+        result = []
+        results = [self.problems.attempt(add, node, result) for node in nodes]
+        return result if all(results) else None
+
+    def add_data_element(self, member, result):
+        if member.tag != 'VARIABLE-DATA-PROTOTYPE':
+            member.fail(f'Unsupported data element {member.tag}')
+        result.append((member, self.types.reference(member.one('TYPE-TREF'))))
+
+    def add_operation(self, operation, result):
+        if operation.tag != 'CLIENT-SERVER-OPERATION':
+            operation.fail(f'Unsupported operation {operation.tag}')
+        args = []
+        results = [self.problems.attempt(self.add_argument, arg, args) for arg in operation.items('ARGUMENTS')]
+        if not all(results):
+            raise Skip
+        result.append((operation, args))
+
+    def add_argument(self, arg, args):
+        if arg.tag != 'ARGUMENT-DATA-PROTOTYPE':
+            arg.fail(f'Unsupported operation argument {arg.tag}')
+        direction = arg.text('DIRECTION').lower()
+        if direction not in ('in', 'out', 'inout'):
+            arg.fail(f'Unsupported argument direction {direction}')
+        args.append([arg.name, direction, self.types.reference(arg.one('TYPE-TREF'))])
 
     def member(self, port, ref):
         member = self.index.resolve(ref, ('VARIABLE-DATA-PROTOTYPE', 'CLIENT-SERVER-OPERATION'))
@@ -378,125 +531,180 @@ class Importer:
             self.member(port, ref.one('TARGET-REQUIRED-OPERATION-REF'))
 
     def behavior(self, component, scope):
+        """Return the scheduled and served runnables of a leaf, and whether all of its events were understood."""
         behaviors = component.items('INTERNAL-BEHAVIORS')
         if len(behaviors) != 1 or behaviors[0].tag != 'SWC-INTERNAL-BEHAVIOR':
             component.fail('Expected one SWC internal behavior')
         behavior = behaviors[0]
         runnables = behavior.items('RUNNABLES')
+        unsupported = set()
         for runnable in runnables:
             if runnable.tag != 'RUNNABLE-ENTITY':
-                runnable.fail(f'Unsupported runnable {runnable.tag}')
-            self.validate_accesses(runnable, scope)
-        scheduled, servers, triggered = {}, {}, set()
-        for event in behavior.items('EVENTS'):
-            if event.tag not in ('INIT-EVENT', 'TIMING-EVENT', 'OPERATION-INVOKED-EVENT'):
-                event.fail(f'Unsupported runnable event {event.tag}')
-            runnable = self.index.resolve(event.one('START-ON-EVENT-REF'), ('RUNNABLE-ENTITY',))
-            if runnable not in runnables:
-                event.fail('Runnable event references a different component')
-            if runnable in triggered:
-                event.fail('Multiple triggering events for a runnable are unsupported')
-            triggered.add(runnable)
-            symbol = runnable.text('SYMBOL')
-            try:
-                identifier(symbol)
-            except ValueError as exc:
-                runnable.fail(str(exc))
-            if event.tag == 'OPERATION-INVOKED-EVENT':
-                ref = event.one('OPERATION-IREF')
-                port = self.port(scope, ref.one('CONTEXT-P-PORT-REF'))
-                operation = self.member(port, ref.one('TARGET-PROVIDED-OPERATION-REF'))
-                if not port.provided or port.interface.tag != INTERFACES[1]:
-                    ref.fail('Invalid server event')
-                key = port.key, operation.path
-                if key in servers:
-                    event.fail('Ambiguous operation-invoked event')
-                servers[key] = symbol
-            elif event.tag == 'INIT-EVENT':
-                scheduled[event.name] = ({'runnable': symbol, 'event': 'init'}, event)
+                self.problems.add(runnable.error(f'Unsupported runnable {runnable.tag}'))
+                unsupported.add(runnable)
             else:
-                try:
-                    ms = Decimal(event.text('PERIOD')) * 1000
-                    if not ms.is_finite() or ms != ms.to_integral_value() or not 0 < ms <= 2147483647:
-                        raise ValueError('Expected a positive integer millisecond period')
-                except (InvalidOperation, ValueError) as exc:
-                    event.fail(str(exc))
-                scheduled[event.name] = ({'runnable': symbol, 'event': 'periodic', 'period_ms': int(ms)}, event)
-        if set(runnables) != triggered:
-            component.fail('Unresolved runnable event')
-        return scheduled, servers
+                self.problems.attempt(self.validate_accesses, runnable, scope)
+        scheduled, servers, triggered = {}, {}, set()
+        complete = True
+        for event in behavior.items('EVENTS'):
+            complete &= self.problems.attempt(self.add_event, event, scope, runnables, unsupported,
+                                              scheduled, servers, triggered)
+        if complete and set(runnables) - unsupported != triggered:
+            self.problems.add(component.error('Unresolved runnable event'))
+            complete = False
+        return scheduled, servers, complete
+
+    def add_event(self, event, scope, runnables, unsupported, scheduled, servers, triggered):
+        if event.tag not in ('INIT-EVENT', 'TIMING-EVENT', 'OPERATION-INVOKED-EVENT'):
+            event.fail(f'Unsupported runnable event {event.tag}')
+        ref = event.one('START-ON-EVENT-REF')
+        if ref.text() in {node.path for node in unsupported}:
+            raise Skip
+        runnable = self.index.resolve(ref, ('RUNNABLE-ENTITY',))
+        if runnable not in runnables:
+            event.fail('Runnable event references a different component')
+        if runnable in triggered:
+            event.fail('Multiple triggering events for a runnable are unsupported')
+        triggered.add(runnable)
+        symbol = runnable.text('SYMBOL')
+        try:
+            identifier(symbol)
+        except ValueError as exc:
+            runnable.fail(str(exc))
+        if event.tag == 'OPERATION-INVOKED-EVENT':
+            ref = event.one('OPERATION-IREF')
+            port = self.port(scope, ref.one('CONTEXT-P-PORT-REF'))
+            operation = self.member(port, ref.one('TARGET-PROVIDED-OPERATION-REF'))
+            if not port.provided or port.interface.tag != INTERFACES[1]:
+                ref.fail('Invalid server event')
+            key = port.key, operation.path
+            if key in servers:
+                event.fail('Ambiguous operation-invoked event')
+            servers[key] = symbol
+        elif event.tag == 'INIT-EVENT':
+            scheduled[event.name] = ({'runnable': symbol, 'event': 'init'}, event)
+        else:
+            try:
+                ms = Decimal(event.text('PERIOD')) * 1000
+                if not ms.is_finite() or ms != ms.to_integral_value() or not 0 < ms <= 2147483647:
+                    raise ValueError('Expected a positive integer millisecond period')
+            except (InvalidOperation, ValueError) as exc:
+                event.fail(str(exc))
+            scheduled[event.name] = ({'runnable': symbol, 'event': 'periodic', 'period_ms': int(ms)}, event)
 
     def build_components(self):
-        instance_specs = mapping(self.config['instances'])
-        if set(instance_specs) != set(self.leaves):
-            raise ArxmlError(f'{self.path}: Instance source mapping must match leaf instances {sorted(self.leaves)}')
-        pending_events = {}
+        specs, mapped = {}, False
+        try:
+            specs = mapping(self.config['instances'])
+            # An unresolved prototype leaves the leaf list incomplete, so there is nothing to compare with.
+            if not self.failed_prototypes and set(specs) != set(self.leaves):
+                raise ArxmlError(f'{self.path}: Instance source mapping must match leaf instances {sorted(self.leaves)}')
+            mapped = not self.failed_prototypes
+        except ITEM_ERRORS as exc:
+            self.problems.add(exc)
+        pending = {}
         for instance, (scope, component) in self.leaves.items():
-            sources = instance_specs[instance]
-            keys(sources, ('sources',), ('header',))
-            scheduled, servers = self.behavior(component, scope)
-            pending_events.update({(instance, name): event for name, event in scheduled.items()})
-            spec = {**sources, 'sr': {}, 'cs': {}}
-            self.manifest['components'][instance] = spec
-            used_servers = set()
-            for port in self.ports.values():
-                if port.scope != scope:
-                    continue
-                for member, detail in self.members(port.interface):
-                    name = f'{port.node.name}.{member.name}'
-                    if port.interface.tag == INTERFACES[0]:
-                        direction = 'write' if port.provided else 'read'
-                        api = f'Rte_{direction.title()}_{port.node.name}_{member.name}'
-                        spec['sr'][name] = {'direction': direction, 'api': api, 'type': detail}
-                    elif port.provided:
-                        key = port.key, member.path
-                        if key not in servers:
-                            port.node.fail(f'Missing operation-invoked event for {name}')
-                        used_servers.add(key)
-                        spec['cs'][name] = {'server': servers[key], 'arguments': detail}
-                    else:
-                        spec['cs'][name] = {'api': f'Rte_Call_{port.node.name}_{member.name}', 'arguments': detail}
-            if used_servers != servers.keys():
-                component.fail('Unresolved server event')
-        check(isinstance(self.config['schedule'], list), 'Invalid ARXML schedule list')
-        for entry in self.config['schedule']:
-            keys(entry, ('instance', 'event', 'order'), ('offset_ms',))
-            key = entry['instance'], entry['event']
-            if key not in pending_events:
-                raise ArxmlError(f'{self.path}: Unknown or duplicate scheduled event {key}')
-            event, node = pending_events.pop(key)
-            if 'offset_ms' in entry:
-                if event['event'] != 'periodic':
-                    node.fail('Init event cannot have an offset')
-                event['offset_ms'] = entry['offset_ms']
-            self.manifest['schedule'].append({'instance': entry['instance'], **event, 'order': entry['order']})
-        if pending_events:
-            next(iter(pending_events.values()))[1].fail('Missing explicit schedule order')
+            if not self.problems.attempt(self.build_instance, instance, scope, component, specs, pending):
+                self.incomplete_events.add(instance)
+        self.problems.attempt(self.build_schedule, pending, mapped)
 
-    def initial(self, port, member):
-        for tag in ('NONQUEUED-SENDER-COM-SPEC', 'NONQUEUED-RECEIVER-COM-SPEC'):
-            for spec in port.node.descendants(tag):
-                value = spec.one('INIT-VALUE', required=False)
-                if value is None:
-                    continue
-                if self.member(port, spec.one('DATA-ELEMENT-REF')) is not member:
-                    continue
-                if len(value.children) != 1 or value.children[0].tag != 'NUMERICAL-VALUE-SPECIFICATION':
-                    value.fail('Unsupported ARXML initial value; use the explicit sidecar for aggregate initialization')
-                raw = value.children[0].text('VALUE')
-                try:
-                    type_name = next(detail for node, detail in self.members(port.interface) if node is member)
-                    while self.types.definitions.get(type_name, {}).get('kind') == 'alias':
-                        type_name = self.types.definitions[type_name]['target']
-                    if type_name == 'float32':
-                        yield float32_number(raw)
-                        continue
-                    result = Decimal(raw)
-                    if not result.is_finite() or result != result.to_integral_value() or not 0 <= result <= 65535:
-                        raise ValueError('Invalid numerical initial value')
-                except (InvalidOperation, ValueError) as exc:
-                    value.fail(str(exc))
-                yield int(result)
+    def build_instance(self, instance, scope, component, specs, pending):
+        sources = {}
+        if instance in specs and self.problems.attempt(keys, specs[instance], ('sources',), ('header',)):
+            sources = specs[instance]
+        scheduled, servers, events_complete = self.behavior(component, scope)
+        if not events_complete:
+            self.incomplete_events.add(instance)
+        pending.update({(instance, name): event for name, event in scheduled.items()})
+        spec = {**sources, 'sr': {}, 'cs': {}}
+        self.manifest['components'][instance] = spec
+        used_servers = set()
+        complete = events_complete
+        for port in self.ports.values():
+            if port.scope == scope:
+                complete &= self.problems.attempt(self.add_endpoints, port, spec, servers, used_servers,
+                                                  events_complete)
+        if complete and used_servers != servers.keys():
+            component.fail('Unresolved server event')
+
+    def add_endpoints(self, port, spec, servers, used_servers, events_complete):
+        for member, detail in self.members(port.interface):
+            name = f'{port.node.name}.{member.name}'
+            if port.interface.tag == INTERFACES[0]:
+                direction = 'write' if port.provided else 'read'
+                api = f'Rte_{direction.title()}_{port.node.name}_{member.name}'
+                spec['sr'][name] = {'direction': direction, 'api': api, 'type': detail}
+            elif port.provided:
+                key = port.key, member.path
+                if key not in servers:
+                    if not events_complete:
+                        raise Skip
+                    port.node.fail(f'Missing operation-invoked event for {name}')
+                used_servers.add(key)
+                spec['cs'][name] = {'server': servers[key], 'arguments': detail}
+            else:
+                spec['cs'][name] = {'api': f'Rte_Call_{port.node.name}_{member.name}', 'arguments': detail}
+
+    def build_schedule(self, pending, mapped):
+        check(isinstance(self.config['schedule'], list), 'Invalid ARXML schedule list')
+        results = [self.problems.attempt(self.add_schedule, entry, pending, mapped)
+                   for entry in self.config['schedule']]
+        # A rejected entry usually is the misspelled form of an event that would then look unscheduled.
+        if mapped and all(results):
+            for (instance, _), (_, node) in pending.items():
+                if instance not in self.incomplete_events:
+                    self.problems.add(node.error('Missing explicit schedule order'))
+
+    def add_schedule(self, entry, pending, mapped):
+        keys(entry, ('instance', 'event', 'order'), ('offset_ms',))
+        key = entry['instance'], entry['event']
+        if key not in pending:
+            if entry['instance'] in self.incomplete_events or (not mapped and entry['instance'] not in self.leaves):
+                return
+            raise ArxmlError(f'{self.path}: Unknown or duplicate scheduled event {key}')
+        event, node = pending.pop(key)
+        if 'offset_ms' in entry:
+            if event['event'] != 'periodic':
+                node.fail('Init event cannot have an offset')
+            event['offset_ms'] = entry['offset_ms']
+        self.manifest['schedule'].append({'instance': entry['instance'], **event, 'order': entry['order']})
+
+    def read_initials(self):
+        for port in self.ports.values():
+            if port.interface.tag != INTERFACES[0]:
+                continue
+            for tag in ('NONQUEUED-SENDER-COM-SPEC', 'NONQUEUED-RECEIVER-COM-SPEC'):
+                for spec in port.node.descendants(tag):
+                    if not self.problems.attempt(self.add_initial, port, spec):
+                        self.failed_initials.add(port.key)
+
+    def add_initial(self, port, spec):
+        value = spec.one('INIT-VALUE', required=False)
+        if value is None:
+            return
+        member = self.member(port, spec.one('DATA-ELEMENT-REF'))
+        self.initial_values.setdefault((port.key, member.path), set()).add(self.initial(port, member, value))
+
+    def initial(self, port, member, value):
+        if len(value.children) != 1 or value.children[0].tag != 'NUMERICAL-VALUE-SPECIFICATION':
+            value.fail('Unsupported ARXML initial value; use the explicit sidecar for aggregate initialization')
+        raw = value.children[0].text('VALUE')
+        type_name = next(detail for node, detail in self.members(port.interface) if node is member)
+        while self.types.definitions.get(type_name, {}).get('kind') == 'alias':
+            type_name = self.types.definitions[type_name]['target']
+        scalar = BUILTIN_TYPES.get(type_name)
+        if scalar is None:
+            value.fail(f'Numerical initial value for aggregate type {type_name}; use the explicit sidecar')
+        try:
+            if scalar.is_float:
+                return float32_number(raw)
+            result = Decimal(raw)
+            if (not result.is_finite() or result != result.to_integral_value()
+                    or not scalar.minimum <= result <= scalar.limit):
+                raise ValueError('Invalid numerical initial value')
+        except (InvalidOperation, ValueError) as exc:
+            value.fail(str(exc))
+        return int(result)
 
     def build_connections(self):
         groups = {}
@@ -504,61 +712,73 @@ class Importer:
             groups.setdefault(self.find(port.key), []).append(port)
         leaf_scopes = {scope for scope, _ in self.leaves.values()}
         initials = mapping(self.config.get('initials', {})).copy()
-        for ports in groups.values():
-            boundary = [port for port in ports if not port.scope]
-            leaves = [port for port in ports if port.scope in leaf_scopes]
-            if len(boundary) > 1 or not leaves:
-                ports[0].node.fail('Ambiguous or unresolved delegated port')
-            root = boundary[0] if boundary else None
-            providers = [port for port in leaves if port.provided]
-            requesters = [port for port in leaves if not port.provided]
-            interface = ports[0].interface
-            if root and not root.provided:
-                valid = not providers and bool(requesters)
-            elif root and interface.tag == INTERFACES[0]:
-                valid = len(providers) == 1
-            else:
-                valid = len(providers) == 1 and bool(requesters)
-            if not valid:
-                ports[0].node.fail('Unresolved or ambiguous provider/requester connection')
-            if root and root.provided and interface.tag == INTERFACES[1]:
-                root.node.fail('External calls to provided C/S ports are unsupported')
-            stem = root.node.name if root else f'{providers[0].instance}_{providers[0].node.name}'
-            for member, _ in self.members(interface):
-                name = f'{stem}_{member.name}'
-                if interface.tag == INTERFACES[0]:
-                    spec = {'readers': [port.endpoint(member) for port in requesters]}
-                    if providers:
-                        spec['writer'] = providers[0].endpoint(member)
-                    values = {value for port in ports for value in self.initial(port, member)}
-                    if len(values) > 1:
-                        member.fail('Conflicting signal initial values')
-                    if name in initials:
-                        value = initials.pop(name)
-                        if values and value != next(iter(values)):
-                            member.fail('Sidecar conflicts with ARXML initial value')
-                        spec['initial'] = value
-                    elif values:
-                        spec['initial'] = next(iter(values))
-                    target = self.manifest['signals']
-                else:
-                    spec = {'clients': [port.endpoint(member) for port in requesters]}
-                    if providers:
-                        spec['server'] = providers[0].endpoint(member)
-                    target = self.manifest['services']
-                if name in target:
-                    member.fail(f'Ambiguous connection name {name}')
-                target[name] = spec
-        if initials:
+        results = [self.problems.attempt(self.add_group, ports, leaf_scopes, initials) for ports in groups.values()]
+        # A rejected group has not consumed its sidecar values.
+        if all(results) and initials:
             raise ArxmlError(f'{self.path}: Unknown initial signals {sorted(initials)}')
 
+    def add_group(self, ports, leaf_scopes, initials):
+        boundary = [port for port in ports if not port.scope]
+        leaves = [port for port in ports if port.scope in leaf_scopes]
+        if len(boundary) > 1 or not leaves:
+            ports[0].node.fail('Ambiguous or unresolved delegated port')
+        root = boundary[0] if boundary else None
+        providers = [port for port in leaves if port.provided]
+        requesters = [port for port in leaves if not port.provided]
+        interface = ports[0].interface
+        if root and not root.provided:
+            valid = not providers and bool(requesters)
+        elif root and interface.tag == INTERFACES[0]:
+            valid = len(providers) == 1
+        else:
+            valid = len(providers) == 1 and bool(requesters)
+        if not valid:
+            ports[0].node.fail('Unresolved or ambiguous provider/requester connection')
+        if root and root.provided and interface.tag == INTERFACES[1]:
+            root.node.fail('External calls to provided C/S ports are unsupported')
+        stem = root.node.name if root else f'{providers[0].instance}_{providers[0].node.name}'
+        for member, _ in self.members(interface):
+            name = f'{stem}_{member.name}'
+            if interface.tag == INTERFACES[0]:
+                spec = {'readers': [port.endpoint(member) for port in requesters]}
+                if providers:
+                    spec['writer'] = providers[0].endpoint(member)
+                values = set().union(*(self.initial_values.get((port.key, member.path), ()) for port in ports))
+                known = not any(port.key in self.failed_initials for port in ports)
+                if known and len(values) > 1:
+                    member.fail('Conflicting signal initial values')
+                if name in initials:
+                    value = initials.pop(name)
+                    if known and values and value != next(iter(values)):
+                        member.fail('Sidecar conflicts with ARXML initial value')
+                    spec['initial'] = value
+                elif values:
+                    spec['initial'] = next(iter(values))
+                target = self.manifest['signals']
+            else:
+                spec = {'clients': [port.endpoint(member) for port in requesters]}
+                if providers:
+                    spec['server'] = providers[0].endpoint(member)
+                target = self.manifest['services']
+            if name in target:
+                member.fail(f'Ambiguous connection name {name}')
+            target[name] = spec
+
     def run(self):
+        # Unreadable files or broken type maps would surface later as unrelated unresolved references.
+        self.problems.raise_found()
         root = self.index.nodes.get(self.config['composition'])
         if root is None or root.tag != COMPOSITION:
             raise ArxmlError(f'{self.path}: Unresolved composition {self.config["composition"]}')
-        self.instantiate(root, (), ())
-        self.build_components()
-        self.build_connections()
+        if self.problems.attempt(self.instantiate, root, (), ()):
+            for port in self.ports.values():
+                self.problems.attempt(self.members, port.interface)
+            self.read_initials()
+            self.problems.attempt(self.build_components)
+            # Missing ports or links would show up as unconnected ports that are in fact connected.
+            if not (self.failed_ports or self.failed_prototypes or self.failed_connectors):
+                self.problems.attempt(self.build_connections)
+        self.problems.raise_found()
         if self.types.definitions:
             self.manifest['types'] = self.types.definitions
         if 'scenario' in self.config:
@@ -566,19 +786,24 @@ class Importer:
         return self.manifest
 
 
+def add_file(path, name, files):
+    file = (path.parent / name).resolve()
+    check(file.suffix.lower() == '.arxml' and file.is_file() and path.parent in file.parents,
+          f'Invalid ARXML file {name}')
+    check(file not in files, 'Duplicate ARXML file')
+    files.append(file)
+
+
 def import_arxml(config, path):
     try:
         keys(config, ('arxml', 'composition', 'instances', 'schedule'), ('scenario', 'initials'))
         check(isinstance(config['arxml'], list) and config['arxml'], 'Missing ARXML files')
         files = []
+        problems = Problems(path, files)
         for name in config['arxml']:
-            file = (path.parent / name).resolve()
-            check(file.suffix.lower() == '.arxml' and file.is_file() and path.parent in file.parents,
-                  f'Invalid ARXML file {name}')
-            files.append(file)
-        check(len(set(files)) == len(files), 'Duplicate ARXML file')
-        return Importer(Index(files), config, path).run()
+            problems.attempt(add_file, path, name, files)
+        return Importer(Index(files, problems), config, path, problems).run()
     except ArxmlError:
         raise
-    except (ValueError, TypeError, KeyError) as exc:
+    except ITEM_ERRORS as exc:
         raise ArxmlError(f'{path}: {exc}') from exc

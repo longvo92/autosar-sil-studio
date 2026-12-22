@@ -32,11 +32,13 @@ Separate code generation, build and replay CLI stages. Cache by source, header, 
 
 # Next milestones
 
-M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md) and are not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
+M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 is in progress; M6 to M8 are not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
 
 ## M5 · Run real SWCs
 
 Signed and 32-bit integers, explicit IRV, NvM and DEM operations, import from the Embedded Coder folder, and connections between many SWCs.
+
+In progress: signed and 32-bit integers, the all-problems ARXML report and the CMake lookup are done; the rest of M5 is not started.
 
 The acceptance model is a new synthetic SWC from the owner. It has no PIM and uses explicit IRV, `sint16`, `uint32`, two periods, a DEM operation and a `const volatile` parameter. `Controller_SWC` becomes a negative test: it must be rejected for PIM and implicit IRV.
 

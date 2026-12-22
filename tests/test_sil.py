@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from sil import generate, main
+from sil_build import find_cmake, find_ctest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -135,14 +136,14 @@ class TestSil(unittest.TestCase):
     def test_truncated_dataset_fails_native_replay(self):
         generated = self.root / 'generated'
         generate(self.path, generated)
-        for command in (['cmake', '-S', '.', '-B', 'build'],
-                        ['cmake', '--build', 'build', '--config', 'Debug']):
+        for command in ([find_cmake(), '-S', '.', '-B', 'build'],
+                        [find_cmake(), '--build', 'build', '--config', 'Debug']):
             result = subprocess.run(command, cwd=generated, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True)
             self.assertEqual(result.returncode, 0, result.stdout)
         dataset = generated / 'scenario-1.bin'
         dataset.write_bytes(dataset.read_bytes()[:-1])
-        result = subprocess.run(['ctest', '--test-dir', 'build', '-C', 'Debug', '-V'],
+        result = subprocess.run([find_ctest(), '--test-dir', 'build', '-C', 'Debug', '-V'],
                                 cwd=generated, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -152,6 +153,8 @@ class TestSil(unittest.TestCase):
         commands = []
         outputs = []
         real_run = subprocess.run
+        # Resolve before patching subprocess.run, which the Visual Studio lookup also uses.
+        cmake, ctest = find_cmake(), find_ctest()
 
         def capture(command, **kwargs):
             commands.append(command)
@@ -176,9 +179,9 @@ class TestSil(unittest.TestCase):
             else:
                 with self.assertRaises(subprocess.CalledProcessError) as raised:
                     main()
-                self.assertEqual(raised.exception.cmd[0], 'ctest', ''.join(outputs))
-        self.assertEqual(sum(cmd[:2] == ['cmake', '--build'] for cmd in commands), 1)
-        self.assertEqual(sum(cmd[0] == 'ctest' for cmd in commands), 1)
+                self.assertEqual(raised.exception.cmd[0], ctest, ''.join(outputs))
+        self.assertEqual(sum(cmd[:2] == [cmake, '--build'] for cmd in commands), 1)
+        self.assertEqual(sum(cmd[0] == ctest for cmd in commands), 1)
         return outputs[-1]
 
     def test_batch_replay_a_b_a(self):

@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 import zlib
 
-from sil_contract import check, float32_number, keys, mapping, number, real_number, unique_object
+from sil_contract import check, float32_number, integer, keys, mapping, number, real_number, unique_object
 
 
 def read_json(path):
@@ -27,14 +27,14 @@ def policies(path, fields):
         elif spec['mode'] == 'absolute':
             check('tolerance' in spec, f'Missing tolerance for {name}')
             field = fields[name]
-            check(not name.startswith(('expect.count.', 'expect.status.')) and (field.width == 4 or field.limit > 1),
+            check(not name.startswith(('expect.count.', 'expect.status.')) and (field.is_float or field.limit > 1),
                   f'Comparison requires exact matching for {name}')
-            if field.width == 4:
+            if field.is_float:
                 tolerance = real_number(spec['tolerance'])
                 check(tolerance >= 0, f'Negative comparison tolerance for {name}')
                 result[name] = tolerance
             else:
-                result[name] = number(spec['tolerance'], field.limit)
+                result[name] = number(spec['tolerance'], field.limit - field.minimum)
         else:
             raise ValueError(f'Unsupported comparison mode for {name}: {spec["mode"]}')
     return result
@@ -139,9 +139,11 @@ def write_dataset(scenario, dataset, fields, tick):
         required = {k for k, field in fields.items() if field.required}
         check(required.issubset(cols), 'Missing service response')
         columns = cols[1:]
-        check(scenario.suffix.lower() != '.json' or all(fields[c].width != 4 for c in columns),
-              'BLF mapping supports unsigned integer fields only')
-        row_format = struct.Struct('<' + ''.join('f' if fields[c].width == 4 else 'H' for c in columns))
+        if scenario.suffix.lower() == '.json':
+            for c in columns:
+                check(not fields[c].signed and fields[c].width <= 2,
+                      f'BLF mapping supports unsigned integer fields up to 16 bits only: {c}')
+        row_format = struct.Struct('<' + ''.join(fields[c].row_code for c in columns))
         with dataset.open('wb') as output:
             output.write(struct.pack('<II', 0, len(columns)))
             output.write(struct.pack(f'<{len(columns)}I', *(field_ids[c] for c in columns)))
@@ -149,7 +151,7 @@ def write_dataset(scenario, dataset, fields, tick):
             for row in reader:
                 check(len(row) == len(cols) and number(row[0], 2147483647) == count * tick,
                       f'Expected full tick at {count*tick} ms')
-                values = [float32_number(x) if fields[c].width == 4 else number(x, fields[c].limit)
+                values = [float32_number(x) if fields[c].is_float else integer(x, fields[c].minimum, fields[c].limit)
                           for c, x in zip(columns, row[1:])]
                 output.write(row_format.pack(*values))
                 count += 1

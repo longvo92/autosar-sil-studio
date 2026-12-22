@@ -1,6 +1,6 @@
 # Product vision
 
-Status: approved on 2026-12-22. This describes the target. M5 to M8 are not implemented; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
+Status: approved on 2026-12-22. This describes the target. M5 to M8 are not complete; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
 
 ## Purpose
 

@@ -79,7 +79,7 @@ class TestComposition(unittest.TestCase):
         self.first_tick(**{'expect.in.beta.Local.Compute.sample': 0})
         result = self.run_case()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('FAIL expect.in.beta.Local.Compute.sample unavailable', result.stdout)
+        self.assertIn('FAIL expect.in.beta.Local.Compute.sample unavailable\n', result.stdout)
 
     def test_failed_external_output_unavailable(self):
         self.first_tick(**{'status.alphaRemote': 7, 'expect.alphaResult': 272,

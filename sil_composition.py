@@ -21,7 +21,15 @@ def copy_value(types, type_name, destination, source):
 
 def add_projection(fields, name, storage, type_name, types, *, required=False, available=None):
     for leaf in types.leaves(type_name):
-        fields[name + leaf.suffix] = ReplayField(storage + leaf.suffix, leaf.limit, required, available, leaf.width)
+        fields[name + leaf.suffix] = ReplayField(storage + leaf.suffix, leaf.limit, required, available, leaf.width,
+                                                 leaf.minimum)
+
+
+def trace_format(leaf):
+    """printf conversion and argument cast for one scalar leaf."""
+    if leaf.is_float:
+        return '%.9g', 'double'
+    return ('%ld', 'long') if leaf.signed else ('%u', 'unsigned')
 
 
 def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
@@ -61,7 +69,7 @@ def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
                 f'(unsigned long)sil_m2_time_ms, (unsigned){count});')
     for i, arg, _ in inputs:
         for leaf in types.leaves(arg.type_name):
-            fmt, cast = ('%.9g', 'double') if leaf.width == 4 else ('%u', 'unsigned')
+            fmt, cast = trace_format(leaf)
             code.append(f'    printf(" {arg.name}{leaf.suffix}.in={fmt}", ({cast})input_{i}{leaf.suffix});')
     code.append("    putchar('\\n');")
 
@@ -86,7 +94,7 @@ def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
         for i, arg, var in outputs:
             code.append('        ' + copy_value(types, arg.type_name, var, f'*arg_{i}'))
             for leaf in types.leaves(arg.type_name):
-                fmt, cast = ('%.9g', 'double') if leaf.width == 4 else ('%u', 'unsigned')
+                fmt, cast = trace_format(leaf)
                 code.append(f'        printf(" {arg.name}{leaf.suffix}.out={fmt}", ({cast}){var}{leaf.suffix});')
         code.append('    }')
     code += ["    putchar('\\n');", '    return result;', '}']

@@ -1,6 +1,7 @@
 """Persist generated projects, build native artifacts and reuse verified build cache entries."""
 from contextlib import contextmanager
 from dataclasses import asdict
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -18,9 +19,46 @@ from sil_scenarios import read_json
 
 
 NATIVE_SUFFIXES = {'.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.def'}
+WINDOWS = os.name == 'nt'
+VS_CMAKE = r'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
 ENV_KEYS = ('PATH', 'CC', 'CFLAGS', 'LDFLAGS', 'INCLUDE', 'LIB', 'LIBPATH', 'CPATH', 'C_INCLUDE_PATH',
             'CMAKE_GENERATOR', 'CMAKE_GENERATOR_PLATFORM', 'CMAKE_GENERATOR_TOOLSET',
             'CMAKE_GENERATOR_INSTANCE', 'CMAKE_TOOLCHAIN_FILE', 'WindowsSDKVersion', 'SDKROOT')
+
+
+def visual_studio_cmake():
+    """Return the CMake shipped with the latest Visual Studio or Build Tools, if vswhere reports one."""
+    program_files = os.environ.get('ProgramFiles(x86)')
+    if not program_files:
+        return None
+    command = [str(Path(program_files) / 'Microsoft Visual Studio/Installer/vswhere.exe'),
+               '-latest', '-products', '*', '-utf8', '-find', VS_CMAKE]
+    try:
+        output = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                encoding='utf-8', errors='replace', check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return next((line.strip() for line in output.splitlines() if Path(line.strip()).is_file()), None)
+
+
+@lru_cache(maxsize=None)
+def find_cmake():
+    """Locate CMake on PATH, then in Visual Studio; a failed lookup is not cached."""
+    found = shutil.which('cmake') or (visual_studio_cmake() if WINDOWS else None)
+    if not found:
+        advice = ('Install "C++ CMake tools for Windows" with Visual Studio Build Tools, or add cmake to PATH.'
+                  if WINDOWS else 'Install CMake or add it to PATH.')
+        raise ValueError(f'CMake was not found. {advice}')
+    # Native commands run inside the generated project, so a relative PATH entry would not resolve there.
+    return os.path.abspath(found)
+
+
+def find_ctest():
+    """Return the CTest that belongs to the selected CMake."""
+    cmake = Path(find_cmake())
+    ctest = cmake.with_name('ctest' + cmake.suffix)
+    check(ctest.is_file(), f'CTest was not found next to {cmake}')
+    return str(ctest)
 
 
 def hash_file(path):
@@ -239,7 +277,7 @@ def cmake_identity(directory):
     compiler = next((line.split('"')[1] for line in compiler_info.splitlines()
                      if line.startswith('set(CMAKE_C_COMPILER "')), None)
     check(compiler, 'Missing configured C compiler')
-    return {'cmake': executable_identity('cmake'), 'compiler': executable_identity(compiler),
+    return {'cmake': executable_identity(find_cmake()), 'compiler': executable_identity(compiler),
             'compiler_info': compiler_info, 'cache': cache}
 
 
@@ -330,18 +368,20 @@ def build_workspace(work, state, cache=None, prototype_tool=None):
     (work / 'build.json').unlink(missing_ok=True)
     root = source_directory(work, state)
     settings = state['settings']
+    # Report a missing CMake before any native tool runs.
+    cmake = find_cmake() if settings['backend'] == 'cmake' else None
     if prototype_tool:
         check_prototypes(state, root, prototype_tool)
     destination = native_executable(work, state)
     if settings['backend'] == 'cmake':
-        configure = ['cmake', '-S', '.', '-B', 'build']
+        configure = [cmake, '-S', '.', '-B', 'build']
         if settings['compiler']:
             configure.append(f'-DCMAKE_C_COMPILER={settings["compiler"]}')
         subprocess.run(configure, cwd=root, check=True)
         identity = cmake_identity(root / 'build')
         key = cache_key(state, identity, root)
         output = root / 'build/bin' / ('sil_demo.exe' if os.name == 'nt' else 'sil_demo')
-        commands = [['cmake', '--build', 'build', '--config', 'Debug']]
+        commands = [[cmake, '--build', 'build', '--config', 'Debug']]
     else:
         identity = {'compiler': executable_identity(settings['compiler'] or 'gcc')}
         key = cache_key(state, identity, root)

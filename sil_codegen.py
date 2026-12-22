@@ -72,15 +72,18 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
     while any(event.symbol.startswith(runtime_prefix) for event in project.events):
         runtime_prefix += '_'
     code.extend(['#include <float.h>', '#include <math.h>', '#include <string.h>'])
-    if any(field.width == 4 for field in fields.values()):
+    if any(field.is_float for field in fields.values()):
         code.append('_Static_assert(sizeof(float32) == 4 && FLT_RADIX == 2 && FLT_MANT_DIG == 24 && '
                     'FLT_MAX_EXP == 128, "float32 requires IEEE 754 binary32");')
-    code.extend(['typedef struct {',
+    code.extend([f'enum {{ {runtime_prefix}UNSIGNED, {runtime_prefix}SIGNED, {runtime_prefix}FLOAT }};',
+                 'typedef struct {',
                  '    const char *expected_name;',
                  '    void *value;',
-                 '    uint16 limit;',
+                 '    double minimum;',
+                 '    double maximum;',
                  '    double tolerance;',
                  '    uint8_t width;',
+                 '    uint8_t kind;',
                  '    int required;',
                  '    const uint16 *available;',
                  f'}} {runtime_prefix}Field;',
@@ -88,8 +91,9 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
     for name, field in fields.items():
         expected = f'"{name}"' if name.startswith('expect.') else 'NULL'
         available = f'&{field.available}' if field.available else 'NULL'
-        code.append(f'    {{ {expected}, &{field.storage}, {field.limit or 0}u, {comparison.get(name, 0)}, '
-                    f'{field.width}u, {int(field.required)}, {available} }},')
+        kind = runtime_prefix + ('FLOAT' if field.is_float else 'SIGNED' if field.signed else 'UNSIGNED')
+        code.append(f'    {{ {expected}, &{field.storage}, {field.minimum}.0, {field.limit or 0}.0, '
+                    f'{comparison.get(name, 0)}, {field.width}u, {kind}, {int(field.required)}, {available} }},')
     code += ['};', f'#define {runtime_prefix}BASE_TICK {tick}u',
              f'static void {runtime_prefix}dispatch(uint32_t {runtime_prefix}time_ms) {{']
     time = f'{runtime_prefix}time_ms'
@@ -181,16 +185,55 @@ static int sil_replay_invalid_dataset(void)
     return 1;
 }
 
-static double sil_replay_row_value(const unsigned char *row, uint8_t width)
+static double sil_replay_row_value(const unsigned char *row, const sil_replay_Field *field)
 {
-    if (width == 4u) {
-        uint32_t bits = (uint32_t)row[0] | ((uint32_t)row[1] << 8) |
-                        ((uint32_t)row[2] << 16) | ((uint32_t)row[3] << 24);
+    uint32_t bits = (uint32_t)row[0] | ((uint32_t)row[1] << 8);
+    if (field->width == 4u) bits |= ((uint32_t)row[2] << 16) | ((uint32_t)row[3] << 24);
+    if (field->kind == sil_replay_FLOAT) {
         float32 value;
-        memcpy(&value, &bits, sizeof(bits));
+        memcpy(&value, &bits, sizeof(value));
         return (double)value;
     }
-    return (double)((uint16)row[0] | ((uint16)row[1] << 8));
+    if (field->kind == sil_replay_SIGNED && field->width == 4u) {
+        int32_t value;
+        memcpy(&value, &bits, sizeof(value));
+        return (double)value;
+    }
+    if (field->kind == sil_replay_SIGNED) {
+        uint16_t half = (uint16_t)bits;
+        int16_t value;
+        memcpy(&value, &half, sizeof(value));
+        return (double)value;
+    }
+    return (double)bits;
+}
+
+static void sil_replay_store(const sil_replay_Field *field, double value)
+{
+    if (field->kind == sil_replay_FLOAT) {
+        *(float32 *)field->value = (float32)value;
+    } else if (field->kind == sil_replay_SIGNED) {
+        if (field->width == 1u) *(int8_t *)field->value = (int8_t)value;
+        else if (field->width == 4u) *(int32_t *)field->value = (int32_t)value;
+        else *(int16_t *)field->value = (int16_t)value;
+    } else {
+        if (field->width == 1u) *(uint8_t *)field->value = (uint8_t)value;
+        else if (field->width == 4u) *(uint32_t *)field->value = (uint32_t)value;
+        else *(uint16 *)field->value = (uint16)value;
+    }
+}
+
+static double sil_replay_load(const sil_replay_Field *field)
+{
+    if (field->kind == sil_replay_FLOAT) return (double)*(const float32 *)field->value;
+    if (field->kind == sil_replay_SIGNED) {
+        if (field->width == 1u) return (double)*(const int8_t *)field->value;
+        if (field->width == 4u) return (double)*(const int32_t *)field->value;
+        return (double)*(const int16_t *)field->value;
+    }
+    if (field->width == 1u) return (double)*(const uint8_t *)field->value;
+    if (field->width == 4u) return (double)*(const uint32_t *)field->value;
+    return (double)*(const uint16 *)field->value;
 }
 
 static int sil_replay_run(FILE *data)
@@ -227,34 +270,35 @@ static int sil_replay_run(FILE *data)
         if (fread(row, 1, row_size, data) != row_size) return sil_replay_invalid_dataset();
         for (uint32_t i = 0; i < column_count; ++i) {
             const sil_replay_Field *field = &sil_replay_fields[columns[i]];
-            double value = sil_replay_row_value(row + offsets[i], field->width);
-            if (!isfinite(value) || (field->width != 4u && value > field->limit)) return sil_replay_invalid_dataset();
-            if (!field->expected_name) {
-                if (field->width == 1u) *(uint8_t *)field->value = (uint8_t)value;
-                else if (field->width == 4u) *(float32 *)field->value = (float32)value;
-                else *(uint16 *)field->value = (uint16)value;
-            }
+            double value = sil_replay_row_value(row + offsets[i], field);
+            if (!isfinite(value) || (field->kind != sil_replay_FLOAT &&
+                (value < field->minimum || value > field->maximum))) return sil_replay_invalid_dataset();
+            if (!field->expected_name) sil_replay_store(field, value);
         }
         sil_replay_dispatch(time_ms);
         for (uint32_t i = 0; i < column_count; ++i) {
             const sil_replay_Field *field = &sil_replay_fields[columns[i]];
             if (field->expected_name) {
-                double expected = sil_replay_row_value(row + offsets[i], field->width);
+                double expected = sil_replay_row_value(row + offsets[i], field);
                 if (field->available && !*field->available) {
-                    printf("%lu ms FAIL %s unavailable\\n", (unsigned long)time_ms, field->expected_name);
+                    printf("%lu ms FAIL %s unavailable\n", (unsigned long)time_ms, field->expected_name);
                     return 1;
                 }
-                double actual;
-                if (field->width == 4u) {
-                    actual = (double)*(float32 *)field->value;
+                double actual = sil_replay_load(field);
+                if (field->kind == sil_replay_FLOAT) {
                     printf("%lu ms %s=%.9g expected %.9g", (unsigned long)time_ms,
                            field->expected_name, actual, expected);
                     if (field->tolerance) printf(" tolerance %.9g", field->tolerance);
                 } else {
-                    actual = field->width == 1u ? *(uint8_t *)field->value : *(uint16 *)field->value;
-                    printf("%lu ms %s=%u expected %u", (unsigned long)time_ms,
-                           field->expected_name, (unsigned)actual, (unsigned)expected);
-                    if (field->tolerance) printf(" tolerance %u", (unsigned)field->tolerance);
+                    if (field->kind == sil_replay_SIGNED) {
+                        printf("%lu ms %s=%ld expected %ld", (unsigned long)time_ms,
+                               field->expected_name, (long)actual, (long)expected);
+                    } else {
+                        printf("%lu ms %s=%lu expected %lu", (unsigned long)time_ms,
+                               field->expected_name, (unsigned long)actual, (unsigned long)expected);
+                    }
+                    /* A signed range is wider than long; a tolerance always fits unsigned long. */
+                    if (field->tolerance) printf(" tolerance %lu", (unsigned long)field->tolerance);
                 }
                 putchar('\n');
                 double delta = actual >= expected ? actual - expected : expected - actual;

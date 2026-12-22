@@ -7,6 +7,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+from sil_build import find_ctest
 from sil_codegen import cmake_quote
 from sil_contract import check
 from sil_scenarios import dataset_name
@@ -64,7 +65,7 @@ def replay_ctest(executable, directory, scenarios, report):
         lines.extend([f'add_test({name} {cmake_quote(executable.as_posix())} {cmake_quote(dataset_name(index))})',
                       f'set_tests_properties({name} PROPERTIES WORKING_DIRECTORY {cmake_quote(directory.as_posix())})'])
     (directory / 'CTestTestfile.cmake').write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    command = ['ctest', '--test-dir', str(directory), '-C', 'Debug', '--parallel', '1', '--no-tests=error', '-V']
+    command = [find_ctest(), '--test-dir', str(directory), '-C', 'Debug', '--parallel', '1', '--no-tests=error', '-V']
     raw_report = directory / 'junit.xml'
     if report.path is not None:
         command.extend(['--output-junit', str(raw_report)])

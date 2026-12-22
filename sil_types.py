@@ -1,14 +1,14 @@
 """Resolved implementation types and scalar replay projections."""
 from dataclasses import dataclass
 
-from sil_contract import check, float32_number, identifier, keys, mapping, number
+from sil_contract import ScalarRange, check, float32_number, identifier, integer, keys, mapping, number
 
 
 DEFAULT_INITIALIZER = object()
 
 
 @dataclass(frozen=True)
-class TypeDef:
+class TypeDef(ScalarRange):
     name: str
     kind: str
     target: str | None = None
@@ -16,23 +16,43 @@ class TypeDef:
     members: tuple = ()
     width: int = 0
     limit: int | None = 0
+    minimum: int = 0
 
 
 @dataclass(frozen=True)
-class Leaf:
+class Leaf(ScalarRange):
     suffix: str
     width: int
     limit: int | None
+    minimum: int = 0
+
+
+def scalar_type(name, width, limit, minimum=0):
+    return TypeDef(name, 'scalar', width=width, limit=limit, minimum=minimum)
+
+
+BUILTIN_TYPES = {definition.name: definition for definition in (
+    scalar_type('uint8', 1, 255),
+    scalar_type('uint16', 2, 65535),
+    scalar_type('uint32', 4, 4294967295),
+    scalar_type('sint8', 1, 127, -128),
+    scalar_type('sint16', 2, 32767, -32768),
+    scalar_type('sint32', 4, 2147483647, -2147483648),
+    scalar_type('boolean', 1, 1),
+    scalar_type('float32', 4, None),
+)}
+
+
+def c_literal(value, scalar):
+    """Spell an in-range integer so that no compiler widens or converts it with a warning."""
+    if value == -2147483648:
+        return '(-2147483647 - 1)'
+    return f'{value}u' if scalar.width == 4 and not scalar.signed else str(value)
 
 
 class Types:
     def __init__(self, definitions):
-        self.definitions = {
-            'uint8': TypeDef('uint8', 'scalar', width=1, limit=255),
-            'uint16': TypeDef('uint16', 'scalar', width=2, limit=65535),
-            'boolean': TypeDef('boolean', 'scalar', width=1, limit=1),
-            'float32': TypeDef('float32', 'scalar', width=4, limit=None),
-        }
+        self.definitions = dict(BUILTIN_TYPES)
         self.declarations = []
         self.specs = mapping(definitions)
         for name in self.specs:
@@ -96,7 +116,7 @@ class Types:
     def leaves(self, name, suffix=''):
         definition = self.base(name)
         if definition.kind == 'scalar':
-            yield Leaf(suffix, definition.width, definition.limit)
+            yield Leaf(suffix, definition.width, definition.limit, definition.minimum)
         elif definition.kind == 'array':
             for i in range(definition.length):
                 yield from self.leaves(definition.target, f'{suffix}[{i}]')
@@ -107,9 +127,10 @@ class Types:
     def initializer(self, name, value=DEFAULT_INITIALIZER):
         definition = self.base(name)
         if definition.kind == 'scalar':
-            if definition.width == 4:
-                return repr(float32_number(0 if value is DEFAULT_INITIALIZER else value)) + 'f'
-            return str(number(0 if value is DEFAULT_INITIALIZER else value, definition.limit))
+            value = 0 if value is DEFAULT_INITIALIZER else value
+            if definition.is_float:
+                return repr(float32_number(value)) + 'f'
+            return c_literal(integer(value, definition.minimum, definition.limit), definition)
         if value is DEFAULT_INITIALIZER:
             return '{0}'
         if definition.kind == 'array':
