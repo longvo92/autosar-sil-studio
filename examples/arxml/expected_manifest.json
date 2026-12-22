@@ -1,0 +1,47 @@
+{
+  "components": {
+    "cluster__source": {
+      "sources": ["source.c"],
+      "sr": {
+        "In.Data": {"direction": "read", "api": "Rte_Read_In_Data", "type": "Packet"},
+        "Link.Data": {"direction": "write", "api": "Rte_Write_Link_Data", "type": "Packet"}
+      },
+      "cs": {
+        "Srv.Adjust": {"server": "Adjust", "arguments": [["sample", "in", "Packet"], ["result", "out", "Pair"], ["state", "inout", "Small"]]}
+      }
+    },
+    "cluster__consumer": {
+      "sources": ["consumer.c"],
+      "sr": {
+        "Link.Data": {"direction": "read", "api": "Rte_Read_Link_Data", "type": "Packet"},
+        "Result.Value": {"direction": "write", "api": "Rte_Write_Result_Value", "type": "WordAlias"}
+      },
+      "cs": {
+        "Local.Adjust": {"api": "Rte_Call_Local_Adjust", "arguments": [["sample", "in", "Packet"], ["result", "out", "Pair"], ["state", "inout", "Small"]]},
+        "Remote.Adjust": {"api": "Rte_Call_Remote_Adjust", "arguments": [["sample", "in", "Packet"], ["result", "out", "Pair"], ["state", "inout", "Small"]]}
+      }
+    }
+  },
+  "signals": {
+    "Input_Data": {"readers": ["cluster__source.In.Data"], "initial": {"code": 1, "readings": [0, 0]}},
+    "Output_Value": {"readers": [], "writer": "cluster__consumer.Result.Value", "initial": 0},
+    "cluster__source_Link_Data": {"readers": ["cluster__consumer.Link.Data"], "writer": "cluster__source.Link.Data"}
+  },
+  "services": {
+    "Remote_Adjust": {"clients": ["cluster__consumer.Remote.Adjust"]},
+    "cluster__source_Srv_Adjust": {"clients": ["cluster__consumer.Local.Adjust"], "server": "cluster__source.Srv.Adjust"}
+  },
+  "schedule": [
+    {"instance": "cluster__consumer", "runnable": "Step", "event": "periodic", "period_ms": 10, "offset_ms": 5, "order": 20},
+    {"instance": "cluster__source", "runnable": "Init", "event": "init", "order": 0},
+    {"instance": "cluster__source", "runnable": "Step", "event": "periodic", "period_ms": 10, "order": 10}
+  ],
+  "types": {
+    "WordValue": {"kind": "alias", "target": "uint16"},
+    "WordAlias": {"kind": "alias", "target": "WordValue"},
+    "Small": {"kind": "alias", "target": "uint8"},
+    "Pair": {"kind": "array", "element": "WordAlias", "length": 2},
+    "Packet": {"kind": "record", "fields": [["code", "Small"], ["readings", "Pair"]]}
+  },
+  "scenario": "normal.csv"
+}

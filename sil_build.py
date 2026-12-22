@@ -1,0 +1,372 @@
+"""Persist generated projects, build native artifacts and reuse verified build cache entries."""
+from contextlib import contextmanager
+from dataclasses import asdict
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+import zipfile
+
+from sil_codegen import generate_code
+from sil_contract import ReplayField, SourceGroup, check
+from sil_scenarios import read_json
+
+
+NATIVE_SUFFIXES = {'.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.def'}
+ENV_KEYS = ('PATH', 'CC', 'CFLAGS', 'LDFLAGS', 'INCLUDE', 'LIB', 'LIBPATH', 'CPATH', 'C_INCLUDE_PATH',
+            'CMAKE_GENERATOR', 'CMAKE_GENERATOR_PLATFORM', 'CMAKE_GENERATOR_TOOLSET',
+            'CMAKE_GENERATOR_INSTANCE', 'CMAKE_TOOLCHAIN_FILE', 'WindowsSDKVersion', 'SDKROOT')
+
+
+def hash_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def hash_data(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def atomic_json(path, data):
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        json.dump(data, stream, indent=2)
+        stream.write('\n')
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def native_inputs(directory, work):
+    for parent, children, names in os.walk(directory):
+        folder = Path(parent)
+        children[:] = [name for name in children if name not in ('.git', '__pycache__')
+                       and (folder / name).resolve() != work]
+        for name in names:
+            path = folder / name
+            if path.suffix.lower() in NATIVE_SUFFIXES:
+                yield path
+
+
+def explicit_paths(flags):
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        for prefix in ('-isystem', '-include', '-I', '/FI', '/I'):
+            if flag.startswith(prefix):
+                value = flag[len(prefix):]
+                if not value and index + 1 < len(flags):
+                    index += 1
+                    value = flags[index]
+                path = Path(value)
+                if path.is_absolute() and path.exists():
+                    yield path.resolve()
+                break
+        else:
+            path = Path(flag)
+            if path.is_absolute() and path.is_file():
+                yield path.resolve()
+        index += 1
+
+
+def input_hash(project, work, settings):
+    files = {project}
+    cfg = read_json(project)
+    files.update((project.parent / name).resolve() for name in cfg.get('arxml', []))
+    if settings['policy']:
+        files.add(Path(settings['policy']))
+    files.update(native_inputs(project.parent, work))
+    for path in explicit_paths([*settings['cflags'], *settings['ldflags']]):
+        if path.is_file():
+            files.add(path)
+        else:
+            files.update(native_inputs(path, work))
+    # Follow literal quoted includes, including headers shared outside the project tree.
+    pending = [path for path in files if path.suffix.lower() in NATIVE_SUFFIXES]
+    while pending:
+        source = pending.pop()
+        for name in re.findall(r'^\s*#\s*include\s*"([^"\r\n]+)"', source.read_text(encoding='utf-8-sig', errors='replace'), re.MULTILINE):
+            header = (source.parent / name).resolve()
+            if header.is_file() and header not in files and work not in header.parents:
+                files.add(header)
+                pending.append(header)
+    return hash_data({str(path): hash_file(path) for path in sorted(files)})
+
+
+def code_hash(directory, files):
+    return hash_data({name: hash_file(directory / name) for name in files})
+
+
+def initialize_workspace(work, project):
+    check(work != project.parent and work not in project.parents,
+          'Work directory cannot contain the project manifest')
+    work.mkdir(parents=True, exist_ok=True)
+    marker = work / 'workspace.json'
+    if marker.exists():
+        check(read_json(marker) == {'project': str(project)}, 'Work directory belongs to a different project')
+    else:
+        check(not any(work.iterdir()), 'Work directory must be empty or initialized by SIL')
+        atomic_json(marker, {'project': str(project)})
+
+
+@contextmanager
+def workspace_lock(work):
+    check((work / 'workspace.json').is_file(), 'SIL work directory has not been generated')
+    with (work / 'workspace.lock').open('a+b') as stream:
+        if stream.tell() == 0:
+            stream.write(b'0')
+            stream.flush()
+        stream.seek(0)
+        try:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError(f'SIL work directory is already in use: {work}') from exc
+        yield
+
+
+def generate_workspace(project, work, settings):
+    initialize_workspace(work, project)
+    policy = Path(settings['policy']) if settings['policy'] else None
+    inputs = input_hash(project, work, settings)
+    with tempfile.TemporaryDirectory(prefix='generation-', dir=work) as folder:
+        candidate = Path(folder).resolve()
+        generated, tick, default, files = generate_code(project, candidate, policy, settings['cflags'], settings['ldflags'])
+        check(inputs == input_hash(project, work, settings), 'Project inputs changed during generation')
+        payload = {'version': 1, 'project': str(project), 'inputs': inputs, 'settings': settings,
+                   'code': code_hash(candidate, files), 'files': files, 'tick': tick, 'default': default,
+                   'fields': [[name, asdict(field)] for name, field in generated.fields.items()],
+                   'groups': [{'sources': [str(source) for source in group.sources], 'include_dir': group.include_dir}
+                              for group in generated.groups]}
+        generation = hash_data(payload)
+        # Keep MSBuild's nested object and tracking paths below legacy MAX_PATH limits.
+        # The full generation digest remains in metadata and the code hash is verified.
+        destination = work / f'g-{generation[:24]}'
+        if destination.exists():
+            check(code_hash(destination, files) == payload['code'], 'Generated source files were modified')
+        else:
+            check(candidate.parent == destination.resolve().parent == work, 'Invalid generation directory')
+            candidate.rename(destination)
+        state = {**payload, 'id': generation}
+        atomic_json(work / 'generation.json', state)
+    return state
+
+
+def source_directory(work, state):
+    compact = work / f'g-{state["id"][:24]}'
+    # Retained workspaces from earlier versions remain replayable.
+    legacy = work / f'generated-{state["id"]}'
+    return compact if compact.exists() or not legacy.exists() else legacy
+
+
+def native_executable(work, state):
+    return work / f'native-{state["id"]}' / 'sil_demo.exe'
+
+
+def verify_generation(work, state):
+    payload = {key: value for key, value in state.items() if key != 'id'}
+    check(state['version'] == 1 and hash_data(payload) == state['id'], 'Invalid generation metadata')
+    project = Path(state['project'])
+    check(input_hash(project, work, state['settings']) == state['inputs'],
+          'Project inputs changed; regenerate before building or replaying')
+    check(code_hash(source_directory(work, state), state['files']) == state['code'],
+          'Generated sources changed; regenerate before building or replaying')
+
+
+def load_generation(work, project=None):
+    state = read_json(work / 'generation.json')
+    if project is not None:
+        check(str(project) == state['project'], 'Work directory belongs to a different project')
+    verify_generation(work, state)
+    return state
+
+
+def replay_fields(state):
+    return {name: ReplayField(**spec) for name, spec in state['fields']}
+
+
+def source_groups(state):
+    return [SourceGroup([Path(source) for source in group['sources']], group['include_dir']) for group in state['groups']]
+
+
+def check_prototypes(state, root, clang):
+    flags = ['-std=c11', '-Werror=implicit-function-declaration', '-Werror=incompatible-pointer-types',
+             '-Werror=strict-prototypes', '-Werror=int-conversion']
+    for group in [*source_groups(state), SourceGroup([root / 'main.c'])]:
+        includes = ['-I', root / group.include_dir] if group.include_dir else []
+        for source in group.sources:
+            if Path(clang).stem.lower() == 'clang-tidy':
+                command = [clang, source, '--checks=-*,clang-analyzer-core.CallAndMessage',
+                           '--warnings-as-errors=clang-diagnostic-*', '--', *flags, *includes, '-I', root]
+            else:
+                command = [clang, '-fsyntax-only', *flags, *includes, '-I', root, source]
+            subprocess.run(command, cwd=root, check=True)
+
+
+def executable_identity(executable):
+    resolved = shutil.which(str(executable))
+    check(resolved, f'Compiler or build tool unavailable: {executable}')
+    path = Path(resolved).resolve()
+    return {'path': str(path), 'sha256': hash_file(path)}
+
+
+def cmake_identity(directory):
+    cache = {}
+    for line in (directory / 'CMakeCache.txt').read_text(encoding='utf-8', errors='replace').splitlines():
+        if line.startswith(('CMAKE_C_FLAGS', 'CMAKE_EXE_LINKER_FLAGS', 'CMAKE_GENERATOR', 'CMAKE_BUILD_TYPE',
+                            'CMAKE_C_COMPILER:', 'CMAKE_C_COMPILER_TARGET', 'CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION',
+                            'CMAKE_C_STANDARD_LIBRARIES', 'CMAKE_SYSTEM_VERSION', 'CMAKE_TOOLCHAIN_FILE')):
+            key, _, value = line.partition('=')
+            cache[key] = value
+    compiler_files = list((directory / 'CMakeFiles').glob('*/CMakeCCompiler.cmake'))
+    check(compiler_files, 'CMake did not identify a C compiler')
+    compiler_file = max(compiler_files, key=lambda path: path.stat().st_mtime_ns)
+    compiler_info = compiler_file.read_text(encoding='utf-8')
+    # The compiler file records the selected compiler path and version, including MSVC.
+    compiler = next((line.split('"')[1] for line in compiler_info.splitlines()
+                     if line.startswith('set(CMAKE_C_COMPILER "')), None)
+    check(compiler, 'Missing configured C compiler')
+    return {'cmake': executable_identity('cmake'), 'compiler': executable_identity(compiler),
+            'compiler_info': compiler_info, 'cache': cache}
+
+
+def cache_key(state, identity, root):
+    environment = {key: os.environ.get(key) for key in ENV_KEYS}
+    toolchain = environment['CMAKE_TOOLCHAIN_FILE']
+    if toolchain and Path(toolchain).is_file():
+        environment['CMAKE_TOOLCHAIN_FILE'] = [toolchain, hash_file(Path(toolchain))]
+    # Instrumented LLVM binaries contain generated source paths.
+    coverage_root = str(root) if state['settings']['coverage'] else None
+    return hash_data({'generation': state['id'], 'identity': identity, 'environment': environment,
+                      'platform': [platform.system(), platform.machine()], 'coverage_root': coverage_root})
+
+
+def publish_binary(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        shutil.copyfile(source, tmp)
+        tmp.chmod(0o755)
+        os.replace(tmp, destination)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def restore_cache(cache, key, destination):
+    if cache is None or not (cache / f'{key}.zip').is_file():
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        with zipfile.ZipFile(cache / f'{key}.zip') as archive:
+            metadata = json.loads(archive.read('metadata.json'))
+            with archive.open('program') as source, tmp.open('wb') as output:
+                shutil.copyfileobj(source, output)
+        if metadata != {'key': key, 'sha256': hash_file(tmp)}:
+            return False
+        tmp.chmod(0o755)
+        os.replace(tmp, destination)
+        return True
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def save_cache(cache, key, executable):
+    if cache is None:
+        return
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        with zipfile.ZipFile(tmp, 'w') as archive:
+            archive.write(executable, 'program')
+            archive.writestr('metadata.json', json.dumps({'key': key, 'sha256': hash_file(executable)}))
+        os.replace(tmp, cache / f'{key}.zip')
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def direct_commands(state, root, output):
+    settings = state['settings']
+    compiler = settings['compiler'] or 'gcc'
+    flags = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', *settings['cflags']]
+    link_flags = settings['ldflags'].copy()
+    if settings['coverage']:
+        flags.extend(['-fprofile-instr-generate', '-fcoverage-mapping'])
+        link_flags.append('-fprofile-instr-generate')
+    commands, link_inputs = [], []
+    for group in source_groups(state):
+        if group.include_dir is None:
+            link_inputs.extend(group.sources)
+        else:
+            for source in group.sources:
+                obj = root / f'component-{len(link_inputs)}.o'
+                commands.append([*flags, '-I', root / group.include_dir, '-I', root, '-c', source, '-o', obj])
+                link_inputs.append(obj)
+    commands.append([*flags, '-I', root, root / 'main.c', *link_inputs, *link_flags, '-o', output])
+    return commands
+
+
+def build_workspace(work, state, cache=None, prototype_tool=None):
+    verify_generation(work, state)
+    # A failed or interrupted build must not leave the previous success marker valid.
+    (work / 'build.json').unlink(missing_ok=True)
+    root = source_directory(work, state)
+    settings = state['settings']
+    if prototype_tool:
+        check_prototypes(state, root, prototype_tool)
+    destination = native_executable(work, state)
+    if settings['backend'] == 'cmake':
+        configure = ['cmake', '-S', '.', '-B', 'build']
+        if settings['compiler']:
+            configure.append(f'-DCMAKE_C_COMPILER={settings["compiler"]}')
+        subprocess.run(configure, cwd=root, check=True)
+        identity = cmake_identity(root / 'build')
+        key = cache_key(state, identity, root)
+        output = root / 'build/bin' / ('sil_demo.exe' if os.name == 'nt' else 'sil_demo')
+        commands = [['cmake', '--build', 'build', '--config', 'Debug']]
+    else:
+        identity = {'compiler': executable_identity(settings['compiler'] or 'gcc')}
+        key = cache_key(state, identity, root)
+        output = root / 'sil_demo.exe'
+        commands = direct_commands(state, root, output)
+    if restore_cache(cache, key, destination):
+        print(f'Build cache hit {key[:12]}', flush=True)
+    else:
+        if cache is not None:
+            print(f'Build cache miss {key[:12]}', flush=True)
+        for command in commands:
+            subprocess.run(command, cwd=root, check=True)
+        check(output.is_file(), f'Native build did not produce {output}')
+        verify_generation(work, state)
+        publish_binary(output, destination)
+        save_cache(cache, key, destination)
+    verify_generation(work, state)
+    atomic_json(work / 'build.json', {'generation': state['id'], 'key': key, 'sha256': hash_file(destination)})
+    return destination
+
+
+def load_executable(work, state):
+    verify_generation(work, state)
+    build = read_json(work / 'build.json')
+    executable = native_executable(work, state)
+    check(build['generation'] == state['id'] and executable.is_file(), 'Missing or stale native build')
+    check(hash_file(executable) == build['sha256'], 'Native executable changed; build again')
+    return executable

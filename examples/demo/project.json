@@ -1,0 +1,14 @@
+{
+  "sources": ["producer.c", "consumer.c"],
+  "cells": {"sample": 0, "internal": 0, "result": 0},
+  "services": ["bias"],
+  "bindings": {
+    "Rte_Read_Input_Value": ["read", "sample"],
+    "Rte_Write_Link_Value": ["write", "internal"],
+    "Rte_Read_Link_Value": ["read", "internal"],
+    "Rte_Call_Trim_Get": ["call", "bias"],
+    "Rte_Write_Output_Value": ["write", "result"]
+  },
+  "schedule": [["Produce", 10], ["Consume", 20]],
+  "scenario": "normal.csv"
+}

@@ -1,0 +1,114 @@
+"""Shared native replay and build contracts."""
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import re
+import struct
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def identifier(name):
+    check(isinstance(name, str) and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name),
+          f'Invalid identifier {name}')
+    return name
+
+
+def number(value, limit=65535):
+    check(isinstance(value, (int, str)) and str(value).isascii()
+          and str(value).isdigit() and 0 <= int(value) <= limit, f'Invalid value {value}')
+    return int(value)
+
+
+def real_number(value):
+    check(isinstance(value, (int, float, str)) and not isinstance(value, bool)
+          and (not isinstance(value, str) or re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', value)),
+          f'Invalid floating value {value}')
+    try:
+        result = float(value)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f'Invalid floating value {value}') from exc
+    check(math.isfinite(result), f'Nonfinite floating value {value}')
+    return result
+
+
+def float32_number(value):
+    """Round a finite decimal value to the native IEEE 754 binary32 contract."""
+    result = real_number(value)
+    try:
+        rounded = struct.unpack('<f', struct.pack('<f', result))[0]
+    except OverflowError as exc:
+        raise ValueError(f'float32 value out of range {value}') from exc
+    check(math.isfinite(rounded), f'float32 value out of range {value}')
+    return rounded
+
+
+def source_paths(path, names):
+    check(isinstance(names, list), 'Invalid source list')
+    files = []
+    for name in names:
+        check(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_./-]+\.c', name), 'Invalid source path')
+        source = (path.parent / name).resolve()
+        check(source.is_file() and path.parent in source.parents, f'Invalid source {name}')
+        files.append(source)
+    check(files and len(set(files)) == len(files), 'Missing or duplicate source')
+    return files
+
+
+def unique_object(pairs):
+    """JSON object hook that refuses duplicate names before they can be overwritten."""
+    obj = {}
+    for key, value in pairs:
+        check(key not in obj, f'Duplicate manifest key {key}')
+        obj[key] = value
+    return obj
+
+
+def keys(obj, required, optional=()):
+    check(isinstance(obj, dict) and set(required) <= obj.keys()
+          and obj.keys() <= set(required) | set(optional), f'Invalid manifest object {obj}')
+
+
+def mapping(obj):
+    check(isinstance(obj, dict), 'Expected manifest object')
+    return obj
+
+
+TYPE_HEADER = ['#pragma once', '#include <stdint.h>', 'typedef uint8_t uint8;',
+               'typedef uint16_t uint16;', 'typedef uint8_t boolean;', 'typedef float float32;',
+               'typedef uint8_t Std_ReturnType;', '#define E_OK 0u', '#define E_NOT_OK 1u']
+
+
+@dataclass(frozen=True)
+class ReplayField:
+    storage: str
+    limit: int | None = 65535
+    required: bool = False
+    available: str | None = None
+    width: int = 2
+
+
+@dataclass(frozen=True)
+class Event:
+    symbol: str
+    period: int | None = None
+    offset: int = 0
+
+
+@dataclass(frozen=True)
+class SourceGroup:
+    sources: list[Path]
+    include_dir: str | None = None
+
+
+@dataclass
+class ProjectCode:
+    headers: dict[str, list[str]]
+    code: list[str]
+    fields: dict[str, ReplayField]
+    groups: list[SourceGroup]
+    events: list[Event]
+    before_dispatch: str | None = None

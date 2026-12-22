@@ -1,0 +1,166 @@
+"""Generate instance-scoped native RTE code from the typed composition IR."""
+from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, TYPE_HEADER
+from sil_model import parse_composition
+
+
+def signature(symbol, args, types):
+    params = []
+    for i, arg in enumerate(args):
+        aggregate = types.aggregate(arg.type_name)
+        const = 'const ' if aggregate and arg.direction == 'in' else ''
+        pointer = '*' if aggregate or arg.direction != 'in' else ''
+        params.append(f'{const}{arg.type_name} {pointer}arg_{i}')
+    return f'Std_ReturnType {symbol}({", ".join(params) or "void"})'
+
+
+def copy_value(types, type_name, destination, source):
+    if types.aggregate(type_name):
+        return f'memcpy(&({destination}), &({source}), sizeof({destination}));'
+    return f'{destination} = {source};'
+
+
+def add_projection(fields, name, storage, type_name, types, *, required=False, available=None):
+    for leaf in types.leaves(type_name):
+        fields[name + leaf.suffix] = ReplayField(storage + leaf.suffix, leaf.limit, required, available, leaf.width)
+
+
+def emit_call(endpoint, symbol, target, types, fields, code, resets, index):
+    """Emit one client wrapper and the observations for its last completed call."""
+    args = endpoint.arguments
+    base = f'sil_m2_record_{index}'
+    count, status, success = f'{base}_count', f'{base}_status', f'{base}_success'
+    code.extend([f'static uint16 {count};', f'static uint16 {status};'])
+    resets.append(f'    {count} = 0;')
+    fields[f'expect.count.{endpoint.name}'] = ReplayField(count)
+    fields[f'expect.status.{endpoint.name}'] = ReplayField(status, 255, available=count)
+    inputs, outputs = [], []
+    for i, arg in enumerate(args):
+        if arg.direction in ('in', 'inout'):
+            var = f'{base}_in_{i}'
+            code.append(f'static {arg.type_name} {var};')
+            add_projection(fields, f'expect.in.{endpoint.name}.{arg.name}', var, arg.type_name, types, available=count)
+            inputs.append((i, arg, var))
+        if arg.direction in ('out', 'inout'):
+            var = f'{base}_out_{i}'
+            code.append(f'static {arg.type_name} {var};')
+            add_projection(fields, f'expect.out.{endpoint.name}.{arg.name}', var, arg.type_name, types, available=success)
+            outputs.append((i, arg, var))
+    if outputs:
+        code.append(f'static uint16 {success};')
+        resets.append(f'    {success} = 0;')
+
+    code.append(signature(symbol, args, types) + ' {')
+    code += [f'    if ({count} == UINT16_MAX) {{',
+             f'        fputs("FAIL {endpoint.name} call count overflow\\n", stderr);',
+             '        exit(1);', '    }', f'    ++{count};']
+    for i, arg, _ in inputs:
+        source = f'*arg_{i}' if arg.direction == 'inout' or types.aggregate(arg.type_name) else f'arg_{i}'
+        code.append(f'    {arg.type_name} input_{i};')
+        code.append('    ' + copy_value(types, arg.type_name, f'input_{i}', source))
+    code.append(f'    printf("%lu ms call {endpoint.name} begin count=%u", '
+                f'(unsigned long)sil_m2_time_ms, (unsigned){count});')
+    for i, arg, _ in inputs:
+        for leaf in types.leaves(arg.type_name):
+            fmt, cast = ('%.9g', 'double') if leaf.width == 4 else ('%u', 'unsigned')
+            code.append(f'    printf(" {arg.name}{leaf.suffix}.in={fmt}", ({cast})input_{i}{leaf.suffix});')
+    code.append("    putchar('\\n');")
+
+    if isinstance(target, str):
+        code.append(f'    Std_ReturnType result = {target}('
+                    + ', '.join(f'arg_{i}' for i in range(len(args))) + ');')
+    else:
+        response_status, response_outputs = target
+        code.append(f'    Std_ReturnType result = (Std_ReturnType){response_status};')
+        if outputs:
+            code.append('    if (result == E_OK) {')
+            code.extend('        ' + copy_value(types, arg.type_name, f'*arg_{i}', response_outputs[i])
+                        for i, arg, _ in outputs)
+            code.append('    }')
+
+    code.append(f'    {status} = result;')
+    code.extend('    ' + copy_value(types, arg.type_name, var, f'input_{i}') for i, arg, var in inputs)
+    code.append(f'    printf("%lu ms call {endpoint.name} return status=%u", '
+                '(unsigned long)sil_m2_time_ms, (unsigned)result);')
+    if outputs:
+        code += [f'    {success} = (uint16)(result == E_OK);', '    if (result == E_OK) {']
+        for i, arg, var in outputs:
+            code.append('        ' + copy_value(types, arg.type_name, var, f'*arg_{i}'))
+            for leaf in types.leaves(arg.type_name):
+                fmt, cast = ('%.9g', 'double') if leaf.width == 4 else ('%u', 'unsigned')
+                code.append(f'        printf(" {arg.name}{leaf.suffix}.out={fmt}", ({cast}){var}{leaf.suffix});')
+        code.append('    }')
+    code += ["    putchar('\\n');", '    return result;', '}']
+
+
+def generate_typed(model):
+    types = model.types
+    headers = {'Rte_Type.h': [*TYPE_HEADER, *types.declarations]}
+    code = ['#include "Rte_Type.h"', '#include <stdio.h>', '#include <stdlib.h>', '#include <string.h>']
+    fields, groups, component_headers, symbols = {}, [], {}, {}
+    symbol_index = 0
+
+    def declare(instance, name, args=None):
+        nonlocal symbol_index
+        symbol = f'sil_m2_symbol_{symbol_index}'
+        symbol_index += 1
+        prototype = (f'void {symbol}(void)' if args is None else signature(symbol, args, types)) + ';'
+        component_headers[instance].extend([prototype, f'#define {name} {symbol}'])
+        code.append(prototype)
+        return symbol
+
+    for index, component in enumerate(model.components):
+        directory = f'components/{index}'
+        groups.append(SourceGroup(component.sources, directory))
+        header = ['#pragma once', '#include "Rte_Type.h"']
+        headers[f'{directory}/{component.header}'] = component_headers[component.instance] = header
+        for endpoint in component.endpoints:
+            symbols[endpoint.name] = declare(endpoint.instance, endpoint.c_name, endpoint.arguments)
+
+    for index, signal in enumerate(model.signals):
+        var = f'sil_m2_cell_{index}'
+        code.append(f'static {signal.type_name} {var} = {signal.initializer};')
+        add_projection(fields, f'expect.{signal.name}', var, signal.type_name, types)
+        if signal.writer:
+            writer = signal.writer
+            source = '*arg_0' if types.aggregate(signal.type_name) else 'arg_0'
+            body = copy_value(types, signal.type_name, var, source)
+            code.append(signature(symbols[writer.name], writer.arguments, types) + f' {{ {body} return E_OK; }}')
+        else:
+            add_projection(fields, f'set.{signal.name}', var, signal.type_name, types)
+        for reader in signal.readers:
+            body = copy_value(types, signal.type_name, '*arg_0', var)
+            code.append(signature(symbols[reader.name], reader.arguments, types) + f' {{ {body} return E_OK; }}')
+
+    resets, call_index = [], 0
+    if model.services:
+        code.append('static uint32_t sil_m2_time_ms;')
+    for index, service in enumerate(model.services):
+        if service.server:
+            target = symbols[service.server.name]
+        else:
+            status = f'sil_m2_stub_{index}_status'
+            code.append(f'static uint16 {status};')
+            fields[f'status.{service.name}'] = ReplayField(status, 255, True)
+            responses = {}
+            for i, arg in enumerate(service.clients[0].arguments):
+                if arg.direction != 'in':
+                    var = f'sil_m2_stub_{index}_out_{i}'
+                    code.append(f'static {arg.type_name} {var};')
+                    add_projection(fields, f'out.{service.name}.{arg.name}', var, arg.type_name, types, required=True)
+                    responses[i] = var
+            target = (status, responses)
+        for client in service.clients:
+            emit_call(client, symbols[client.name], target, types, fields, code, resets, call_index)
+            call_index += 1
+
+    before_dispatch = None
+    if call_index:
+        before_dispatch = 'sil_m2_begin_tick'
+        code += [f'static void {before_dispatch}(uint32_t time_ms) {{', '    sil_m2_time_ms = time_ms;',
+                 *resets, '}']
+    events = [Event(declare(event.instance, event.name), event.period, event.offset) for event in model.events]
+    return ProjectCode(headers, code, fields, groups, events, before_dispatch)
+
+
+def generate_composition(cfg, path):
+    return generate_typed(parse_composition(cfg, path))

@@ -1,0 +1,6 @@
+time_ms,set.sample,status.alphaRemote,out.alphaRemote.result,out.alphaRemote.state,status.betaRemote,out.betaRemote.result,out.betaRemote.state,status.report,expect.shared,expect.alphaResult,expect.betaResult,expect.count.alpha.Local.Compute,expect.count.beta.Local.Compute,expect.count.alpha.Remote.Compute,expect.count.beta.Remote.Compute,expect.count.alpha.Report.Send,expect.count.beta.Report.Send
+0,3,0,100,30,7,200,40,0,5,153,0,1,0,1,0,2,0
+5,9,0,100,30,7,200,40,0,5,153,272,0,1,0,1,0,2
+10,8,9,100,30,0,200,40,0,10,375,272,1,0,1,0,2,0
+15,9,9,100,30,0,200,40,0,10,375,364,0,1,0,1,0,2
+20,1,0,30,40,0,200,40,0,3,91,364,1,0,1,0,2,0

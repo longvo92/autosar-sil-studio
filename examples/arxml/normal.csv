@@ -1,0 +1,5 @@
+time_ms,set.Input_Data.code,set.Input_Data.readings[0],set.Input_Data.readings[1],status.Remote_Adjust,out.Remote_Adjust.result[0],out.Remote_Adjust.result[1],out.Remote_Adjust.state,expect.cluster__source_Link_Data.code,expect.cluster__source_Link_Data.readings[0],expect.cluster__source_Link_Data.readings[1],expect.Output_Value,expect.count.cluster__consumer.Local.Adjust,expect.count.cluster__consumer.Remote.Adjust
+0,7,2,3,0,20,30,8,7,3,3,0,0,0
+5,8,9,10,0,20,30,8,7,3,3,84,1,1
+10,255,4,5,9,20,30,8,255,5,5,84,0,0
+15,0,0,0,9,20,30,8,255,5,5,287,1,1

@@ -1,0 +1,171 @@
+"""Scenario adapters, comparison policies and validated replay dataset encoding."""
+from contextlib import closing
+import csv
+import json
+import math
+from pathlib import Path
+import struct
+import zlib
+
+from sil_contract import check, float32_number, keys, mapping, number, real_number, unique_object
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_object)
+
+
+def policies(path, fields):
+    if path is None:
+        return {}
+    result = {}
+    for name, spec in mapping(read_json(path)).items():
+        check(name.startswith('expect.') and name in fields, f'Unknown comparison field {name}')
+        keys(spec, ('mode',), ('tolerance',))
+        if spec['mode'] == 'exact':
+            check('tolerance' not in spec, f'Exact comparison cannot have a tolerance: {name}')
+            result[name] = 0
+        elif spec['mode'] == 'absolute':
+            check('tolerance' in spec, f'Missing tolerance for {name}')
+            field = fields[name]
+            check(not name.startswith(('expect.count.', 'expect.status.')) and (field.width == 4 or field.limit > 1),
+                  f'Comparison requires exact matching for {name}')
+            if field.width == 4:
+                tolerance = real_number(spec['tolerance'])
+                check(tolerance >= 0, f'Negative comparison tolerance for {name}')
+                result[name] = tolerance
+            else:
+                result[name] = number(spec['tolerance'], field.limit)
+        else:
+            raise ValueError(f'Unsupported comparison mode for {name}: {spec["mode"]}')
+    return result
+
+
+def scenario_paths(explicit, batches, default):
+    paths = list(explicit or [])
+    for batch in batches or []:
+        entries = read_json(batch)
+        check(isinstance(entries, list) and entries and all(isinstance(name, str) for name in entries),
+              f'Invalid scenario batch {batch}')
+        paths.extend(batch.parent / name for name in entries)
+    if not paths:
+        check(default is not None, 'Missing scenario')
+        paths = [Path(default)]
+    return [path.resolve() for path in paths]
+
+
+def csv_rows(scenario):
+    with scenario.open(encoding='utf-8-sig', newline='') as stream:
+        yield from csv.reader(stream, strict=True)
+
+
+def blf_rows(scenario, tick):
+    """Map raw unsigned CAN payload fields to complete, fixed-time replay rows."""
+    try:
+        import can
+        from can.io.blf import BLFParseError
+    except ImportError as exc:
+        raise ValueError('BLF replay requires the optional python-can package') from exc
+    spec = read_json(scenario)
+    keys(spec, ('blf', 'rows', 'columns'))
+    log = (scenario.parent / spec['blf']).resolve()
+    check(log.suffix.lower() == '.blf' and log.is_file(), f'Invalid BLF log {log}')
+    count = number(spec['rows'], 2147483647 // tick + 1)
+    check(count and isinstance(spec['columns'], dict) and spec['columns'], 'Missing BLF rows or columns')
+    columns = []
+    for name, column in spec['columns'].items():
+        keys(column, ('id', 'start_bit', 'length'), ('extended', 'channel'))
+        extended = column.get('extended', False)
+        check(isinstance(extended, bool), f'Invalid extended flag for {name}')
+        can_id = number(column['id'], 0x1FFFFFFF if extended else 0x7FF)
+        channel = number(column['channel']) if 'channel' in column else None
+        start, length = number(column['start_bit'], 511), number(column['length'], 16)
+        check(length and start + length <= 512, f'Invalid BLF bit range for {name}')
+        columns.append((name, can_id, extended, channel, start, length))
+    names = [entry[0] for entry in columns]
+    yield ['time_ms', *names]
+
+    def complete(index, values):
+        missing = set(names) - values.keys()
+        check(not missing, f'Missing BLF samples at {index*tick} ms: {", ".join(sorted(missing))}')
+        return [index * tick, *(values[name] for name in names)]
+
+    def messages():
+        try:
+            with can.BLFReader(str(log)) as reader:
+                yield from reader
+        except (BLFParseError, can.CanError, struct.error, zlib.error) as exc:
+            raise ValueError(f'Invalid BLF log {log}: {exc}') from exc
+
+    origin, previous, bucket, values = None, None, 0, {}
+    with closing(messages()) as reader:
+        for message in reader:
+            check(math.isfinite(message.timestamp), 'Invalid BLF timestamp')
+            if origin is None:
+                origin = message.timestamp
+            elapsed_us = round((message.timestamp - origin) * 1_000_000)
+            check(elapsed_us >= 0 and (previous is None or elapsed_us >= previous), 'Out-of-order BLF timestamp')
+            previous = elapsed_us
+            target = elapsed_us // (tick * 1000)
+            while bucket < min(target, count):
+                yield complete(bucket, values)
+                bucket += 1
+                values = {}
+            if target >= count:
+                continue
+            for name, can_id, extended, channel, start, length in columns:
+                if (message.arbitration_id != can_id or message.is_extended_id != extended
+                        or (channel is not None and channel != message.channel)):
+                    continue
+                check(not message.is_remote_frame and not message.is_error_frame and start + length <= len(message.data) * 8,
+                      f'Invalid BLF frame payload for {name}')
+                check(name not in values, f'Duplicate BLF sample for {name} at {bucket*tick} ms')
+                values[name] = (int.from_bytes(message.data, 'little') >> start) & ((1 << length) - 1)
+    while bucket < count:
+        yield complete(bucket, values)
+        bucket += 1
+        values = {}
+
+
+def write_dataset(scenario, dataset, fields, tick):
+    """Validate rows and stream field IDs and typed scalar values to a binary file."""
+    field_ids = {name: index for index, name in enumerate(fields)}
+    check(scenario.suffix.lower() != '.blf', 'Supply a JSON BLF mapping instead of a raw BLF path')
+    rows = blf_rows(scenario, tick) if scenario.suffix.lower() == '.json' else csv_rows(scenario)
+    with closing(rows) as reader:
+        cols = next(reader, [])
+        check(cols and cols[0] == 'time_ms' and len(cols) == len(set(cols)), 'Invalid CSV header')
+        check(all(c in fields for c in cols[1:]), 'Unknown field')
+        check(any(c.startswith('expect.') for c in cols), 'Missing expected output')
+        required = {k for k, field in fields.items() if field.required}
+        check(required.issubset(cols), 'Missing service response')
+        columns = cols[1:]
+        check(scenario.suffix.lower() != '.json' or all(fields[c].width != 4 for c in columns),
+              'BLF mapping supports unsigned integer fields only')
+        row_format = struct.Struct('<' + ''.join('f' if fields[c].width == 4 else 'H' for c in columns))
+        with dataset.open('wb') as output:
+            output.write(struct.pack('<II', 0, len(columns)))
+            output.write(struct.pack(f'<{len(columns)}I', *(field_ids[c] for c in columns)))
+            count = 0
+            for row in reader:
+                check(len(row) == len(cols) and number(row[0], 2147483647) == count * tick,
+                      f'Expected full tick at {count*tick} ms')
+                values = [float32_number(x) if fields[c].width == 4 else number(x, fields[c].limit)
+                          for c, x in zip(columns, row[1:])]
+                output.write(row_format.pack(*values))
+                count += 1
+            check(count, 'Empty scenario')
+            output.seek(0)
+            output.write(struct.pack('<I', count))
+
+
+def dataset_name(index):
+    return f'scenario-{index + 1}.bin'
+
+
+def prepare_datasets(scenarios, directory, fields, tick):
+    directory.mkdir(parents=True, exist_ok=True)
+    for index, scenario in enumerate(scenarios):
+        try:
+            write_dataset(scenario, directory / dataset_name(index), fields, tick)
+        except (ValueError, csv.Error, OSError) as exc:
+            raise ValueError(f'{scenario}: {exc}') from exc

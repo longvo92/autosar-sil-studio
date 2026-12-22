@@ -1,0 +1,15 @@
+{
+  "arxml": ["compositions.arxml", "interfaces.arxml", "components.arxml", "types.arxml"],
+  "composition": "/Swc/Root",
+  "instances": {
+    "cluster__source": {"sources": ["source.c"]},
+    "cluster__consumer": {"sources": ["consumer.c"]}
+  },
+  "schedule": [
+    {"instance": "cluster__consumer", "event": "StepEvent", "order": 20, "offset_ms": 5},
+    {"instance": "cluster__source", "event": "InitEvent", "order": 0},
+    {"instance": "cluster__source", "event": "StepEvent", "order": 10}
+  ],
+  "initials": {"Input_Data": {"code": 1, "readings": [0, 0]}},
+  "scenario": "normal.csv"
+}

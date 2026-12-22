@@ -1,0 +1,57 @@
+{
+  "components": {
+    "source": {
+      "sources": ["source.c"],
+      "sr": {
+        "Input.Value": {"direction": "read", "api": "Rte_Read_Input_Value"},
+        "Link.Value": {"direction": "write", "api": "Rte_Write_Link_Value"}
+      },
+      "cs": {
+        "Transform.Compute": {"server": "Compute", "arguments": [["sample", "in"], ["result", "out"], ["state", "inout"]]}
+      }
+    },
+    "alpha": {
+      "sources": ["worker.c"],
+      "sr": {
+        "Link.Value": {"direction": "read", "api": "Rte_Read_Link_Value"},
+        "Result.Value": {"direction": "write", "api": "Rte_Write_Result_Value"}
+      },
+      "cs": {
+        "Local.Compute": {"api": "Rte_Call_Local_Compute", "arguments": [["sample", "in"], ["result", "out"], ["state", "inout"]]},
+        "Remote.Compute": {"api": "Rte_Call_Remote_Compute", "arguments": [["sample", "in"], ["result", "out"], ["state", "inout"]]},
+        "Report.Send": {"api": "Rte_Call_Report_Send", "arguments": [["value", "in"]]}
+      }
+    },
+    "beta": {
+      "sources": ["worker.c"],
+      "sr": {
+        "Link.Value": {"direction": "read", "api": "Rte_Read_Link_Value"},
+        "Result.Value": {"direction": "write", "api": "Rte_Write_Result_Value"}
+      },
+      "cs": {
+        "Local.Compute": {"api": "Rte_Call_Local_Compute", "arguments": [["sample", "in"], ["result", "out"], ["state", "inout"]]},
+        "Remote.Compute": {"api": "Rte_Call_Remote_Compute", "arguments": [["sample", "in"], ["result", "out"], ["state", "inout"]]},
+        "Report.Send": {"api": "Rte_Call_Report_Send", "arguments": [["value", "in"]]}
+      }
+    }
+  },
+  "signals": {
+    "sample": {"readers": ["source.Input.Value"]},
+    "shared": {"writer": "source.Link.Value", "readers": ["alpha.Link.Value", "beta.Link.Value"]},
+    "alphaResult": {"writer": "alpha.Result.Value", "readers": []},
+    "betaResult": {"writer": "beta.Result.Value", "readers": []}
+  },
+  "services": {
+    "local": {"server": "source.Transform.Compute", "clients": ["alpha.Local.Compute", "beta.Local.Compute"]},
+    "alphaRemote": {"clients": ["alpha.Remote.Compute"]},
+    "betaRemote": {"clients": ["beta.Remote.Compute"]},
+    "report": {"clients": ["alpha.Report.Send", "beta.Report.Send"]}
+  },
+  "schedule": [
+    {"instance": "beta", "runnable": "Step", "event": "periodic", "period_ms": 10, "offset_ms": 5, "order": 30},
+    {"instance": "alpha", "runnable": "Step", "event": "periodic", "period_ms": 10, "order": 20},
+    {"instance": "source", "runnable": "Init", "event": "init", "order": 0},
+    {"instance": "source", "runnable": "Step", "event": "periodic", "period_ms": 10, "order": 10}
+  ],
+  "scenario": "normal.csv"
+}

@@ -1,0 +1,6 @@
+time_ms,set.sample,out.bias,status.bias,expect.result
+0,5,3,0,13
+10,7,2,0,13
+20,9,2,1,18
+30,8,1,0,18
+40,8,1,0,17
