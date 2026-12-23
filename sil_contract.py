@@ -55,7 +55,7 @@ def float32_number(value):
 
 def source_paths(path, names, base=None):
     """Resolve C sources below base, which is the manifest folder unless the manifest names a root."""
-    base = base or path.parent
+    base = (base or path.parent).resolve()
     check(isinstance(names, list), 'Invalid source list')
     files = []
     for name in names:
@@ -160,3 +160,5 @@ class ProjectCode:
     records: list[tuple[str, str | None]] = field(default_factory=list)
     # Comparison tolerances of expected fields from the policy file.
     tolerances: dict = field(default_factory=dict)
+    # What a debug build can stop at; empty for every other build.
+    debug: list = field(default_factory=list)

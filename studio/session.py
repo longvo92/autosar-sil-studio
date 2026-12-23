@@ -6,7 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
+
+from sil_debug_code import WORKSPACE
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +96,34 @@ def run_arguments(project, scenario, result, settings, *, baseline=None, save_ba
     if save_baseline:
         arguments += ['--save-baseline', save_baseline]
     return arguments
+
+
+def debug_arguments(project, scenario, settings, name, time_ms):
+    """The arguments that prepare a debug session; its work directory is separate from that of the runs."""
+    return [project, '--work-dir', project_folder(project) / 'd', '--scenario', scenario,
+            *(f'--cflag={flag}' for flag in settings.cflags), '--debug', name, '--debug-ms', time_ms]
+
+
+def debug_workspace(project):
+    return project_folder(project) / 'd' / 'debug' / WORKSPACE
+
+
+def find_vscode():
+    """Return the program of VS Code, or None. The command on PATH is a script that would open a console."""
+    script = shutil.which('code')
+    places = [Path(script).resolve().parents[1]] if script else []
+    places += [Path(os.environ[name]) / part for name, part in (('LOCALAPPDATA', 'Programs/Microsoft VS Code'),
+                                                                ('ProgramFiles', 'Microsoft VS Code'))
+               if os.environ.get(name)]
+    return next((place / 'Code.exe' for place in places if (place / 'Code.exe').is_file()), None)
+
+
+def open_vscode(program, workspace):
+    """Open a workspace, in its window if it is already open."""
+    # Set inside a terminal of VS Code, this would make the program run as plain Node.js.
+    environment = {name: value for name, value in os.environ.items() if name.upper() != 'ELECTRON_RUN_AS_NODE'}
+    subprocess.Popen([str(program), str(workspace)], env=environment, stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def read_project(path):

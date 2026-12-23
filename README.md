@@ -13,6 +13,7 @@
 | Verdict | PASS, FAIL, UNCHANGED, CHANGED or NOT CHECKED, always with the assumptions behind it |
 | Scope | Every RTE signal, with expected, baseline and logged values; one click to the first wrong tick |
 | Connections | Which component wrote a signal, what it read, and who reads it |
+| Debug here | VS Code stops in the C code where the selected signal is written, at the tick of the cursor |
 | Projects | Created from Embedded Coder folders, with a proposed schedule |
 | Inputs | CSV scenarios, or a BLF log with DBC and a CAN Toolbox definitions file |
 
@@ -33,6 +34,7 @@ For a PC without Python, `python scripts/build_studio.py` builds `dist/AswSilStu
 2. Choose a scenario. For a CAN log use **New log**.
 3. **Run** (F5).
 4. **Go to first mismatch** (or change), then look at **Connections**: the component in the middle wrote the signal.
+5. **Debug here** (F9), then F5 in VS Code: the program stops at the statement that writes the signal. Needs VS Code with the Microsoft C/C++ extension.
 
 **Save baseline** and **Compare** show what a new release changes. F1 explains the verdicts and shortcuts.
 
@@ -46,6 +48,7 @@ python sil.py --create-project my/project.json --root codegen/MySystem
 python sil.py my/project.json --scenario codegen/MySystem/scenario.csv
 python sil.py my/project.json --scenario drive.json --save-baseline baselines
 python sil.py new/project.json --scenario drive.json --baseline baselines
+python sil.py my/project.json --work-dir work --scenario drive.json --debug SpeedLimit --debug-ms 3410
 ```
 
 Exit code 0 means passed or unchanged, 1 failed, changed or an error, 3 nothing compared. `python sil.py --help` lists batches, stages, caching, JUnit, policies and coverage.
@@ -62,7 +65,7 @@ A log scenario is a JSON file next to the log:
 - Code must be generated for the word sizes of the host.
 - A pass on the PC says nothing about timing, the target compiler, the operating system or the hardware.
 - Logged ECU outputs are shown, not judged. MF4 and live CAN are not supported.
-- No stepping through C code yet.
+- Debugging needs Windows with MSVC.
 
 ## Safety
 

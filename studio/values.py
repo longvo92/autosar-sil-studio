@@ -48,6 +48,8 @@ def fill(widget, row, column, text, *, align_right=False, color=None, tooltip=No
 
 class ValuesPanel(QWidget):
     picked = Signal(str)
+    # A row of the runnables was clicked: instance and runnable.
+    runnable_picked = Signal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -79,6 +81,8 @@ class ValuesPanel(QWidget):
         layout.addWidget(splitter, 1)
         self.keys = []
         self.values.cellClicked.connect(lambda row, _: self.picked.emit(self.keys[row]))
+        self.runnables.cellClicked.connect(
+            lambda row, _: self.runnable_picked.emit(*(self.runnables.item(row, column).text() for column in (1, 2))))
         self.clear()
 
     def _size_names(self):

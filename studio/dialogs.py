@@ -461,7 +461,15 @@ values at the cursor. A click on a line adds that signal to the scope; a click o
 <li>Compare the inputs at this tick and one tick before (arrow keys). If the inputs are right and the output is
 wrong, the fault is in that component. If an input is already wrong, move to its writer and repeat.</li>
 <li>The runnables of the tick, on the right, show what ran and in which order.</li>
+<li>Click <b>Debug here</b> (F9). VS Code opens; press F5 there. The program stops where the component writes the
+selected signal, at the cursor or the last time before it.</li>
 </ol>
+<h2>Debug here</h2>
+<p>It stops at the signal, inter-runnable variable or call that you selected last, before the value is written. After a
+click on a row of the runnables it stops at the first RTE access of that runnable instead, which shows how a value is
+calculated. In VS Code, F10 goes to the next statement, F5 on; hover over a <code>const volatile</code> parameter to see
+its value. It needs VS Code with the C/C++ extension of Microsoft. Change the code or the model as usual, then run
+again here.</p>
 <h2>Scope</h2>
 <p>Click or drag moves the cursor, a drag elsewhere pans, the wheel zooms at the pointer. Drag a signal from the list
 onto a lane, or the value axis of a lane onto another lane, to show them together. Expected values are the light
@@ -475,6 +483,7 @@ of the CSV export, which holds one row per tick.</p>
 <tr><td>Ctrl+L</td><td>New log scenario</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save a baseline / compare with a baseline</td></tr>
+<tr><td>F9</td><td>Debug here: stop in VS Code at the selected signal and the cursor</td></tr>
 <tr><td>F4</td><td>Next mismatch or change after the cursor</td></tr>
 <tr><td>Left, Right</td><td>Move the cursor one tick (with Shift: ten ticks)</td></tr>
 <tr><td>F / C</td><td>Fit the whole run / the range between the cursors</td></tr>

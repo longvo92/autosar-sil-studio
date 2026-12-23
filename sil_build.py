@@ -205,7 +205,8 @@ def generate_workspace(project, work, settings):
     inputs = input_hash(project, work, settings)
     with tempfile.TemporaryDirectory(prefix='generation-', dir=work) as folder:
         candidate = Path(folder).resolve()
-        generated, tick, default, files = generate_code(project, candidate, policy, settings['cflags'], settings['ldflags'])
+        generated, tick, default, files = generate_code(project, candidate, policy, settings['cflags'],
+                                                        settings['ldflags'], settings.get('debug', False))
         check(inputs == input_hash(project, work, settings), 'Project inputs changed during generation')
         payload = {'version': 1, 'project': str(project), 'inputs': inputs, 'settings': settings,
                    'code': code_hash(candidate, files), 'files': files, 'tick': tick, 'default': default,
@@ -214,6 +215,8 @@ def generate_workspace(project, work, settings):
                    'runtime': 2, 'model': generated.model, 'tolerances': generated.tolerances,
                    'fields': [[name, asdict(field)] for name, field in generated.fields.items()],
                    'groups': [group_state(group) for group in generated.groups]}
+        if generated.debug:
+            payload['debug'] = generated.debug
         generation = hash_data(payload)
         # Keep MSBuild's nested object and tracking paths below legacy MAX_PATH limits.
         # The full generation digest remains in metadata and the code hash is verified.

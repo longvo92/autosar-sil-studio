@@ -32,7 +32,7 @@ Separate code generation, build and replay CLI stages. Cache by source, header, 
 
 # Next milestones
 
-M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 and M6 meet their completion conditions. M7 is implemented, but its completion condition is still open; M8 is not started. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
+M5 to M8 follow [PRODUCT_VISION.md](PRODUCT_VISION.md). M5 and M6 meet their completion conditions. M7 is implemented, but its completion condition is still open; M8 was started before that by decision of the owner and meets its condition. Each one ends with a condition that can be demonstrated. Do not start the next one before it is met.
 
 ## M5 · Run real SWCs
 
@@ -93,3 +93,10 @@ Results, on Windows with CMake and MSVC 19.44, Python 3.14, PySide6 6.11.3 and p
 A debug build without optimization, and VS Code opened at the selected tick.
 
 Start with a short trial using MSVC and VS Code. Done when a tick selected in the scope stops in the right runnable, with local variables and `const volatile` parameters visible.
+
+Implemented: `--debug NAME --debug-ms N` and **Debug here** in the Studio, for signals, inter-runnable variables, client operations and runnables; see [Debug sessions](TECHNICAL_DECISIONS.md#debug-sessions).
+
+Results, on Windows with MSVC 19.44, VS Code 1.151.1 and the Microsoft C/C++ extension 1.35.6:
+
+- Seeded fault of M7 in `SilControl_SWC`: from the first mismatch at 3410 ms, VS Code showed `SilControl_SWC.c` at the statement that writes `P_Status_DE_OverTemp`, with all locals and `TEMP_LIMIT_C` = 1500. For `IRV_OverTemp`, last written at 3400 ms, the locals 106 and 110 degrees C showed the wrong hysteresis. Step Over went on in the C source. An extension script pressed the keys; no person has used it yet.
+- The tests run the sessions under a small debugger and check file, line and number of stops, also for two instances of one source file.

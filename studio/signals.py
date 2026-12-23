@@ -67,6 +67,8 @@ class SignalList(QWidget):
         self.marked_only.toggled.connect(self.apply_filter)
         self.tree.itemChanged.connect(self._changed)
         self.tree.currentItemChanged.connect(self._current)
+        # A click on the current signal selects it again after something else was selected in another view.
+        self.tree.itemClicked.connect(self._current)
 
     def set_run(self, run):
         expanded = {self.tree.topLevelItem(index).text(0): self.tree.topLevelItem(index).isExpanded()

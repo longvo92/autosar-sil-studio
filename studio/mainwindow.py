@@ -15,8 +15,9 @@ from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, MismatchPanel, OutputPanel
 from studio.runner import EngineProcess
 from studio.scope import Scope
-from studio.session import (InputWatch, RunSettings, error_summary, export_csv, find_scenarios, home_folder,
-                            project_folder, project_id, read_project, run_arguments)
+from studio.session import (InputWatch, RunSettings, debug_arguments, debug_workspace, error_summary, export_csv,
+                            find_scenarios, find_vscode, home_folder, open_vscode, project_folder, project_id,
+                            read_project, run_arguments)
 from studio.signals import SignalList
 from studio.values import ValuesPanel
 from studio.verdict import VerdictBar
@@ -48,6 +49,8 @@ class MainWindow(QMainWindow):
         self.run_context, self.pending = None, None
         self.outdated = []
         self.error = None
+        # What Debug here stops at: (name for the command line, description), or (None, why it cannot).
+        self.debug_target = (None, 'select a signal first')
 
         self.engine = EngineProcess(self)
         self.engine.output.connect(self._output)
@@ -87,6 +90,7 @@ class MainWindow(QMainWindow):
                                     lambda: self.new_log_scenario())
         self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', lambda: self.run())
         self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop())
+        self.act_debug = self._action('Debug here', 'debug', 'Stop in VS Code', 'F9', lambda: self.debug_here())
         self.act_save = self._action('Save baseline', 'save', 'Run and record the outputs as a baseline', 'Ctrl+B',
                                      lambda: self.save_baseline())
         self.act_compare = self._action('Compare', 'compare', 'Compare runs with a baseline', 'Ctrl+M',
@@ -128,7 +132,7 @@ class MainWindow(QMainWindow):
         bar.addWidget(box)
         bar.addAction(self.act_log)
         bar.addSeparator()
-        for action in (self.act_run, self.act_stop):
+        for action in (self.act_run, self.act_stop, self.act_debug):
             bar.addAction(action)
         bar.addSeparator()
         for action in (self.act_save, self.act_compare):
@@ -178,6 +182,7 @@ class MainWindow(QMainWindow):
         self.signals.selected.connect(self._select)
         self.values = ValuesPanel()
         self.values.picked.connect(self._select)
+        self.values.runnable_picked.connect(self._pick_runnable)
         self.scope = Scope()
         self.scope.cursor_changed.connect(self._cursor_changed)
         self.scope.lanes_changed.connect(self._lanes_changed)
@@ -197,6 +202,7 @@ class MainWindow(QMainWindow):
         self.assumptions = AssumptionsPanel()
         self.connections = Connections()
         self.connections.picked.connect(self._add_to_scope)
+        self.connections.moved.connect(self._neighborhood_moved)
         self.output = OutputPanel()
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -402,6 +408,10 @@ class MainWindow(QMainWindow):
         self.act_png.setEnabled(shown)
         self.export_button.setEnabled(shown)
         self.act_next.setEnabled(self.run_data is not None)
+        name, text = self.debug_target
+        self.act_debug.setEnabled(self.run_data is not None and not running and name is not None)
+        self.act_debug.setToolTip(f'Stop in VS Code where {text}, at the cursor or the last time before it (F9)'
+                                  if name else f'Debug here (F9): {text}')
 
     def run(self, save_baseline=None):
         if self.engine.running or self.project is None or self.scenario() is None:
@@ -430,6 +440,71 @@ class MainWindow(QMainWindow):
         self._enable()
         return True
 
+    # -- debugging --------------------------------------------------------------------
+
+    def _set_debug_target(self, key):
+        """Debug here stops where a component writes the selected value."""
+        column = self.run_data.by_key.get(key) if self.run_data else None
+        if column is None or column.kind not in ('signal', 'irv', 'call'):
+            self.debug_target = (None, 'select a signal, an inter-runnable variable, a call or a runnable')
+        elif column.writer is None:
+            self.debug_target = (None, f'{column.signal} is an input that the scenario sets; select a runnable that '
+                                       'reads it')
+        else:
+            verb = 'calls' if column.kind == 'call' else 'writes'
+            self.debug_target = (f'{column.kind}:{column.signal}', f'{column.writer} {verb} {column.signal}')
+        self._enable()
+
+    def _neighborhood_moved(self, kind, name):
+        """Debug here follows the connections, so that it never stops at something else than the shown signal."""
+        keys = [column.key for column in self.run_data.columns if kind == 'signal' == column.kind
+                and column.signal == name]
+        self._set_debug_target(keys[0] if keys else None)
+
+    def _pick_runnable(self, instance, name):
+        self.debug_target = (f'runnable:{instance}.{name}', f'{instance} runs {name}')
+        self._enable()
+
+    def debug_here(self):
+        """Build the debug program for the selected value and the cursor, then open VS Code."""
+        name, _ = self.debug_target
+        if self.engine.running or self.run_data is None or name is None:
+            return False
+        self.check_outdated()
+        if self.outdated:
+            self.message('The shown result is outdated, so its ticks may not fit the code that would be debugged. '
+                         'Press F5 to run again first.')
+            return False
+        scenario = self.run_context['scenario']
+        arguments = debug_arguments(self.project, scenario, self.run_settings, name,
+                                    self.run_data.time_ms(self.scope.cursor))
+        self.output.append_output('\n> sil.py ' + ' '.join(f'"{a}"' if ' ' in str(a) else str(a) for a in arguments)
+                                  + '\n')
+        self.pending = {'debug': name, 'scenario': scenario}
+        self.verdict.show_state('RUNNING', scenario.name, 'Preparing the debug session...')
+        self.engine.start(arguments)
+        self._enable()
+        return True
+
+    def _debug_prepared(self, code, stopped):
+        self._show_verdict()
+        self.tabs.setCurrentWidget(self.output)
+        if stopped:
+            self.output.append_output('\nThe debug session was not prepared: stopped.\n')
+            return
+        workspace = debug_workspace(self.project)
+        if code or not workspace.is_file():
+            headline, _ = error_summary(self.engine.output_text())
+            self.message(f'Cannot prepare the debug session.\n\n{headline}')
+            return
+        program = find_vscode()
+        try:
+            if program is None:
+                raise OSError('VS Code was not found. Install it with the C/C++ extension of Microsoft')
+            open_vscode(program, workspace)
+        except OSError as exc:
+            self.message(f'{exc}. The debug session is ready in {workspace}')
+
     def _settings_key(self):
         return (self.run_settings.warmup_ms, self.run_settings.policy, tuple(self.run_settings.cflags))
 
@@ -438,7 +513,9 @@ class MainWindow(QMainWindow):
 
     def _finished(self, code, stopped):
         pending, self.pending = self.pending, None
-        if stopped:
+        if 'debug' in pending:
+            self._debug_prepared(code, stopped)
+        elif stopped:
             self.output.append_output('\nThe run was stopped.\n')
             if self.run_data is None:
                 self._show_idle()
@@ -556,12 +633,12 @@ class MainWindow(QMainWindow):
         self._cursor_changed()
         first = run.first(MISMATCH) or run.first(CHANGE)
         if first:
-            self.connections.show_column(first[1].key)
+            self._select(first[1].key)
             self.tabs.setCurrentWidget(self.mismatches)
         else:
             shown = self.scope.shown_columns()
             if shown:
-                self.connections.show_column(shown[0].key)
+                self._select(shown[0].key)
         self.outdated = []
         self.check_outdated()
         self._show_verdict()
@@ -663,12 +740,14 @@ class MainWindow(QMainWindow):
 
     def _add_to_scope(self, key):
         self.scope.add_column(key)
+        self._set_debug_target(key)
 
     def _select(self, key):
         self.connections.show_column(key)
+        self._set_debug_target(key)
 
     def _show_connections(self, key):
-        self.connections.show_column(key)
+        self._select(key)
         self.tabs.setCurrentWidget(self.connections)
 
     def open_mark(self, key, kind, tick):

@@ -36,6 +36,13 @@ def draw(painter, name, color):
         lines((2, 12), (6, 12), (8, 5), (12, 19), (15, 8), (17, 12), (22, 12))
     elif name == 'run':
         fill((7, 4), (20, 12), (7, 20))
+    elif name == 'debug':
+        painter.setBrush(QColor(color))
+        painter.drawEllipse(QPointF(7, 12), 3.5, 3.5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        lines((14, 6), (21, 6))
+        lines((14, 12), (21, 12))
+        lines((14, 18), (21, 18))
     elif name == 'stop':
         painter.setBrush(QColor(color))
         painter.drawRoundedRect(QRectF(6, 6, 12, 12), 1.5, 1.5)

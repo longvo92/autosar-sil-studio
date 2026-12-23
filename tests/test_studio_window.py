@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -376,6 +377,80 @@ class TestVerdicts(WindowCase):
         self.assertIn('belongs to the scenario good.csv', window.verdict.sentence.full)
         self.assertIsNone(window.run_data)
         self.assertEqual(list(window.home.rglob('*.silrun')), [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Debugging needs Windows')
+    def test_debug_here(self):
+        from studio.session import debug_workspace
+
+        project = write_project(self.root / 'debug')
+        window = self.window()
+        window.open_project(project)
+        self.assertFalse(window.act_debug.isEnabled())
+        self.run_scenario(window)
+        self.assert_state(window, 'PASS')
+        self.assertTrue(window.act_debug.isEnabled())
+        self.assertIn('ctrl writes Out_Value', window.act_debug.toolTip())
+        opened = []
+
+        def prepare():
+            self.assertTrue(window.debug_here())
+            self.assert_state(window, 'RUNNING')
+            wait(window.run_finished)
+            settle()
+            # The result and its verdict stay on the screen.
+            self.assert_state(window, 'PASS')
+            session, = json.loads(opened.pop()[1].read_text(encoding='utf-8'))['launch']['configurations']
+            return session['name']
+
+        with (patch('studio.mainwindow.find_vscode', return_value=Path('Code.exe')),
+              patch('studio.mainwindow.open_vscode', lambda *args: opened.append(args))):
+            window.scope.set_cursor(12)
+            self.assertEqual(prepare(), 'Out_Value at 120 ms')
+            self.assertIn('press F5', window.output.toPlainText())
+            window._select('irv:ctrl.Count')
+            self.assertEqual(prepare(), 'ctrl.Count at 120 ms')
+            window.values.runnables.cellClicked.emit(1, 0)
+            self.assertEqual(prepare(), 'sink.Run at 120 ms')
+            self.assertEqual((opened, self.messages), ([], []))
+
+            # The target follows real clicks and the connections, also back to a signal that stayed current.
+            from PySide6.QtCore import Qt
+            from PySide6.QtTest import QTest
+
+            tree, item = window.signals.tree, window.signals.items['signal:Out_Twice'][0]
+            tree.scrollToItem(item)
+            for _ in range(2):
+                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(item).center())
+                self.assertEqual(window.debug_target[0], 'signal:Out_Twice')
+                window.values.runnables.cellClicked.emit(0, 0)
+                self.assertEqual(window.debug_target[0], 'runnable:ctrl.Step')
+            window._select('signal:Out_Value')
+            window._select('signal:Out_High')
+            window.connections.back.click()
+            self.assertEqual(window.debug_target[0], 'signal:Out_Value')
+            window.connections.show_component('sink')
+            self.assertFalse(window.act_debug.isEnabled())
+
+            window._select('signal:In_Value')
+            self.assertFalse(window.act_debug.isEnabled())
+            self.assertIn('an input that the scenario sets', window.act_debug.toolTip())
+            self.assertFalse(window.debug_here())
+
+            # The ticks of an outdated result may not fit the code that would be built.
+            window._select('signal:Out_Value')
+            source = project.parent / 'ctrl.c'
+            source.write_text(source.read_text(encoding='utf-8') + '\n', encoding='utf-8')
+            self.assertFalse(window.debug_here())
+            self.assertIn('outdated', self.messages.pop())
+            self.assertEqual(opened, [])
+
+        self.run_scenario(window)
+        with patch('studio.mainwindow.find_vscode', return_value=None):
+            self.assertTrue(window.debug_here())
+            wait(window.run_finished)
+        message = self.messages.pop()
+        self.assertIn('VS Code was not found', message)
+        self.assertIn(str(debug_workspace(project)), message)
 
     def test_open_problems_are_messages(self):
         window = self.window()

@@ -54,7 +54,7 @@ class TestRegression(unittest.TestCase):
         suite = ET.parse(report).getroot()
         self.assertEqual(suite.get('tests'), '1')
         self.assertEqual(suite.get('failures'), '0')
-        self.assertEqual(suite.find('.//property[@name="scenario"]').get('value'), str(self.csv))
+        self.assertEqual(suite.find('.//property[@name="scenario"]').get('value'), str(self.csv.resolve()))
         self.path.with_name('producer.c').write_text(self.path.with_name('producer.c').read_text() + '\n/* change */\n')
         result = self.run_case('--stage', 'replay', '--work-dir', work, '--junit', report, project=False)
         self.assertNotEqual(result.returncode, 0)
@@ -126,7 +126,7 @@ class TestRegression(unittest.TestCase):
         cases = suite.findall('.//testcase')
         self.assertEqual([case.get('name') for case in cases], ['replay_1', 'replay_2', 'replay_3'])
         self.assertIsNotNone(cases[1].find('failure'))
-        self.assertEqual(cases[1].find('.//property[@name="scenario"]').get('value'), str(wrong))
+        self.assertEqual(cases[1].find('.//property[@name="scenario"]').get('value'), str(wrong.resolve()))
 
     def test_comparison_policy(self):
         self.csv.write_text(self.csv.read_text().replace(',17', ',18'))

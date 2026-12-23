@@ -245,6 +245,19 @@ The file is a ZIP with `metadata.json` and little-endian binary entries, each wi
 
 A damaged file, a changed entry or another format version is an error, never an empty result.
 
+## Debug sessions
+
+`--debug NAME --debug-ms N` prepares a session for one scenario and judges nothing. `NAME` is a signal, `INSTANCE.IRV`, a client operation as in the scenario columns (`INSTANCE.PORT.OPERATION`) or `INSTANCE.RUNNABLE`; `signal:`, `irv:`, `call:` or `runnable:` in front resolves an ambiguous name. It needs a composition project, Windows, the CMake backend with MSVC, and `--work-dir`, because the debugger uses the program and its symbols later.
+
+- **Stop without touching the source.** In a debug build the component headers define every RTE access as a macro that asks the harness first and executes `__debugbreak()` in the frame of the runnable. The stop is therefore at the statement of the access, before the value is written, and Step Over goes on in the C source. Breakpoints of VS Code cannot be preset from outside, and conditional ones would be evaluated on every tick. A normal build contains none of this and keeps its generation ID.
+- **Which tick.** The program first replays once without stopping and reports the last access up to N, so a value held since an earlier tick stops where it was written. A target stops at every write in that tick, a runnable at its first RTE access; a runnable without one cannot be chosen.
+- **Continue after a mismatch.** The replay is recorded to `NUL`, because a recorded replay goes on after a failed check.
+- **Only under a debugger.** `ASW_SIL_DEBUG_STOP` holds the target and the time; without a debugger attached the program does not stop.
+- **Files.** `debug/asw-sil-debug.code-workspace` in the work directory names the source folders, the program and its arguments. It is removed at the start of each request, so a failure cannot open an earlier session. Datasets are named after their content and an up-to-date program is not built again, because a paused program keeps both open.
+- **Studio.** It uses the work directory `d` next to `w` of the runs, refuses an outdated result, and starts `Code.exe` with the workspace. VS Code has no command that starts debugging, so the user presses F5 there.
+
+Not supported: GCC or Clang builds; components that declare an RTE API themselves or use its name without calling it, for example as a function pointer, which Embedded Coder does not do; and original names of globals that the build isolates; the debugger shows those with their prefix from `symbols.json`. At the first access of a runnable, locals that are not assigned yet hold filler values.
+
 ## ASW SIL Studio
 
 `python -m studio [PROJECT.json]`, or the executable of `scripts/build_studio.py`. The window has no logic of its own for running, judging or comparing: it starts `sil.py` (the executable starts itself with `--cli`) as a child process with `--work-dir`, `--cache-dir`, `--save-result` and `--quiet`, and shows the result file. Stop ends the process tree. A run without a result file is an ERROR with the compiler or ARXML lines of the output. `studio/model.py` and `studio/session.py` do not import Qt; `sil*.py` never imports `studio`.

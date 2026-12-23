@@ -2,6 +2,7 @@
 from dataclasses import replace
 
 from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, check
+from sil_debug_code import RUNTIME, debug_targets, instrument
 from sil_headers import STANDARD_HEADERS, rte_type_header
 from sil_model import parse_composition
 from sil_sources import follow
@@ -185,7 +186,7 @@ def composition_description(model, signals, irvs):
                           'offset': event.offset} for event in model.events]}
 
 
-def generate_typed(model, include_dirs=()):
+def generate_typed(model, include_dirs=(), debug=False):
     types = model.types
     headers = {**STANDARD_HEADERS, 'Rte_Type.h': rte_type_header(types.declarations, model.constants)}
     # System headers come first, so that no enumeration constant of Rte_Type.h can change them.
@@ -273,7 +274,7 @@ def generate_typed(model, include_dirs=()):
 
     # Inter-runnable variables are recorded for a result only, never for a baseline.
     irvs = [(component.instance, irv) for component in model.components for irv in component.irvs]
-    irv_recording, described_irvs = Recording(), []
+    irv_recording, described_irvs, irv_symbols = Recording(), [], []
     for index, (instance, irv) in enumerate(irvs):
         var = f'sil_m2_irv_{index}'
         irv_recording.add('irv', f'{instance}.{irv.name}', None, 'irv', var, irv.type_name, types)
@@ -281,13 +282,17 @@ def generate_typed(model, include_dirs=()):
         code.append(f'static {irv.type_name} {var} = {irv.initializer};')
         check(f'expect.irv.{instance}.{irv.name}' not in fields, f'Ambiguous field expect.irv.{instance}.{irv.name}')
         add_projection(fields, f'expect.irv.{instance}.{irv.name}', var, irv.type_name, types)
+        reads, writes = [], []
+        irv_symbols.append((instance, irv.name, reads, writes))
         for _, kind, api in irv.accesses:
             if kind == 'read':
                 symbol = declare(instance, api, lambda symbol: f'{irv.type_name} {symbol}(void)')
                 code.append(f'{irv.type_name} {symbol}(void) {{ return {var}; }}')
+                reads.append(symbol)
             else:
                 symbol = declare(instance, api, lambda symbol: f'void {symbol}({irv.type_name} arg_0)')
                 code.append(f'void {symbol}({irv.type_name} arg_0) {{ {var} = arg_0; }}')
+                writes.append(symbol)
 
     resets, call_index = [], 0
     if model.services:
@@ -328,10 +333,16 @@ def generate_typed(model, include_dirs=()):
     description = {'signals': signals, 'columns': recording.columns, 'irv_columns': irv_recording.columns,
                    'schedule': [[event.instance, event.name, event.period, event.offset] for event in model.events],
                    'description': composition_description(model, described, described_irvs)}
+    targets = []
+    if debug:
+        accesses = {}
+        targets = debug_targets(model, accesses, symbols, irv_symbols)
+        instrument(component_headers.values(), accesses)
+        code.extend(RUNTIME.splitlines())
     return ProjectCode(headers, code, fields, groups, events, before_dispatch, assumption_metadata(model),
-                       description, recording.storage + irv_recording.storage)
+                       description, recording.storage + irv_recording.storage, debug=targets)
 
 
-def generate_composition(cfg, path, include_dirs=()):
+def generate_composition(cfg, path, include_dirs=(), debug=False):
     """include_dirs are the folders that extra compiler arguments add to the include path."""
-    return generate_typed(parse_composition(cfg, path), include_dirs)
+    return generate_typed(parse_composition(cfg, path), include_dirs, debug)

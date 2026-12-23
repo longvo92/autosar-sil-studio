@@ -79,11 +79,13 @@ def cmake_quote(value):
     return f'[{equals}[{value}]{equals}]'
 
 
-def generate_code(path, build, policy=None, cflags=(), ldflags=()):
+def generate_code(path, build, policy=None, cflags=(), ldflags=(), debug=False):
     details = {}
     cfg = load_manifest(path, details=details)
     include_dirs = [folder for folder in explicit_paths(cflags) if folder.is_dir()]
-    project = generate_composition(cfg, path, include_dirs) if 'components' in cfg else generate_legacy(cfg, path)
+    check(not debug or 'components' in cfg, 'Debugging needs a composition project')
+    project = (generate_composition(cfg, path, include_dirs, debug) if 'components' in cfg
+               else generate_legacy(cfg, path))
     code, fields = project.code, project.fields
     code[:0] = ['#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)',
                 '#define _CRT_SECURE_NO_WARNINGS', '#endif']
@@ -147,14 +149,18 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=()):
     time = f'{runtime_prefix}time_ms'
     if project.before_dispatch:
         code.append(f'    {project.before_dispatch}({time}, {runtime_prefix}quiet);')
-    for event in project.events:
+    if debug:
+        code.append(f'    sil_debug_begin_tick({time});')
+    for index, event in enumerate(project.events):
         if event.period is None:
             condition = f'{time} == 0'
         elif event.offset:
             condition = f'{time} >= {event.offset}u && ({time} - {event.offset}u) % {event.period}u == 0'
         else:
             condition = f'{time} % {event.period}u == 0'
-        code.append(f'    if ({condition}) {event.symbol}();')
+        # The number of the running event tells a debug build which runnable an RTE access belongs to.
+        call = f'{{ sil_debug_event = {index + 1}u; {event.symbol}(); }}' if debug else f'{event.symbol}();'
+        code.append(f'    if ({condition}) {call}')
     code.append('}')
     code.append(REPLAY_RUNTIME.replace('sil_replay_', runtime_prefix))
     build.mkdir(parents=True, exist_ok=True)
