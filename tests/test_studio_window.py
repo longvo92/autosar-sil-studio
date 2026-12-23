@@ -1898,6 +1898,40 @@ class TestNewProject(WindowCase):
         self.assertEqual(dialog.path, redirected / 'ASW SIL' / 'System' / 'project.json')
         self.assertTrue(dialog.path.is_file())
 
+    def test_the_written_project_moves_to_another_place(self):
+        codegen = codegen_folder(self.root / 'move')
+        documents = self.root / 'move documents'
+        target = self.root / 'another place' / 'deeper' / 'mine.json'
+        target.parent.mkdir(parents=True)
+        window = self.window()
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_DOCUMENTS': str(documents)}):
+            dialog = self.dialog(window, codegen)
+            wait_until(lambda: dialog.pages.currentIndex() == 1)
+        first = dialog.path
+        existing = target.with_name('existing.json')
+        existing.write_text('mine', encoding='utf-8')
+        for answer, message in ((existing, 'never replaced'), (codegen / 'p.json', 'inside the codegen root')):
+            dialog.ask_save = lambda *_, answer=answer: str(answer)
+            dialog.move_button.click()
+            self.assertIn(message, self.messages.pop())
+            self.assertEqual((dialog.path, first.is_file()), (first, True))
+        self.assertEqual(existing.read_text(encoding='utf-8'), 'mine')
+        order = [(entry['instance'], entry['event']) for entry in dialog.entries]
+        row = next(row for row in range(len(order)) if dialog.can_move(row, 1))
+        dialog.schedule.selectRow(row)
+        dialog.down.click()
+        moved = [(entry['instance'], entry['event']) for entry in dialog.entries]
+        self.assertNotEqual(moved, order)
+        dialog.ask_save = lambda *_: str(target)
+        dialog.move_button.click()
+        self.assertFalse(documents.exists(), 'The first place must not keep a second project')
+        self.assertIn(str(target), dialog.answers.text())
+        dialog.action.click()
+        self.assertEqual(dialog.created, target)
+        project = json.loads(target.read_text(encoding='utf-8'))
+        self.assertEqual((target.parent / project['root']).resolve(), codegen.resolve())
+        self.assertEqual([(entry['instance'], entry['event']) for entry in project['schedule']], moved)
+
     def test_nothing_is_written_inside_the_codegen_root(self):
         codegen = codegen_folder(self.root / 'inside')
         window = self.window()

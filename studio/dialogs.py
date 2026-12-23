@@ -104,6 +104,8 @@ class NewProjectDialog(Dialog):
         # The file to write: proposed below Documents, or chosen. _made holds the folders created for it.
         self.place, self._chosen, self._made = None, False, []
         self.path, self._location = None, None
+        # The folders that were made for the written project; they go when it moves to another place.
+        self._own_folders = []
 
         self.pages = Pages()
         self.pages.addWidget(self._first_page())
@@ -206,7 +208,13 @@ class NewProjectDialog(Dialog):
         self.answers = QLabel()
         self.answers.setWordWrap(True)
         self.answers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.answers)
+        row = QHBoxLayout()
+        row.addWidget(self.answers, 1)
+        self.move_button = quiet_button('Change place...')
+        self.move_button.setToolTip('Move the project file to another folder; the order stays as it is here')
+        self.move_button.clicked.connect(self.move_project)
+        row.addWidget(self.move_button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(row)
         return page
 
     def _show_page(self, index):
@@ -293,28 +301,62 @@ class NewProjectDialog(Dialog):
         if creating:
             self._stop()
             self._update()
-        start = self.place or documents_folder() / PROJECTS_FOLDER / 'project.json'
-        folder = next((parent for parent in start.parents if parent.is_dir()), start.parent)
-        answer = self.ask_save('New project file', str(folder / start.name), 'Project files (*.json)')
-        path = Path(answer) if answer else None
-        if path is not None and path.suffix.lower() != '.json':
-            path = path.with_name(path.name + '.json')
-        root = self.root.text().strip()
+        path = self._ask_place(self.place or documents_folder() / PROJECTS_FOLDER / 'project.json')
         if path is None:
             if creating:
                 self.status.setText('Stopped; nothing was written. Press Create to write the project.')
-        elif root and inside(path, root):
-            self.message('The project cannot be written inside the codegen root, because nothing is written into '
-                         'the codegen folders. Choose a place outside it.')
-        elif path.exists():
-            self.message(f'{path} exists already and is never replaced; choose another name.')
         else:
-            self.place, self._chosen = path.resolve(), True
+            self.place, self._chosen = path, True
             self.status.clear()
             self._update()
             if creating:
                 self.create_project()
         self._update()
+
+    def _ask_place(self, start):
+        """A new file outside the codegen root, or None after a cancel or a place that cannot be used."""
+        folder = next((parent for parent in start.parents if parent.is_dir()), start.parent)
+        answer = self.ask_save('New project file', str(folder / start.name), 'Project files (*.json)')
+        if not answer:
+            return None
+        path = Path(answer)
+        if path.suffix.lower() != '.json':
+            path = path.with_name(path.name + '.json')
+        root = self.root.text().strip()
+        if root and inside(path, root):
+            self.message('The project cannot be written inside the codegen root, because nothing is written into '
+                         'the codegen folders. Choose a place outside it.')
+        elif path.exists():
+            self.message(f'{path} exists already and is never replaced; choose another name.')
+        else:
+            return path.resolve()
+        return None
+
+    def move_project(self):
+        """Move the project that this dialog has just written; only its root depends on the place."""
+        from sil_project import relative_root
+
+        path = self._ask_place(self.path)
+        if path is None:
+            return
+        try:
+            project = json.loads(self.path.read_text(encoding='utf-8'))
+            project['root'] = relative_root(Path(self.root.text().strip()).resolve(), path.parent)
+            with path.open('x', encoding='utf-8') as stream:
+                stream.write(json.dumps(project, indent=2) + '\n')
+        except (OSError, ValueError) as exc:
+            self.message(f'Cannot write the project to {path}: {exc}')
+            return
+        try:
+            self.path.unlink()
+            for folder in self._own_folders:
+                folder.rmdir()
+        except OSError:
+            # The folder holds something else by now, or the old file is in use; the new project is complete.
+            pass
+        self.path = self.place = self.created = path
+        self._own_folders = []
+        self._show_place()
 
     # -- the engine -------------------------------------------------------------------
 
@@ -414,7 +456,7 @@ class NewProjectDialog(Dialog):
         elif task == 'list':
             self._take(output)
         else:
-            self._made = []
+            self._own_folders, self._made = self._made, []
             try:
                 self.report = json.loads((Path(self._temp.name) / 'report.json').read_text(encoding='utf-8'))
             except (OSError, ValueError) as exc:
@@ -472,6 +514,12 @@ class NewProjectDialog(Dialog):
         self.action.setText('Use this order')
         self.action.setEnabled(True)
         self.cancel.setText('Close')
+        self._show_place()
+        self._fill_schedule(None)
+        self._show_page(1)
+        self.action.setFocus()
+
+    def _show_place(self):
         lines = [f'Project written: {self.path}']
         if self.report['responses']:
             lines.append('Answered with status 0, because unconnected and without data: '
@@ -480,9 +528,6 @@ class NewProjectDialog(Dialog):
             lines.append('Still need a response (add "responses" to the project, or out. and status. columns): '
                          + ', '.join(name for name, _ in self.report['missing']))
         self.answers.setText('\n'.join(lines))
-        self._fill_schedule(None)
-        self._show_page(1)
-        self.action.setFocus()
 
     def _fill_schedule(self, selected):
         self.schedule.setRowCount(len(self.entries))
