@@ -238,8 +238,7 @@ class TestVerdicts(WindowCase):
         self.assertIs(window.center.currentWidget(), window.scope)
         # The judged signal is plotted first and its box is checked in the list.
         self.assertEqual(window.scope.lane_keys(), [['signal:Out_Value']])
-        checked = [item.checkState(0) for item in window.signals.items['signal:Out_Value']]
-        self.assertEqual(checked, [Qt.CheckState.Checked] * 2)
+        self.assertEqual(window.signals.items['signal:Out_Value'].checkState(0), Qt.CheckState.Checked)
 
         inspector = window.inspector
         inspector.values_section.set_open(True)
@@ -262,11 +261,11 @@ class TestVerdicts(WindowCase):
         window.scope.units.setCurrentIndex(0)
 
         # An enumeration or boolean has texts on its axis.
-        window.signals.items['signal:Out_High'][0].setCheckState(0, Qt.CheckState.Checked)
+        window.signals.items['signal:Out_High'].setCheckState(0, Qt.CheckState.Checked)
         axis = window.scope.lanes[1].axis
         self.assertEqual(axis.tickStrings([0, 1], 1, 1), ['FALSE', 'TRUE'])
         self.assertEqual(axis.tickValues(-0.5, 1.5, 100), [(1.0, [0, 1])])
-        window.signals.items['signal:Out_High'][0].setCheckState(0, Qt.CheckState.Unchecked)
+        window.signals.items['signal:Out_High'].setCheckState(0, Qt.CheckState.Unchecked)
         self.assertEqual(window.scope.lane_keys(), [['signal:Out_Value']])
         window.scope.remove_column('signal:Out_Value')
         self.assertTrue(window.scope.empty.isVisible())
@@ -278,9 +277,10 @@ class TestVerdicts(WindowCase):
         window.signals.search.setText('twice')
         self.assertEqual(window.signals.visible_keys(), ['signal:Out_Twice'])
         window.signals.search.setText('')
-        window.signals.marked_only.setChecked(True)
-        self.assertEqual(window.signals.visible_keys(), [])
-        window.signals.marked_only.setChecked(False)
+        # Nothing differs, so there is nothing to filter for.
+        different = window.signals.buttons['different']
+        self.assertFalse(different.isEnabled())
+        self.assertIn('no signal differs', different.toolTip())
 
     def test_fail_jump_to_the_mismatch_and_outdated(self):
         from PySide6.QtCore import Qt
@@ -301,9 +301,9 @@ class TestVerdicts(WindowCase):
                          'At 250 ms Out_Value is 2.6, expected 99.9; written by ctrl.')
         self.assertEqual(window.mismatches.table.rowCount(), 1)
         self.assertEqual(window.mismatches.table.item(0, 2).text(), '250 ms')
-        window.signals.marked_only.setChecked(True)
+        window.signals.set_mode('different')
         self.assertEqual(window.signals.visible_keys(), ['signal:Out_Value'])
-        window.signals.marked_only.setChecked(False)
+        window.signals.set_mode('all')
 
         window.scope.remove_column('signal:Out_Value')
         window.scope.set_cursor(3)
@@ -498,7 +498,7 @@ class TestVerdicts(WindowCase):
             self.assertEqual((opened, self.messages), ([], []))
 
             # What is shown is what is debugged: after repeated clicks on the current signal of the tree,
-            tree, item = window.signals.tree, window.signals.items['signal:Out_Twice'][0]
+            tree, item = window.signals.tree, window.signals.items['signal:Out_Twice']
             tree.scrollToItem(item)
             for _ in range(2):
                 QTest.mouseClick(tree.viewport(), left, pos=tree.visualItemRect(item).center())
@@ -753,7 +753,7 @@ class TestViews(WindowCase):
         scope.merge(1, 0)
 
         # Connections: the writer in the middle, a click on a neighbor makes it the center.
-        window.tabs.setCurrentWidget(window.connections)
+        window.open_details('connections')
         settle()
         view = window.connections
         window.select('signal:Out_Value')
@@ -808,13 +808,15 @@ class TestViews(WindowCase):
         self.run_scenario(window)
         self.assertEqual((scope.lane_keys(), scope.x_range, scope.cursor, scope.physical),
                          (lanes, (100, 200), 12, False))
+        # In_Value was only clicked in the drawing: a preview is not stored with the view.
+        self.assertEqual((scope.preview, lanes[-1]), ('signal:In_Value', ['signal:In_Value']))
         window.close()
         again = self.window()
         again.open_project(project)
         self.assert_state(again, 'NOT RUN')
         self.run_scenario(again)
         self.assertEqual((again.scope.lane_keys(), again.scope.x_range, again.scope.cursor, again.scope.physical),
-                         (lanes, (100, 200), 12, False))
+                         (lanes[:-1], (100, 200), 12, False))
         self.assertEqual(again.scenario().name, 'good.csv')
 
     def test_log_picture_elements(self):
@@ -892,8 +894,10 @@ class TestScreens(WindowCase):
     """Start and ready screen, recent projects, drop and the layout of the docks."""
 
     def assert_docks(self, window, visible):
-        for dock in (window.signal_dock, window.inspector_dock, window.bottom_dock):
+        for dock in (window.signal_dock, window.inspector_dock):
             self.assertEqual(dock.isVisible(), visible, dock.objectName())
+        self.assertEqual(window.details_bar.isVisible(), visible)
+        self.assertFalse(window.bottom_dock.isVisible())
 
     def test_docks_and_verdict_bar_belong_to_their_screens(self):
         from PySide6.QtCore import Qt
@@ -2165,6 +2169,361 @@ class TestNewLog(WindowCase):
         self.assertIsNone(dialog.created)
         self.assertEqual(sorted(path.name for path in project.parent.glob('*.json')),
                          ['newer.json', 'old.json', 'project.json'])
+
+
+class TestSignalListAndDetails(WindowCase):
+    """The signal list, the preview lane and the bottom area, with hand-made results."""
+
+    def shown(self, name, make=None, home=None):
+        from studio.model import Run
+        from tests.test_studio_model import hand_made
+
+        project = self.root / name / 'project.json'
+        if not project.is_file():
+            write_project(project.parent)
+        window = self.window()
+        window.open_project(project)
+        with tempfile.TemporaryDirectory() as folder:
+            run = Run.load((make or hand_made)(folder))
+        window.show_run(run, {'scenario': window.scenario(), 'settings': window._settings_key()})
+        settle()
+        return window
+
+    def click(self, window, key, box=False):
+        """Click the name, or the check box, of a signal in the list."""
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        tree, item = window.signals.tree, window.signals.items[key]
+        parent = item.parent()
+        while parent is not None:
+            parent.setExpanded(True)
+            parent = parent.parent()
+        tree.scrollToItem(item)
+        settle()
+        rect = tree.visualItemRect(item)
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton,
+                         pos=QPoint(rect.left() + 9, rect.center().y()) if box else rect.center())
+        settle()
+
+    def lanes(self, window):
+        """The lanes without their prefix; the preview has a star."""
+        preview = window.scope.preview
+        return [[key.partition(':')[2] + ('*' if key == preview else '') for key in lane]
+                for lane in window.scope.lane_keys()]
+
+    def test_every_signal_once_under_its_writer(self):
+        window = self.shown('list once')
+        tree = window.signals.tree
+
+        def walk(item, path):
+            key = item.data(0, 0x100)
+            if key:
+                yield path, key
+            for index in range(item.childCount()):
+                yield from walk(item.child(index), (*path, item.text(0)))
+
+        entries = [entry for index in range(tree.topLevelItemCount()) for entry in walk(tree.topLevelItem(index), ())]
+        self.assertEqual(sorted(key for _, key in entries), sorted(column.key for column in window.run_data.columns))
+        self.assertEqual(tree.topLevelItem(0).text(0), 'Scenario inputs')
+        places = {key: path for path, key in entries}
+        # Torque is written by ctrl and read by sink: it stands under ctrl alone.
+        self.assertEqual(places['signal:Torque'], ('ctrl',))
+        self.assertEqual(places['signal:Speed'], ('Scenario inputs',))
+        self.assertEqual(places['irv:ctrl.State'], ('ctrl', 'IRVs'))
+        ctrl = tree.topLevelItem(1)
+        closed = {ctrl.child(index).text(0): ctrl.child(index).isExpanded() for index in range(ctrl.childCount())
+                  if ctrl.child(index).childCount()}
+        self.assertEqual(closed, {'IRVs': False, 'Calls': False})
+        torque = window.signals.items['signal:Torque']
+        self.assertEqual(torque.text(0), 'Torque')
+        self.assertIn('mismatch: differs', torque.toolTip(0))
+        self.assertFalse(torque.icon(0).isNull())
+
+    def test_long_names_can_be_told_apart_in_both_lists(self):
+        output = {}
+
+        def make(folder):
+            path, output['key'] = forty_inputs(folder)
+            return path
+
+        window = self.shown('names', make)
+        items = [item for key, item in window.signals.items.items() if 'Sensor' in key]
+        self.assertEqual(len(items), 38)
+        shown = [item.text(0) for item in items]
+        self.assertEqual(len(set(shown)), 38, shown[:5])
+        metrics, tree = window.signals.tree.fontMetrics(), window.signals.tree
+        for item in items:
+            self.assertIn('\u2026', item.text(0))
+            self.assertLessEqual(metrics.horizontalAdvance(item.text(0)), tree.visualItemRect(item).width() or 10000)
+            self.assertIn('R_DoorLeftFront_WindowPosition_Sensor', item.toolTip(0))
+        window.select(output['key'])
+        settle()
+        table = window.inspector.list
+        names = [table.item(row, 0) for row in range(1, table.rowCount())]
+        self.assertEqual(len({item.text() for item in names}), len(names), [item.text() for item in names[:5]])
+        self.assertTrue(all(item.toolTip().startswith('R_') for item in names))
+
+    def test_search_finds_words_of_signals_and_components(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        output = {}
+
+        def make(folder):
+            path, output['key'] = forty_inputs(folder)
+            return path
+
+        window = self.shown('search', make)
+        search, listed = window.signals.search, window.signals.visible_keys
+        window.activateWindow()
+        QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(search.hasFocus())
+        # Several words in any order, against the full name although the list shows a shortened one.
+        QTest.keyClicks(search, 'filtered sensor07')
+        self.assertEqual(listed(), ['signal:R_DoorLeftFront_WindowPosition_Sensor07_DE_FilteredRawValue'])
+        search.setText('antipinch protection movement')
+        self.assertEqual(listed(), [output['key']])
+        # A component name finds what it writes and what it reads from the scenario.
+        search.setText('doorcontrol')
+        self.assertEqual(len(listed()), 41)
+        search.setText('ratio supply')
+        QTest.keyClick(search, Qt.Key.Key_Return)
+        key = 'signal:R_Ratio_DE_SupplyVoltageRatio'
+        self.assertEqual((window.inspector.target, window.scope.preview), (('column', key), key))
+        QTest.keyClick(search, Qt.Key.Key_Escape)
+        self.assertEqual((search.text(), len(listed())), ('', 41))
+
+    def test_filters_leave_the_selection_alone(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        window = self.shown('filters')
+        buttons = window.signals.buttons
+        self.assertEqual(buttons['different'].text(), 'Different (2)')
+        window.select('signal:Speed')
+        for name, expected in (('different', ['signal:Torque', 'signal:Mode']),
+                               ('scope', ['signal:Torque', 'signal:Mode']), ('all', None)):
+            QTest.mouseClick(buttons[name], Qt.MouseButton.LeftButton)
+            self.assertEqual([other for other, button in buttons.items() if button.isChecked()], [name])
+            if expected:
+                self.assertEqual(window.signals.visible_keys(), expected)
+            self.assertEqual(window.inspector.target, ('column', 'signal:Speed'))
+        QTest.mouseClick(buttons['scope'], Qt.MouseButton.LeftButton)
+        window.follow('signal:Speed')
+        self.assertIn('signal:Speed', window.signals.visible_keys())
+
+    def test_a_click_previews_and_the_box_pins(self):
+        from PySide6.QtCore import QMimeData, Qt
+        from studio.scope import KEYS_MIME
+
+        window = self.shown('preview')
+        scope, items = window.scope, window.signals.items
+        start = [['Torque'], ['Mode']]
+        self.assertEqual(self.lanes(window), start)
+
+        self.click(window, 'signal:Speed')
+        self.assertEqual(self.lanes(window), [*start, ['Speed*']])
+        self.assertIn('preview', scope.lanes[-1].legend_text)
+        self.assertNotIn('preview', scope.lanes[0].legend_text)
+        self.assertEqual(items['signal:Speed'].checkState(0), Qt.CheckState.PartiallyChecked)
+        self.assertEqual(window.inspector.target, ('column', 'signal:Speed'))
+        # The next click takes the place of the preview; walking the list does not add lanes.
+        self.click(window, 'irv:ctrl.State')
+        self.assertEqual(self.lanes(window), [*start, ['ctrl.State*']])
+        self.assertEqual(items['signal:Speed'].checkState(0), Qt.CheckState.Unchecked)
+        self.click(window, 'irv:ctrl.State', box=True)
+        self.assertEqual(self.lanes(window), [*start, ['ctrl.State']])
+        self.assertEqual(items['irv:ctrl.State'].checkState(0), Qt.CheckState.Checked)
+        self.assertNotIn('preview', scope.lanes[-1].legend_text)
+        # The box neither selects nor shows.
+        self.click(window, 'signal:Speed', box=True)
+        self.assertEqual(self.lanes(window), [*start, ['ctrl.State'], ['Speed']])
+        self.assertEqual(window.inspector.target, ('column', 'irv:ctrl.State'))
+        self.click(window, 'signal:Speed', box=True)
+        self.assertEqual(self.lanes(window), [*start, ['ctrl.State']])
+        self.click(window, 'signal:Speed')
+        # A click on what is pinned adds nothing and leaves the preview.
+        self.click(window, 'irv:ctrl.State')
+        self.assertEqual(self.lanes(window), [*start, ['ctrl.State'], ['Speed*']])
+        self.click(window, 'irv:ctrl.State', box=True)
+        self.assertEqual(self.lanes(window), [*start, ['Speed*']])
+        # Following an input in the inspector uses the same lane.
+        window.follow('signal:Torque')
+        window.inspector.followed.emit('irv:ctrl.State')
+        self.assertEqual(self.lanes(window), [*start, ['ctrl.State*']])
+        # A pinned signal goes above the preview, which stays last.
+        scope.add_column('signal:Speed')
+        self.assertEqual(self.lanes(window), [*start, ['Speed'], ['ctrl.State*']])
+        scope.remove_column('signal:Speed')
+
+        # Dragging keeps it, from the list or as a lane.
+        data = QMimeData()
+        data.setData(KEYS_MIME, json.dumps(['irv:ctrl.State']).encode())
+        scope.drop(data, 0)
+        self.assertEqual((self.lanes(window), scope.preview), ([['Torque', 'ctrl.State'], ['Mode']], None))
+        window.follow('signal:Speed')
+        scope.move_lane(2, -2)
+        self.assertEqual((self.lanes(window)[0], scope.preview), (['Speed'], None))
+
+    def test_the_preview_is_not_stored_as_part_of_the_view(self):
+        window = self.shown('stored preview')
+        window.follow('signal:Speed')
+        # A new result of the same project keeps it.
+        window.show_run(window.run_data, window.run_context)
+        settle()
+        self.assertEqual(self.lanes(window), [['Torque'], ['Mode'], ['Speed*']])
+        window.close()
+        window = self.shown('stored preview')
+        self.assertEqual(self.lanes(window), [['Torque'], ['Mode']])
+
+    def test_the_highlight_follows_the_inspector(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        window = self.shown('highlight')
+        tree, items = window.signals.tree, window.signals.items
+
+        def marked():
+            return [key for key, item in items.items() if item.isSelected()]
+
+        self.assertEqual((marked(), tree.currentItem()), (['signal:Torque'], items['signal:Torque']))
+        QTest.mouseClick(window.verdict.action_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(marked(), ['signal:Mode'])
+        window.follow('irv:ctrl.State')
+        self.assertEqual(marked(), ['irv:ctrl.State'])
+        self.assertTrue(items['irv:ctrl.State'].parent().isExpanded())
+        QTest.mouseClick(window.inspector.back, Qt.MouseButton.LeftButton)
+        self.assertEqual(marked(), ['signal:Mode'])
+        QTest.mouseClick(window.inspector.forward, Qt.MouseButton.LeftButton)
+        self.assertEqual(marked(), ['irv:ctrl.State'])
+        window.inspector.show_component('sink')
+        self.assertEqual(marked(), [])
+
+        # A click in the list leaves the list where it is, also for an item that is only partly in view.
+        window.close()
+        window = self.shown('highlight long', lambda folder: forty_inputs(folder)[0])
+        tree, items = window.signals.tree, window.signals.items
+        bar = tree.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        bar.setValue(0)
+        settle()
+        low = max((item for item in items.values() if tree.visualItemRect(item).top() < tree.viewport().height()),
+                  key=lambda item: tree.visualItemRect(item).top())
+        key = next(key for key, item in items.items() if item is low)
+        other = 'signal:R_Ratio_DE_SupplyVoltageRatio'
+        rect = tree.visualItemRect(low)
+        # On the name, in the part that is in view.
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton,
+                         pos=QPoint(rect.center().x(), min(rect.center().y(), tree.viewport().height() - 2)))
+        settle()
+        self.assertEqual((bar.value(), window.inspector.target), (0, ('column', key)))
+        # Chosen elsewhere, the list moves to it.
+        window.select(other)
+        self.assertGreater(bar.value(), 0)
+        window.select(key)
+        self.assertGreaterEqual(tree.visualItemRect(low).top(), 0)
+        self.assertLessEqual(tree.visualItemRect(low).bottom(), tree.viewport().height())
+
+    def test_the_bottom_area_opens_when_asked_and_is_remembered(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        left, ctrl = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(self.root / 'details home')}):
+            window = self.shown('details')
+            dock, buttons = window.bottom_dock, window.detail_buttons
+
+            def state():
+                return None if dock.isHidden() else next(name for name, widget in window.details.items()
+                                                         if window.tabs.currentWidget() is widget)
+
+            # Closed also after a FAIL; the bar says how much there is.
+            self.assertEqual((window.verdict.state, state()), ('FAIL', None))
+            self.assertTrue(window.details_bar.isVisible())
+            self.assertEqual([button.text() for button in buttons.values()],
+                             ['Differences (2)', 'Connections', 'Assumptions (1)', 'Log'])
+            QTest.mouseClick(buttons['connections'], left)
+            self.assertEqual((state(), buttons['connections'].isChecked()), ('connections', True))
+            QTest.mouseClick(buttons['differences'], left)
+            self.assertEqual(state(), 'differences')
+            QTest.mouseClick(buttons['differences'], left)
+            self.assertEqual((state(), buttons['differences'].isChecked()), (None, False))
+            QTest.mouseClick(window.verdict.assumptions_button, left)
+            self.assertEqual(state(), 'assumptions')
+            window.show_log()
+            self.assertEqual(state(), 'log')
+
+            # The keyboard: Ctrl+1 to 4, Space on a button of the bar, and Escape from inside.
+            window.activateWindow()
+            QTest.keyClick(window, Qt.Key.Key_3, ctrl)
+            self.assertEqual(state(), 'assumptions')
+            window.assumptions.list.setFocus()
+            QTest.keyClick(window.assumptions.list, Qt.Key.Key_Escape)
+            self.assertIsNone(state())
+            self.assertTrue(buttons['assumptions'].hasFocus())
+            QTest.keyClick(buttons['assumptions'], Qt.Key.Key_Space)
+            self.assertEqual(state(), 'assumptions')
+            QTest.keyClick(window, Qt.Key.Key_1, ctrl)
+            self.assertEqual(state(), 'differences')
+            window.close()
+
+            # Another project, another window: it was left open on the differences.
+            window = self.shown('details two')
+            dock, buttons = window.bottom_dock, window.detail_buttons
+            self.assertEqual(state(), 'differences')
+
+            def passed(folder):
+                return forty_inputs(folder)[0]
+
+            # A result without differences has no tab for them; the choice stays for the next one that has.
+            window.close()
+            window = self.shown('details none', passed)
+            dock, buttons = window.bottom_dock, window.detail_buttons
+            self.assertIsNone(state())
+            self.assertFalse(buttons['differences'].isVisible())
+            QTest.keyClick(window, Qt.Key.Key_1, ctrl)
+            self.assertIsNone(state())
+            QTest.mouseClick(buttons['log'], left)
+            QTest.mouseClick(buttons['log'], left)
+            window.close()
+            window = self.shown('details two')
+            dock = window.bottom_dock
+            self.assertIsNone(state())
+
+    def test_help_names_the_buttons_and_shortcuts_of_the_window(self):
+        from PySide6.QtGui import QAction, QKeySequence, QShortcut
+        from PySide6.QtWidgets import QAbstractButton
+        from studio.dialogs import HELP, LogScenarioDialog, NewProjectDialog
+
+        def plain(text):
+            text = re.sub(r' \([^)]*\)$', '', text.replace('&', '').replace('\u25be', '').strip())
+            return text.replace('...', '').strip()
+
+        window = self.shown('help')
+        window.inspector.tick_section.set_open(True)
+        project = window.project
+        widgets = [window, NewProjectDialog(window), LogScenarioDialog(project, window)]
+        for dialog in widgets[1:]:
+            self.addCleanup(dialog.close)
+        window.project_menu.aboutToShow.emit()
+        window.compare_menu.aboutToShow.emit()
+        names = {plain(item.text()) for widget in widgets
+                 for kind in (QAbstractButton, QAction) for item in widget.findChildren(kind)}
+        # Texts that a button takes only in a state of its own.
+        names |= {plain(window._run_again()[0]), plain(widgets[1].action.text()), 'Use this order', 'Stop'}
+        named = [plain(name) for name in re.findall(r'<b>(.*?)</b>', HELP)]
+        self.assertGreater(len(named), 15)
+        self.assertEqual([name for name in named if name not in names], [])
+        self.assertIn("'Use this order'", (ROOT / 'studio' / 'dialogs.py').read_text(encoding='utf-8'))
+
+        table = HELP.split('<h2>Shortcuts</h2>')[1]
+        listed = {QKeySequence(keys).toString() for cell in re.findall(r'<tr><td>(.*?)</td>', table)
+                  for keys in cell.split(' / ')}
+        bound = {action.shortcut().toString() for action in window.actions() if not action.shortcut().isEmpty()}
+        bound |= {shortcut.key().toString() for shortcut in window.findChildren(QShortcut)}
+        self.assertEqual(listed - bound, set(), 'Help names a shortcut that the window does not have')
+        self.assertEqual(bound - listed, set(), 'The window has a shortcut that Help does not name')
 
 
 class TestDialogs(WindowCase):

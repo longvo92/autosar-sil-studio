@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QLayout, 
                                QVBoxLayout, QWidget)
 
 from studio.model import CHANGE, MISMATCH, number_text
+from studio.names import shorten
 
 
 HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A')
@@ -122,6 +123,8 @@ class FitTable(QTableWidget):
         self.setHorizontalHeaderLabels(headers)
         self.flexible, self.least = tuple(flexible), least
         self.preferred, self.lowest = preferred, lowest
+        # {row: full name} of the rows whose first cell shows a name, shortened so that they can be told apart.
+        self.names, self._shortened = {}, None
         # The widest of every column so far, so that the columns stand still while the cursor moves.
         self._widest, self._tallest, self._fitting = {}, 0, False
         self._wrapped = Wrapped(self)
@@ -179,6 +182,7 @@ class FitTable(QTableWidget):
             widths[column] = widths.get(column, 0) + share
         for column, width in widths.items():
             header.resizeSection(column, width)
+        self._shorten(widths, metrics)
         narrow = [column for column in need if widths[column] < need[column]]
         for column in range(self.columnCount()):
             self.setItemDelegateForColumn(column, self._wrapped if column in narrow else None)
@@ -193,6 +197,22 @@ class FitTable(QTableWidget):
             self.setRowHeight(row, height)
         self._limit_height()
         self._fitting = False
+
+    def set_names(self, names):
+        self.names, self._shortened = dict(names), None
+
+    def _shorten(self, widths, metrics):
+        if not self.names:
+            return
+        rows = list(self.names)
+        width = sum(widths.get(column, 0) for column in range(self.columnSpan(rows[0], 0))) - 2 * PAD
+        if width == self._shortened:
+            return
+        self._shortened = width
+        for row, text in zip(rows, shorten(list(self.names.values()), width, metrics.horizontalAdvance)):
+            item = self.item(row, 0)
+            if item is not None:
+                item.setText(text)
 
     def _header_height(self):
         header = self.horizontalHeader()
@@ -248,6 +268,7 @@ class AllValues(QWidget):
         self.keys, self._listed = [], None
         self.table.clearSpans()
         self.table.setRowCount(0)
+        self.table.set_names({})
         self.table.reset_widths()
 
     def update_values(self, scope):
@@ -259,7 +280,8 @@ class AllValues(QWidget):
         colors = {key: color for lane in scope.lanes for key, color in lane.colors.items()}
         tick, other = scope.cursor, scope.second
         listed = [column.key for column in columns], scope.physical, other is None
-        if listed != self._listed:
+        rebuilt = listed != self._listed
+        if rebuilt:
             self.clear()
             self._listed = listed
             self.table.setRowCount(2 * len(columns))
@@ -272,9 +294,10 @@ class AllValues(QWidget):
                  AT_B: other is not None, DELTA: other is not None}
         for position, column in enumerate(columns):
             sample = run.sample(column, tick)
-            name = column.label + (f' [{column.unit}]' if column.unit else '')
-            fill(self.table, 2 * position, 0, name, foreground=colors.get(column.key),
-                 tooltip=f'{column.name}' + (f'\nwritten by {column.writer}' if column.writer else ''))
+            if rebuilt:
+                name = column.label + (f' [{column.unit}]' if column.unit else '')
+                fill(self.table, 2 * position, 0, name, foreground=colors.get(column.key),
+                     tooltip=f'{column.name}' + (f'\nwritten by {column.writer}' if column.writer else ''))
             row = 2 * position + 1
             mark = next((color for kind, color in ((MISMATCH, MISMATCH_COLOR), (CHANGE, CHANGE_COLOR))
                          if tick in run.marked_ticks(column, kind)), None)
@@ -306,6 +329,9 @@ class AllValues(QWidget):
                 fill(self.table, row, DELTA, number_text(delta), align_right=True)
         for index, visible in shown.items():
             self.table.setColumnHidden(index, not visible)
+        if rebuilt:
+            self.table.set_names({2 * position: self.table.item(2 * position, 0).text()
+                                  for position in range(len(columns))})
         self.table.fit()
 
 

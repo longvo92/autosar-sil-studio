@@ -440,7 +440,8 @@ class Inspector(QWidget):
             rows.append((title if columns else f'{title}: none', None))
             rows.extend((None, column) for column in columns)
         structure = self.target, [(title, column and column.key) for title, column in rows]
-        if structure != self._structure:
+        rebuilt = structure != self._structure
+        if rebuilt:
             self._build_list(rows)
             self._structure = structure
         self._rows = rows
@@ -455,11 +456,14 @@ class Inspector(QWidget):
                       'external input' if column.kind == 'signal' else '')
             tooltip = '\n'.join(filter(None, (column.name, source, column.unit and f'unit {column.unit}')))
             color = CHANGE_COLOR if changed else None
-            fill(self.list, row, 0, column.label, tooltip=tooltip)
+            if rebuilt:
+                fill(self.list, row, 0, column.label, tooltip=tooltip)
             fill(self.list, row, 1, now, align_right=True, color=color)
             fill(self.list, row, 2, before, align_right=True)
             fill(self.list, row, 3, 'changed' if changed else '', color=color)
         self.list.setVisible(bool(rows))
+        if rebuilt:
+            self.list.set_names({row: column.label for row, (_, column) in enumerate(rows) if column is not None})
         self.list.fit()
         self._show_readers()
 
@@ -480,6 +484,7 @@ class Inspector(QWidget):
         focused = self.list.hasFocus()
         self.list.clearSpans()
         self.list.setRowCount(0)
+        self.list.set_names({})
         self.list.setRowCount(len(rows))
         self.list.reset_widths()
         # The word appears with the cursor; the column has its width before that.

@@ -214,16 +214,17 @@ class TestModel(unittest.TestCase):
                          {'sink': ['Torque'], None: ['Mode']})
         self.assertEqual(list(run.consumers(None)), ['ctrl'])
 
-    def test_tree_by_component(self):
+    def test_tree_holds_every_signal_once_under_its_writer(self):
         tree = {title: {group: [item.name for item in columns] for group, columns in groups}
                 for title, groups in self.run_data.tree()}
-        self.assertEqual(tree['ctrl']['Inputs'], ['Speed'])
-        self.assertEqual(tree['ctrl']['Outputs'], ['Torque', 'Mode'])
+        self.assertEqual([title for title, _ in self.run_data.tree()], ['Scenario inputs', 'ctrl', 'Logged only'])
+        self.assertEqual(tree['Scenario inputs'], {'': ['Speed'], 'Stub responses': ['status.report']})
+        self.assertEqual(tree['ctrl'][''], ['Torque', 'Mode'])
         self.assertEqual(tree['ctrl']['IRVs'], ['ctrl.State'])
         self.assertEqual(len(tree['ctrl']['Calls']), 4)
-        self.assertEqual(tree['sink'], {'Inputs': ['Torque']})
-        self.assertEqual(tree['Stub responses'][''], ['status.report'])
-        self.assertEqual(tree['Logged only'][''], ['Ecu_Only'])
+        self.assertEqual(tree['Logged only'], {'': ['Ecu_Only']})
+        keys = [column.key for _, groups in self.run_data.tree() for _, columns in groups for column in columns]
+        self.assertEqual(sorted(keys), sorted(column.key for column in self.run_data.columns))
 
     def test_export_csv(self):
         from studio.session import export_csv
@@ -543,6 +544,29 @@ class TestSession(unittest.TestCase):
         self.assertEqual(propose_scenario_name(folder, 'night'), 'night')
         (folder / 'drive 2.json').write_text('{}', encoding='utf-8')
         self.assertEqual(propose_scenario_name(folder, 'drive'), 'drive 3')
+
+    def test_shortened_names_can_be_told_apart(self):
+        from studio.names import shorten
+
+        sensors = [f'R_DoorLeftFront_WindowPosition_Sensor{index:02}_DE_FilteredRawValue' for index in range(38)]
+        ports = ['P_Sensor_DE_SensorValue', 'P_Sensor_DE_SensorValid', 'P_SensorDrive_DE_Torque',
+                 'P_SensorThermal_DE_Temperature', 'P_SensorThermal_DE_FanDemand', 'P_SensorBattery_DE_Voltage',
+                 'SensorAdapter_P_SensorVehicle_DE_Speed', 'SensorAdapter_P_SensorVehicle_DE_Acceleration']
+        for names in (sensors, ports, ['a_1_b', 'a_2_b'], ['Speed', 'Speed_Raw', 'Speed']):
+            for width in (16, 24, 40, 100):
+                with self.subTest(first=names[0], width=width):
+                    shown = shorten(names, width)
+                    self.assertEqual(len(shown), len(names))
+                    self.assertTrue(all(len(text) <= max(width, 1) for text in shown), shown)
+                    self.assertEqual(len(set(shown)), len(set(names)), shown)
+        # A name that fits is shown as it is; the word in which a name differs stays.
+        self.assertEqual(shorten(['Torque', 'Mode'], 10), ['Torque', 'Mode'])
+        self.assertIn('Sensor07', shorten(sensors, 24)[7])
+        self.assertTrue(shorten(ports, 24)[3].endswith('Temperature'), shorten(ports, 24)[3])
+        # Widths can be in another unit, and too little room is no error.
+        self.assertTrue(all(len(text) * 7 <= 120 for text in shorten(ports, 120, lambda text: 7 * len(text))))
+        self.assertEqual(len(shorten(ports, 0)), len(ports))
+        self.assertEqual(shorten([], 10), [])
 
     def test_phase_of_a_run(self):
         from studio.session import elapsed_text, run_phase

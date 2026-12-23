@@ -245,6 +245,9 @@ class Scope(QWidget):
         super().__init__(parent)
         self.run_data = None
         self.lanes = []
+        # The signal that was only clicked: it has a lane of its own, the last one, until the next click or until it
+        # is pinned. None if there is none.
+        self.preview = None
         self.x_range = (0.0, 1.0)
         self.cursor, self.second = 0, None
         self.physical = True
@@ -332,6 +335,7 @@ class Scope(QWidget):
         """Show a result with lanes given as lists of column keys; unknown keys are left out."""
         self.run_data = run
         self.lanes = []
+        self.preview = None
         self.cursor = int(min(max(cursor, 0), run.ticks - 1)) if run else 0
         self.second = None
         self.second_button.blockSignals(True)
@@ -358,25 +362,60 @@ class Scope(QWidget):
                      if any(column.key == key for column in lane.columns)), None)
 
     def add_column(self, key, lane=None, at_top=False):
-        """Add one column as its own lane, or into the lane with the given position."""
+        """Pin one column: as its own lane, or into the lane with the given position."""
+        if key == self.preview and lane is None:
+            self.pin()
+            return
         if self.run_data is None or key not in self.run_data.by_key or self.lane_of(key) is not None:
             return
         column = self.run_data.by_key[key]
         content = [list(item.columns) for item in self.lanes]
         ranges = [item.y_range for item in self.lanes]
         if lane is None:
-            content.insert(0 if at_top else len(content), [column])
-            ranges.insert(0 if at_top else len(ranges), None)
+            # Before the preview, which stays the last lane.
+            position = 0 if at_top else len(content) - (self.preview is not None)
+            content.insert(position, [column])
+            ranges.insert(position, None)
         else:
+            self._pin_if_held(lane)
             content[lane].append(column)
             ranges[lane] = None
         self._rebuild(content, ranges)
 
+    def show_preview(self, key):
+        """Plot a column for a look: in the one preview lane, which the next call replaces."""
+        if self.run_data is None or key not in self.run_data.by_key or self.lane_of(key) is not None:
+            return
+        previous, self.preview = self.preview, key
+        # The other lanes stay as they are; only the last one is exchanged.
+        if previous is not None:
+            lane = self.lanes.pop()
+            lane.box.lane = None
+            self.view.ci.removeItem(lane.plot)
+            lane.plot.deleteLater()
+        self._add_lane([self.run_data.by_key[key]], None)
+        self._arrange()
+
+    def pin(self):
+        """Keep the preview."""
+        if self.preview is not None:
+            self.preview = None
+            self._rebuild([list(lane.columns) for lane in self.lanes], [lane.y_range for lane in self.lanes])
+
+    def _pin_if_held(self, *positions):
+        """Changing a lane that holds the preview keeps it."""
+        if any(column.key == self.preview for position in positions if 0 <= position < len(self.lanes)
+               for column in self.lanes[position].columns):
+            self.preview = None
+
     def remove_column(self, key):
+        if key == self.preview:
+            self.preview = None
         content = [[column for column in lane.columns if column.key != key] for lane in self.lanes]
         self._rebuild(content, [lane.y_range for lane in self.lanes])
 
     def remove_lane(self, index):
+        self._pin_if_held(index)
         content = [list(lane.columns) for lane in self.lanes]
         ranges = [lane.y_range for lane in self.lanes]
         del content[index], ranges[index]
@@ -386,6 +425,7 @@ class Scope(QWidget):
         """Put the signals of one lane into another one."""
         if source == target or source is None or target is None:
             return
+        self._pin_if_held(source, target)
         content = [list(lane.columns) for lane in self.lanes]
         ranges = [lane.y_range for lane in self.lanes]
         content[target] += content[source]
@@ -405,6 +445,8 @@ class Scope(QWidget):
         target = index + delta
         if not 0 <= target < len(self.lanes):
             return
+        # Moving the preview, or a lane below it, would leave it elsewhere than at the end.
+        self._pin_if_held(index, target)
         content = [list(lane.columns) for lane in self.lanes]
         ranges = [lane.y_range for lane in self.lanes]
         content.insert(target, content.pop(index))
@@ -421,6 +463,9 @@ class Scope(QWidget):
                 self.merge(source, target)
         elif data.hasFormat(KEYS_MIME):
             for key in json.loads(bytes(data.data(KEYS_MIME)).decode()):
+                # Dragging the preview onto the scope keeps it.
+                if key == self.preview:
+                    self.pin()
                 current = self.lane_of(key)
                 if current is not None:
                     if target is None or current == target:
@@ -435,6 +480,8 @@ class Scope(QWidget):
     def lane_menu(self, lane, position):
         index = self.lanes.index(lane)
         menu = QMenu(self)
+        if any(column.key == self.preview for column in lane.columns):
+            menu.addAction('Keep in the scope', self.pin)
         menu.addAction('Move up', lambda: self.move_lane(index, -1)).setEnabled(index > 0)
         menu.addAction('Move down', lambda: self.move_lane(index, 1)).setEnabled(index < len(self.lanes) - 1)
         menu.addAction('Merge into the lane above', lambda: self.merge(index, index - 1)).setEnabled(index > 0)
@@ -454,14 +501,20 @@ class Scope(QWidget):
             lane.box.lane = None
             lane.plot.deleteLater()
         self.lanes = []
-        run = self.run_data
         for columns, y_range in zip(content, ranges):
-            if not columns:
-                continue
-            lane = Lane(self, len(self.lanes), columns, y_range)
-            self.view.ci.addItem(lane.plot, row=len(self.lanes), col=0)
-            self.lanes.append(lane)
-            self._fill(lane)
+            if columns:
+                self._add_lane(columns, y_range)
+        self._arrange()
+
+    def _add_lane(self, columns, y_range):
+        lane = Lane(self, len(self.lanes), columns, y_range)
+        self.view.ci.addItem(lane.plot, row=len(self.lanes), col=0)
+        self.lanes.append(lane)
+        self._fill(lane)
+
+    def _arrange(self):
+        """Size the view for its lanes and draw them."""
+        run = self.run_data
         self.view.setMinimumHeight(len(self.lanes) * MIN_LANE_HEIGHT)
         # The whole widget is hidden without lanes: a hidden axis would give up its width and lose the alignment.
         self.ruler.setVisible(run is not None and bool(self.lanes))
@@ -549,6 +602,10 @@ class Scope(QWidget):
             keys.append('points: logged')
         if keys:
             parts.append(f'<span style="color:#5c5c59">{", ".join(keys)}</span>')
+        if any(column.key == self.preview for column in lane.columns):
+            # The word comes first, so that a long name cannot push it out of the lane.
+            parts.insert(0, '<span style="color:#8a5200;font-weight:600">preview</span>')
+            parts.append('<span style="color:#8a5200">check its box to keep it</span>')
         lane.legend_text = ' &nbsp; '.join(parts)
         lane.legend = pg.TextItem(html=f'<div>{lane.legend_text}</div>', fill=pg.mkBrush(255, 255, 255, 215))
         lane.legend.textItem.document().setDocumentMargin(1)

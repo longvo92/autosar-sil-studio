@@ -13,8 +13,8 @@ DTYPES = {'uint8': '<u1', 'boolean': '<u1', 'sint8': '<i1', 'uint16': '<u2', 'si
           'sint32': '<i4', 'float32': '<f4', 'float64': '<f8'}
 BOOLEAN_TEXTS = {0: 'FALSE', 1: 'TRUE'}
 MISMATCH, CHANGE = 'mismatch', 'change'
-# The groups of a component in the signal list, in this order.
-INPUTS, OUTPUTS, IRVS, CALLS = 'Inputs', 'Outputs', 'IRVs', 'Calls'
+# The groups of the signal list: what the scenario sets, and below a component its variables and calls.
+INPUTS_OF_SCENARIO, IRVS, CALLS, STUBS = 'Scenario inputs', 'IRVs', 'Calls', 'Stub responses'
 
 
 @dataclass(eq=False)
@@ -542,21 +542,22 @@ class Run:
     # -- the signal list --------------------------------------------------------------
 
     def tree(self):
-        """[(group title, [(subgroup title, [column, ...]), ...]), ...] for the signal list."""
-        result = []
+        """[(group title, [(subgroup title, [column, ...]), ...]), ...] for the signal list: every column once. What
+        the scenario sets comes first, then what each component writes; a subgroup without a title belongs to the
+        group itself."""
+        def present(*groups):
+            return [(title, columns) for title, columns in groups if columns]
+
+        def of(kind, instance):
+            return [column for column in self.columns if column.kind == kind and column.writer == instance]
+
+        signals = [self.by_key[column_key('signal', name)] for signal in self.composition['signals']
+                   for name in signal['columns']]
+        result = [(INPUTS_OF_SCENARIO, present(
+            ('', [column for column in signals if column.writer is None]),
+            (STUBS, [column for column in self.columns if column.kind == 'stub'])))]
         for instance in self.composition['components']:
-            groups = {INPUTS: [], OUTPUTS: [], IRVS: [], CALLS: []}
-            for signal in self.composition['signals']:
-                columns = [self.by_key[column_key('signal', name)] for name in signal['columns']]
-                if instance in signal['readers']:
-                    groups[INPUTS].extend(columns)
-                if signal['writer'] == instance:
-                    groups[OUTPUTS].extend(columns)
-            groups[IRVS] = [column for column in self.columns if column.kind == 'irv' and column.writer == instance]
-            groups[CALLS] = [column for column in self.columns if column.kind == 'call' and column.writer == instance]
-            result.append((instance, [(title, columns) for title, columns in groups.items() if columns]))
-        for title, kind in (('Stub responses', 'stub'), ('Logged only', 'logged')):
-            columns = [column for column in self.columns if column.kind == kind]
-            if columns:
-                result.append((title, [('', columns)]))
-        return result
+            result.append((instance, present(('', [column for column in signals if column.writer == instance]),
+                                             (IRVS, of('irv', instance)), (CALLS, of('call', instance)))))
+        result.append(('Logged only', present(('', [column for column in self.columns if column.kind == 'logged']))))
+        return [(title, groups) for title, groups in result if groups]

@@ -11,7 +11,7 @@ from studio.values import fill, table
 
 
 class MismatchPanel(QWidget):
-    """One line per signal that differs from its expected values or from the baseline."""
+    """The differences: one line per signal that differs from its expected values or from the baseline."""
 
     # (column key, kind, first tick)
     opened = Signal(str, str, int)
@@ -24,7 +24,7 @@ class MismatchPanel(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(self.hint)
         layout.addWidget(self.table)
-        self.rows = []
+        self.rows, self.has_notes = [], False
         self.table.cellDoubleClicked.connect(self._open)
 
     def set_run(self, run):
@@ -60,12 +60,13 @@ class MismatchPanel(QWidget):
             fill(self.table, row, 3, str(count), align_right=True)
             fill(self.table, row, 4, f'now {actual}, {label} {wanted}'
                  + (f'  [{column.unit}]' if column.unit else ''))
+        self.has_notes = bool(notes)
         if run is None:
-            text = 'Run a scenario to see mismatches and changes.'
+            text = 'Run a scenario to see its differences.'
         elif self.rows:
             text = 'Double click a line to go to its first tick.'
         else:
-            text = 'No mismatch and no change.'
+            text = 'No differences.'
         self.hint.setText('\n'.join([*notes, text]))
         self.hint.setWordWrap(True)
 

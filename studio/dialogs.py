@@ -867,68 +867,53 @@ class RunSettingsDialog(Dialog):
                            [line.strip() for line in self.cflags.toPlainText().splitlines() if line.strip()])
 
 
+# Bold names are those of buttons and entries of the window; a test holds them and the shortcuts against it.
 HELP = """
-<h2>What the verdicts mean</h2>
-<table cellpadding="4">
-<tr><td><b>PASS</b></td><td>The scenario has expected values and all of them match after the warm-up.</td></tr>
-<tr><td><b>UNCHANGED</b></td><td>The outputs are the same as in the baseline. That does not prove that they are
-correct: the baseline may hold the same fault.</td></tr>
-<tr><td><b>FAIL</b></td><td>At least one expected value differs.</td></tr>
-<tr><td><b>CHANGED</b></td><td>Outputs differ from the baseline.</td></tr>
-<tr><td><b>ERROR</b></td><td>No result: a problem of the input files, the build, the run or the comparison.</td></tr>
-<tr><td><b>NOT CHECKED</b></td><td>The run finished, but nothing was compared.</td></tr>
-<tr><td><b>OUTDATED</b></td><td>The project, a source, the scenario or a setting changed after the shown run.</td></tr>
+<h2>1. Open a project</h2>
+<p><b>Open project...</b> or <b>New from codegen folder...</b>, or drop either on the window. For a new project check
+the lines marked as a proposal, then <b>Use this order</b>.</p>
+<h2>2. Run</h2>
+<p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log. Then <b>Run</b>.</p>
+<h2>3. Read the verdict</h2>
+<table cellpadding="2">
+<tr><td>PASS</td><td>All expected values match.</td></tr>
+<tr><td>UNCHANGED</td><td>Same outputs as the baseline, which may hold the same fault.</td></tr>
+<tr><td>FAIL</td><td>An expected value differs.</td></tr>
+<tr><td>CHANGED</td><td>Outputs differ from the baseline.</td></tr>
+<tr><td>NOT CHECKED</td><td>Nothing was compared.</td></tr>
+<tr><td>ERROR</td><td>No result: files, build, run or comparison.</td></tr>
+<tr><td>OUTDATED</td><td>Something changed after the shown run.</td></tr>
 </table>
-<p>A PASS or UNCHANGED on the PC says nothing about timing, the target compiler, the operating system or the
-hardware of the ECU.</p>
-<h2>Comparing a new release with the old one</h2>
-<p><b>Save as baseline</b> (Ctrl+B) runs again and records the outputs, in the folder <code>baselines</code> next to the
-project. A baseline is never replaced, and a failed run is not recorded. After a change of the code, choose the folder
-under <b>Compare with</b> (Ctrl+M). UNCHANGED says that the outputs are equal, not that they are correct.</p>
-<h2>What an assumption is</h2>
-<p>Something that the run had to fill in because the scenario did not set it: an input held at its initial value,
-a service answered by a default, a signal limited to the range of its type. The verdict holds only with these
-assumptions. Their number is in the verdict bar; a click lists them.</p>
-<h2>How to find a fault</h2>
-<ol>
-<li>Run the scenario (F5). After a FAIL or CHANGED the first wrong signal is selected and the cursor is on its
-first wrong tick. <b>Next difference</b> (F4) walks through all signals that differ.</li>
-<li>The <b>inspector</b> on the right shows that signal, the component that writes it, and the inputs and own
-variables of that component now and one tick before.</li>
-<li>If the inputs are right and the output is wrong, the fault is in that component. If an input is already wrong,
-click it (or walk the list with the arrow keys and press Enter): the inspector moves to it and the scope plots it.
-<b>Back</b> returns. Repeat.</li>
-<li><b>Connections</b>, below the scope, draws the same as a picture; a click in it moves the inspector.</li>
-<li><b>Runnables and calls of this tick</b>, at the bottom of the inspector, show what ran and in which order.</li>
-<li>Click <b>Debug here</b> (F9). VS Code opens; press F5 there. The program stops where the component writes the
-shown signal, at the cursor or the last time before it.</li>
-</ol>
-<h2>Debug here</h2>
-<p>It stops where the signal, inter-runnable variable or call that the inspector shows is written, before the value is
-written. The <b>Debug</b> button of a runnable stops at the first RTE access of that runnable instead, which shows how
-a value is calculated. In VS Code, F10 goes to the next statement, F5 on; hover over a <code>const volatile</code>
-parameter to see its value. It needs VS Code with the C/C++ extension of Microsoft. Change the code or the model as
-usual, then run again here.</p>
-<h2>Scope</h2>
-<p>Click or drag moves the cursor, a drag elsewhere pans, the wheel zooms at the pointer. Drag a signal from the list
-onto a lane, or the value axis of a lane onto another lane, to show them together. Expected values are the light
-thick line, the baseline is dashed, logged samples are points. Shaded red: mismatch; orange: changed against the
-baseline; hatched: warm-up; a yellow strip at the bottom: the input has no samples there; a purple strip: the value
-is NaN or infinite. Logged samples are not part
-of the CSV export, which holds one row per tick.</p>
+<p>An <i>assumption</i> is something the run filled in because the scenario did not set it, such as an input held at
+its initial value or a default answer of a service. The verdict holds only with these. A result on the PC says nothing
+about timing, the target compiler or the hardware.</p>
+<h2>4. Find a fault</h2>
+<p>After FAIL or CHANGED the first difference is selected; <b>Next difference</b> walks through the others. The
+inspector on the right shows who writes the signal, and what that component reads, now and one tick before. Click a
+wrong input to follow it; <b>Back</b> returns. Right inputs and a wrong output: the fault is in that component.</p>
+<p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value
+is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
+<h2>5. Compare a new release</h2>
+<p><b>Save as baseline</b> records the outputs. After a change of the code, choose it under <b>Compare with</b>.</p>
+<h2>Signals and scope</h2>
+<p>A click plots a signal in a preview lane that the next click replaces; its check box keeps it. The list shows
+<b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
+<b>Cursor B</b> measures differences. Thick line: expected; dashed: baseline; points: logged. Red: mismatch; orange:
+changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
+<b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>
-<table cellpadding="3">
-<tr><td>Ctrl+O / Ctrl+N</td><td>Open a project / new project</td></tr>
-<tr><td>Ctrl+L</td><td>New log scenario</td></tr>
+<table cellpadding="2">
+<tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
-<tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / choose what runs are compared with</td></tr>
-<tr><td>F9</td><td>Debug here: stop in VS Code at the signal of the inspector and the cursor</td></tr>
-<tr><td>F4</td><td>Next signal with a mismatch or change</td></tr>
-<tr><td>Left, Right</td><td>Move the cursor one tick (with Shift: ten ticks)</td></tr>
-<tr><td>F / C</td><td>Fit the whole run / the range between the cursors</td></tr>
-<tr><td>Z / B</td><td>Zoom box / second cursor (Ctrl+click sets it)</td></tr>
-<tr><td>Ctrl+E / Ctrl+Shift+E</td><td>Export CSV / PNG</td></tr>
-<tr><td>Ctrl+,</td><td>Settings of a run</td></tr>
+<tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
+<tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
+<tr><td>Ctrl+F</td><td>Search the signals</td></tr>
+<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>
+<tr><td>Escape</td><td>Close the area below the scope</td></tr>
+<tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>
+<tr><td>F / C / Z / B</td><td>Fit the run / fit the cursors / zoom box / cursor B</td></tr>
+<tr><td>Ctrl+E / Ctrl+Shift+E</td><td>Export CSV / picture</td></tr>
+<tr><td>Ctrl+, / F1</td><td>Run settings / this help</td></tr>
 </table>
 """
 

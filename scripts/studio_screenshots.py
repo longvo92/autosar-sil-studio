@@ -360,6 +360,23 @@ def open_sections(window, value):
         section.set_open(value)
 
 
+def list_pictures(window, camera):
+    """The preview lane of a clicked signal, the filters and the search of the signal list."""
+    hidden = next(column for column in window.run_data.columns
+                  if column.kind == 'signal' and column.writer and window.scope.lane_of(column.key) is None)
+    window.follow(hidden.key)
+    camera.window(window, 'signals-preview')
+    for mode in ('different', 'scope'):
+        window.signals.set_mode(mode)
+        camera.window(window, f'signals-{mode}')
+    window.signals.set_mode('all')
+    window.signals.search.setText('sensor temperature')
+    camera.window(window, 'signals-search')
+    window.signals.search.setText('')
+    # The pictures that follow show the scope as it was.
+    window.scope.remove_column(hidden.key)
+
+
 def inspector_pictures(window, camera, prefix):
     """An external input and a call that are followed from the shown signal, then the open sections."""
     run, shown = window.run_data, window.inspector.column
@@ -397,8 +414,10 @@ def sample_pictures(window, camera, sample, temp, options):
     run(window, 'FAIL')
     camera.window(window, 'fail-overview')
     camera.window(window, 'fail-first-mismatch')
-    window.tabs.setCurrentWidget(window.mismatches)
-    camera.window(window, 'fail-mismatches')
+    window.open_details('differences')
+    camera.window(window, 'fail-differences')
+    window.close_details()
+    list_pictures(window, camera)
     inspector_pictures(window, camera, 'inspector')
 
     baseline_pictures(window, camera, temp, faulty, exercised, scenario)
@@ -411,8 +430,10 @@ def sample_pictures(window, camera, sample, temp, options):
         if window.run_data.logged(column) is not None:
             window.scope.add_column(column.key, at_top=True)
     camera.window(window, 'not-checked-log')
-    window.tabs.setCurrentWidget(window.assumptions)
-    camera.window(window, 'assumptions')
+    for name in ('assumptions', 'connections', 'log'):
+        window.open_details(name)
+        camera.window(window, f'details-{name}')
+    window.close_details()
 
     error_pictures(window, camera, sample, temp, options, scenario)
     several_pictures(window, camera, temp)
@@ -617,9 +638,10 @@ def scale_pictures(window, camera, temp, components, ticks):
               f'slowest {times[-1] * 1000:.0f} ms')
     window.scope.fit()
     camera.window(window, 'scale-20-lanes')
-    window.tabs.setCurrentWidget(window.connections)
-    window.select(f'signal:c{components // 2:02}_Next_Level' if components > 2 else 'signal:End_Level')
+    window.follow(f'signal:c{components // 2:02}_Next_Level' if components > 2 else 'signal:End_Level')
+    window.open_details('connections')
     camera.window(window, 'scale-connections')
+    window.close_details()
     window.signals.search.setText('c07')
     camera.window(window, 'scale-search')
     window.signals.search.setText('')

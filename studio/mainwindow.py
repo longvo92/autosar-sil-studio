@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QMainWindow, QMenu, QMessageBox,
                                QSizePolicy, QStackedWidget, QTabWidget, QToolBar, QToolButton, QWidget)
 
@@ -17,7 +17,7 @@ from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, MismatchPanel, OutputPanel
 from studio.runner import EngineProcess
-from studio.scope import Scope
+from studio.scope import MIN_LANE_HEIGHT, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, debug_arguments,
                             debug_workspace, default_baseline_folder, drop_kind, elapsed_text, error_locations,
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
@@ -35,6 +35,9 @@ CHOICE_ROLE = Qt.ItemDataRole.UserRole + 1
 DROPS = 'a project file (JSON), a codegen folder, a CAN log (BLF) or a scenario (CSV or JSON)'
 BUSY = 'a run is active; stop it with Shift+F5'
 RECORDS = 'Run again and record the outputs as the baseline of this scenario'
+# The tabs of the bottom area as they are stored and named on the bar at the lower edge; Ctrl+1 to 4 open them.
+DETAILS = (('differences', 'Differences'), ('connections', 'Connections'), ('assumptions', 'Assumptions'),
+           ('log', 'Log'))
 # The width of a folder name in the text of the Compare with button.
 FOLDER_WIDTH = 130
 # The exit code of the command line that belongs to every verdict of a result.
@@ -244,7 +247,7 @@ class MainWindow(QMainWindow):
         verdict_bar.setStyleSheet('QToolBar { padding: 0; spacing: 0; border: 0; }')
         self.verdict = VerdictBar()
         self.verdict.acted.connect(lambda: self._step and self._step())
-        self.verdict.show_assumptions.connect(lambda: self.tabs.setCurrentWidget(self.assumptions))
+        self.verdict.show_assumptions.connect(lambda: self.open_details('assumptions'))
         verdict_bar.addWidget(self.verdict)
         self.addToolBar(verdict_bar)
         self.verdict_toolbar = verdict_bar
@@ -261,7 +264,7 @@ class MainWindow(QMainWindow):
     def _build_views(self):
         self.signals = SignalList()
         self.signals.toggled.connect(self._toggle_signal)
-        self.signals.selected.connect(self.select)
+        self.signals.selected.connect(self.follow)
         self.scope = Scope()
         self.scope.cursor_changed.connect(self._cursor_changed)
         self.scope.lanes_changed.connect(self._lanes_changed)
@@ -297,9 +300,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.center)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        for widget, title in ((self.mismatches, 'Mismatches'), (self.assumptions, 'Assumptions'),
-                              (self.connections, 'Connections'), (self.output, 'Output')):
-            self.tabs.addTab(widget, title)
+        self.details = dict(zip((name for name, _ in DETAILS),
+                                (self.mismatches, self.connections, self.assumptions, self.output)))
+        for name, title in DETAILS:
+            self.tabs.addTab(self.details[name], title)
+        # The bar at the lower edge chooses the tab.
+        self.tabs.tabBar().hide()
 
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
@@ -307,37 +313,138 @@ class MainWindow(QMainWindow):
         # The name of the dock in stored layouts is that of the panel that it replaced.
         self.inspector_dock = self._dock('Inspector', 'values', self.inspector, Qt.DockWidgetArea.RightDockWidgetArea)
         self.bottom_dock = self._dock('Details', 'details', self.tabs, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.bottom_dock.setTitleBarWidget(QWidget())
+        self.bottom_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
+        self._build_bottom_bar()
+        self._shortcut('Ctrl+F', self, self.focus_search)
+        escape = self._shortcut('Escape', self.tabs, self.close_details)
+        escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def _shortcut(self, keys, parent, slot):
+        shortcut = QShortcut(QKeySequence(keys), parent)
+        shortcut.activated.connect(slot)
+        return shortcut
+
+    def _build_bottom_bar(self):
+        bar = QToolBar('Details')
+        bar.setObjectName('details-bar')
+        bar.setMovable(False)
+        bar.toggleViewAction().setEnabled(False)
+        self.detail_buttons, self._detail_actions = {}, {}
+        for number, (name, title) in enumerate(DETAILS, 1):
+            button = QToolButton()
+            button.setText(title)
+            button.setCheckable(True)
+            button.setAutoRaise(True)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.setToolTip(f'{title} (Ctrl+{number}); Escape closes the area')
+            button.clicked.connect(lambda _=False, chosen=name: self.toggle_details(chosen))
+            self.detail_buttons[name] = button
+            self._detail_actions[name] = bar.addWidget(button)
+            self._shortcut(f'Ctrl+{number}', self, lambda chosen=name: self.toggle_details(chosen))
+        self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
+        self.details_bar = bar
+        # The tab that was open last, or nothing: the area is closed until it is asked for.
+        stored = self.settings.value('studio/details', '')
+        self._open_details = stored if stored in self.details else ''
 
     def _size_docks(self):
         width, height = self.width(), self.height()
         left = max(250, min(int(width * 0.18), 330))
         right = max(400, min(int(width * 0.3), 560))
         self.resizeDocks([self.signal_dock, self.inspector_dock], [left, right], Qt.Orientation.Horizontal)
-        self.resizeDocks([self.bottom_dock], [max(200, int(height * 0.29))], Qt.Orientation.Vertical)
+        if not self.bottom_dock.isHidden():
+            self.resizeDocks([self.bottom_dock], [max(200, int(height * 0.29))], Qt.Orientation.Vertical)
 
     # -- screens ----------------------------------------------------------------------
 
     def _show_screen(self, page):
         """The start and the ready screen stand alone; the docks belong to a result."""
         result = page is self.scope
-        docks = (self.signal_dock, self.inspector_dock, self.bottom_dock)
+        docks = (self.signal_dock, self.inspector_dock)
         if self._result_shown and not result:
             self._layout = self._dock_layout()
         show = result and not self._result_shown
         self._result_shown = result
         if not result:
-            for dock in docks:
-                dock.hide()
+            for widget in (*docks, self.bottom_dock, self.details_bar):
+                widget.hide()
         self.center.setCurrentWidget(page)
         if show:
             self.verdict_toolbar.show()
             restored = self._layout is not None and self.restoreState(self._layout)
-            for dock in docks:
-                dock.show()
+            self.bottom_dock.hide()
+            for widget in (*docks, self.details_bar):
+                widget.show()
             if not restored:
                 self.layout().activate()
                 self._size_docks()
         self._show_bar()
+
+    # -- the bottom area --------------------------------------------------------------
+
+    def _has_differences(self):
+        return bool(self.mismatches.rows or self.mismatches.has_notes)
+
+    def open_details(self, name):
+        """Open the bottom area on one of its tabs."""
+        if not self._result_shown:
+            return
+        self._keep_details(name)
+        self._apply_details()
+
+    def close_details(self):
+        if self.bottom_dock.isHidden():
+            return
+        focused = self.focusWidget()
+        inside = focused is not None and self.tabs.isAncestorOf(focused)
+        name = self._open_details
+        self._keep_details('')
+        self._apply_details()
+        if inside and name:
+            self.detail_buttons[name].setFocus()
+
+    def toggle_details(self, name):
+        if not self.bottom_dock.isHidden() and self.tabs.currentWidget() is self.details[name]:
+            self.close_details()
+        elif name != 'differences' or self._has_differences():
+            self.open_details(name)
+        self._show_detail_buttons()
+
+    def _keep_details(self, name):
+        self._open_details = name
+        self.settings.setValue('studio/details', name)
+        self.settings.sync()
+
+    def _apply_details(self):
+        """Show the bottom area as it was left; a result without differences has no tab for them."""
+        name = self._open_details
+        if not self._result_shown or not name or (name == 'differences' and not self._has_differences()):
+            self.bottom_dock.hide()
+        else:
+            self.tabs.setCurrentWidget(self.details[name])
+            if self.bottom_dock.isHidden():
+                self.bottom_dock.show()
+                self.resizeDocks([self.bottom_dock], [max(200, int(self.height() * 0.29))], Qt.Orientation.Vertical)
+        self._show_detail_buttons()
+
+    def _show_detail_buttons(self):
+        """Which tabs there are, how much is in them and which one is open."""
+        differences = len(self._differences)
+        self._detail_actions['differences'].setVisible(self._has_differences())
+        texts = dict(DETAILS)
+        if differences:
+            texts['differences'] += f' ({differences})'
+        if self.run_data is not None:
+            texts['assumptions'] += f' ({len(self.run_data.assumptions)})'
+        for name, button in self.detail_buttons.items():
+            button.setText(texts[name])
+            button.setChecked(not self.bottom_dock.isHidden() and self.tabs.currentWidget() is self.details[name])
+
+    def focus_search(self):
+        if self._result_shown:
+            self.signals.search.setFocus()
+            self.signals.search.selectAll()
 
     def _dock_layout(self):
         """The layout of the docks; while they are hidden, the one that they will be shown with."""
@@ -907,7 +1014,7 @@ class MainWindow(QMainWindow):
         if self.center.currentWidget() is self.ready:
             log = self.ready.log
         else:
-            self.tabs.setCurrentWidget(self.output)
+            self.open_details('log')
             log = self.output
         if line is not None:
             log.show_line(line)
@@ -943,6 +1050,7 @@ class MainWindow(QMainWindow):
         self.mismatches.set_run(None)
         self.assumptions.set_run(None)
         self.connections.set_run(None)
+        self._show_detail_buttons()
 
     def _show_idle(self):
         if self.project is None:
@@ -979,8 +1087,10 @@ class MainWindow(QMainWindow):
 
     def _keep_view(self):
         if self.run_data is not None:
-            self.view_state = {'lanes': self.scope.lane_keys(), 'range': list(self.scope.x_range),
-                               'cursor': self.scope.cursor}
+            # What was only looked at is not part of the view that is stored.
+            preview = self.scope.preview
+            self.view_state = {'lanes': [lane for lane in self.scope.lane_keys() if preview not in lane],
+                               'range': list(self.scope.x_range), 'cursor': self.scope.cursor, 'preview': preview}
 
     def show_run(self, run, context):
         """Show a result; context tells what it was made with."""
@@ -1004,12 +1114,13 @@ class MainWindow(QMainWindow):
         self.scope.set_run(run, lanes if known or lanes == [] else self.default_lanes(run), x_range,
                            self.view_state['cursor'])
         self.inspector.set_run(run)
+        self.scope.show_preview(self.view_state.get('preview'))
         self._cursor_changed()
         self.outdated = []
+        self._apply_details()
         first = run.first(MISMATCH) or run.first(CHANGE)
         if first:
             self._bring(first[1].key, first[0])
-            self.tabs.setCurrentWidget(self.mismatches)
         else:
             shown = self.scope.shown_columns()
             if previous in run.by_key:
@@ -1156,8 +1267,9 @@ class MainWindow(QMainWindow):
         self.connections.refresh(self.scope.cursor, self.scope.physical)
 
     def _lanes_changed(self):
-        keys = [column.key for column in self.scope.shown_columns()]
-        self.signals.set_checked(keys)
+        preview = self.scope.preview
+        self.signals.set_checked([column.key for column in self.scope.shown_columns() if column.key != preview],
+                                 preview)
         self._cursor_changed()
         self._enable()
 
@@ -1172,9 +1284,17 @@ class MainWindow(QMainWindow):
         self.inspector.show_column(key)
 
     def follow(self, key):
-        """A signal that was chosen to be looked at is plotted as well."""
-        self.scope.add_column(key)
+        """A signal that was chosen to be looked at is shown and plotted: in the preview lane, unless it is pinned."""
+        self.scope.show_preview(key)
+        self._reveal(key)
         self.select(key)
+
+    def _reveal(self, key):
+        """Scroll the scope to the lane of a column."""
+        lane = self.scope.lane_of(key)
+        if lane is not None:
+            self.scope.scroll.ensureVisible(0, int(self.scope.lanes[lane].plot.sceneBoundingRect().center().y()), 0,
+                                            MIN_LANE_HEIGHT)
 
     def _inspector_moved(self):
         kind, name = self.inspector.target
@@ -1182,6 +1302,7 @@ class MainWindow(QMainWindow):
             self.connections.show_column(name)
         else:
             self.connections.show_component(name)
+        self.signals.highlight(name if kind == 'column' else None)
         self.connections.set_travel(self.inspector.can_travel(-1), self.inspector.can_travel(1))
         self._follow_position()
         self._enable()
@@ -1202,24 +1323,21 @@ class MainWindow(QMainWindow):
 
     def _show_connections(self, key):
         self.select(key)
-        self.tabs.setCurrentWidget(self.connections)
+        self.open_details('connections')
 
     def _bring(self, key, tick):
         """The signal in the scope and in the inspector, the cursor on the tick and the tick in the middle."""
-        self.scope.add_column(key, at_top=True)
+        self.scope.show_preview(key)
         self.scope.set_cursor(tick)
         self.scope.center_on(tick)
-        lane = self.scope.lane_of(key)
-        if lane is not None:
-            self.scope.scroll.ensureVisible(0, int(self.scope.lanes[lane].plot.sceneBoundingRect().center().y()))
+        self._reveal(key)
         self.select(key)
 
     def open_mark(self, key, kind, tick):
-        """Go to a mismatch or change: the signal in the scope, the cursor on its tick, its writer in view."""
+        """Go to a difference: the signal in the scope, the cursor on its tick, its writer in the inspector."""
         if self.run_data is None:
             return
         self._bring(key, tick)
-        self._show_connections(key)
 
     def next_difference(self):
         """Bring the next of the differing signals into view, after the last one the first again."""
