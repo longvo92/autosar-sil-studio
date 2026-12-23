@@ -211,14 +211,14 @@ Output rows with a CAN signal are decoded like inputs (value map, then formula) 
 
 Problems of definitions, DBC and ports are collected and reported together. The log is read once and only the samples of needed messages are kept.
 
-`--check-log FILE` reads the project and one log scenario like a run, without a build, and writes to FILE how every input is set: `inputs` with `name`, `state`, `source`, `frames` and `text`, `problems` that concern no single input, `outputs` with remarks about logged outputs, and the ticks and warm-up. The exit code is 1 if a run would refuse the scenario. If the log or the definitions cannot be read at all, only `problems` is filled.
+`--check-log FILE` reads the project and one log scenario like a run, without a build, and writes to FILE, which must not exist yet, how every input is set: `inputs` with `name`, `state`, `source`, `frames` and `text`, `problems` that concern no single input, `outputs` with remarks about logged outputs, and the ticks and warm-up. The exit code is 1 if a run would refuse the scenario. If the log or the definitions cannot be read at all, only `problems` is filled.
 
 | State | Meaning |
 |---|---|
 | `problem` | A run stops with this message |
 | `empty` | No sample in the run; the text says whether the message is missing, on another channel or not decodable |
 | `unset` | An external input that the definitions do not name; it keeps its initial value |
-| `remark` | Set, but with limited values, skipped frames or a first sample after more than one second |
+| `remark` | Set, but with limited values, skipped frames, samples of several channels or a first sample after more than one second |
 | `constant`, `ok` | Set by the definitions, or by the log |
 
 ## Recording and baselines

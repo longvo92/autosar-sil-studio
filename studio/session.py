@@ -101,9 +101,12 @@ class RunSettings:
         return result
 
 
-def check_arguments(project, scenario, report, cflags=()):
-    """The arguments that let the command line report how a log scenario sets the inputs."""
-    return [project, '--scenario', scenario, '--check-log', report, *(f'--cflag={flag}' for flag in cflags)]
+def check_arguments(project, scenario, report, work, cflags=()):
+    """The arguments that let the command line report how a log scenario sets the inputs.
+
+    work is a folder of the caller: one that the command line made itself would stay when it is stopped.
+    """
+    return [project, '--work-dir', work, '--scenario', scenario, '--check-log', report, *(f'--cflag={flag}' for flag in cflags)]
 
 
 def run_arguments(project, scenario, result, settings, *, baseline=None, save_baseline=None):

@@ -415,7 +415,7 @@ class TestSession(unittest.TestCase):
             self.assertIsNone(scenario_problems(other))
 
     def test_groups_of_assumptions(self):
-        from sil_scenarios import group_assumptions
+        from sil_scenarios import group_assumptions, inputs_without_data
 
         lines = ['input A held at 0', 'unconnected input B', 'operation C answers status=0',
                  'operation D is not connected although x provides its interface; a connector may be missing',
@@ -425,9 +425,14 @@ class TestSession(unittest.TestCase):
                  'inter-runnable variable c.V is never written, held at 0', 'logged output O is not judged',
                  'warm-up: ticks before 20 ms are not judged', 'something new']
         groups = {group: found for group, _, found in group_assumptions(lines)}
-        self.assertEqual(list(groups), ['connector', 'no data', 'altered', 'other', 'late', 'stub', 'constant',
-                                        'not judged'])
-        self.assertEqual(groups['no data'], [lines[0], lines[1], lines[9]])
+        self.assertEqual(list(groups), ['connector', 'no data', 'altered', 'other', 'late', 'unconnected', 'stub',
+                                        'constant', 'not judged'])
+        self.assertEqual(groups['no data'], [lines[0], lines[9]])
+        self.assertEqual(inputs_without_data(lines), 2)
+        # An unconnected input that the scenario sets has data; one that it does not set is one input, as is a record.
+        self.assertEqual(inputs_without_data(['unconnected input B']), 0)
+        self.assertEqual(inputs_without_data(['unconnected input B', 'input B held at 0', 'input R.a held at 0',
+                                              'input R.b[1] held at 0']), 2)
         self.assertEqual(groups['altered'], [lines[6], lines[8]])
         # A line of an unknown kind is shown, never lost.
         self.assertEqual(groups['other'], ['something new'])

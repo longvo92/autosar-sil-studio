@@ -3,7 +3,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 
-from sil_scenarios import group_assumptions
+from sil_scenarios import group_assumptions, inputs_without_data
 from studio.icons import pixmap
 
 
@@ -108,7 +108,7 @@ class VerdictBar(QFrame):
             groups = group_assumptions(assumptions)
             text = f'{len(assumptions)} assumption{"" if len(assumptions) == 1 else "s"}'
             # The one that most often makes a verdict worthless.
-            silent = sum(len(lines) for group, _, lines in groups if group == 'no data')
+            silent = inputs_without_data(assumptions)
             if silent:
                 text += f', {silent} without data'
             self.assumptions_button.setText(text)

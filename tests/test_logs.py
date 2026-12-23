@@ -383,8 +383,25 @@ class TestLogScenarios(unittest.TestCase):
         self.assertEqual((inputs['Veh_Speed']['state'], inputs['Chassis_Brake']['state']), ('empty', 'ok'))
         self.assertIn('its message is only on channel 1, 2 of the log', inputs['Veh_Speed']['text'])
 
+    def test_a_check_names_samples_of_several_channels(self):
+        _, inputs = self.check(self.scenario(dbc=['vehicle.dbc', {'file': 'chassis.dbc', 'channel': 2}]))
+        self.assertEqual(inputs['Veh_Speed']['state'], 'remark')
+        self.assertIn('its message is on channels 1, 2', inputs['Veh_Speed']['text'])
+
+    def test_a_check_lists_an_input_that_shares_its_name(self):
+        from sil_logs import describe_inputs
+
+        signals = {'A_B': {'writer': False, 'type': 'uint8', 'initial': 3, 'column': 'out.A.B', 'ambiguous': True},
+                   'S_x': {'writer': False, 'type': 'uint8', 'initial': 0, 'column': 'out.S.x', 'ambiguous': False}}
+        definitions = types.SimpleNamespace(interfaces=[])
+        entry, = describe_inputs(definitions, signals, {}, {}, types.SimpleNamespace(found={}), {}, {})
+        # The initial value there is that of the service, so it is not named.
+        self.assertEqual((entry['name'], entry['state'], entry['text']),
+                         ('A_B', 'unset', 'not in the definitions, held at its initial value'))
+
     def test_a_check_goes_on_after_problems_and_names_fatal_ones(self):
-        report, inputs = self.check(self.scenario(dbc=['chassis.dbc', 'missing.dbc']))
+        report, inputs = self.check(self.scenario(dbc=[{'file': 'chassis.dbc', 'channel': 2},
+                                                       'missing.dbc']))
         self.assertEqual([text.partition(':')[0] for text in report['problems']], ['Cannot read DBC missing.dbc'])
         self.assertEqual(inputs['Veh_Speed']['state'], 'problem')
         self.assertIn('no DBC has', inputs['Veh_Speed']['text'])
@@ -418,6 +435,14 @@ class TestLogScenarios(unittest.TestCase):
         self.assertIn('empty    Veh_Silent', result.stdout)
         self.assertEqual({entry['name'] for entry in json.loads(target.read_text(encoding='utf-8'))['inputs']},
                          set(INPUTS))
+        # Neither a report nor, by mistake, the log itself is written over.
+        for existing in (target, self.root / 'drive.blf'):
+            before = existing.read_bytes()
+            result = run(self.path, '--scenario', self.scenario(), '--check-log', existing)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('never replaced', result.stdout + (result.stderr or ''))
+            self.assertEqual(existing.read_bytes(), before)
+        target = self.root / 'second.json'
         result = run(self.path, '--scenario', self.scenario(dbc=['chassis.dbc']), '--check-log', target)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('This scenario cannot run', result.stdout)

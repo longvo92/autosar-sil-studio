@@ -189,7 +189,7 @@ def main():
                         help='Replay without the trace: print failing lines, the verdict and the assumptions')
     parser.add_argument('--check-log', type=Path, metavar='FILE',
                         help='Print how the log scenario of --scenario sets every input and write it to FILE as JSON, '
-                             'without a build; an existing file is replaced')
+                             'without a build; an existing file is never replaced')
     parser.add_argument('--debug', metavar='NAME',
                         help='Prepare a VS Code session that stops where a runnable last writes signal NAME up to '
                              '--debug-ms; also INSTANCE.IRV, a client operation or INSTANCE.RUNNABLE')
@@ -237,6 +237,8 @@ def main():
             parser.error('--check-log only reads a log scenario; it takes --scenario, --work-dir and --cflag only')
         if len(args.scenario or []) != 1:
             parser.error('--check-log takes one --scenario')
+        # Its name is easily taken for the log to check, which must not be written over.
+        check(not args.check_log.exists(), f'The report {args.check_log} exists already and is never replaced')
     if args.export_manifest:
         replay_options = (args.scenario, args.batch, args.junit, args.quiet, args.warmup_ms is not None,
                           args.baseline, args.save_baseline, args.save_result)

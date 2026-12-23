@@ -473,7 +473,9 @@ def describe_inputs(definitions, signals, chosen, selected, problems, remarks, n
             found.setdefault(name, []).append(message.partition(': ')[2])
     result = []
     # A service without a server has its own answer, so its outputs are listed only if the definitions name them.
-    unset = [name for name, signal in signals.items() if not signal['writer'] and 'column' not in signal]
+    # An ambiguous name is that of an input as well.
+    unset = [name for name, signal in signals.items()
+             if not signal['writer'] and ('column' not in signal or signal.get('ambiguous'))]
     for name in dict.fromkeys([*elements, *found, *unset]):
         element, unit, source = elements.get(name), None, ''
         if element is not None and element.constant is not None:
@@ -490,16 +492,20 @@ def describe_inputs(definitions, signals, chosen, selected, problems, remarks, n
             state = 'empty'
             texts = [no_sample_reason(unit), *texts]
         elif element is None:
-            initial = signals[name]['initial'] if signals[name]['type'] is not None else None
+            signal = signals[name]
+            initial = None if signal['type'] is None or signal.get('ambiguous') else signal['initial']
             state, texts = 'unset', ['not in the definitions, held at '
                                      + ('its initial value' if initial is None else f'{initial:.9g}')]
         elif element.constant is not None:
             # The source says which constant it is.
             state, texts = 'constant', [text.partition(', ')[2] for text in texts]
         else:
+            if len(unit.channels) > 1:
+                texts.append(f'its message is on channels {", ".join(map(str, sorted(unit.channels, key=str)))}; the '
+                             'samples of all of them are used')
             if unit.bad:
                 texts.append(f'{unit.bad} of {unit.frames} frames skipped (wrong length or not decodable)')
-            state = 'remark' if unit.bad or name in notable else 'ok'
+            state = 'remark' if unit.bad or len(unit.channels) > 1 or name in notable else 'ok'
         result.append({'name': name, 'state': state, 'source': source, 'frames': unit.frames if unit else None,
                        'text': '; '.join(texts)})
     return result

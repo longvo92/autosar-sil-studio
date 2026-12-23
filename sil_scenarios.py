@@ -277,10 +277,12 @@ def assumption_lines(assumptions, columns):
 # What a line of the assumptions is about, the riskiest first: (group, title, pattern of its lines).
 ASSUMPTION_GROUPS = (
     ('connector', 'Connectors that may be missing', r'operation .*a connector may be missing$'),
-    ('no data', 'Inputs without data', r'input \S+ (held at|has no sample)|unconnected input |inter-runnable variable '),
+    ('no data', 'Inputs without data', r'input \S+ (held at|has no sample)|inter-runnable variable '),
     ('altered', 'Samples that were limited, skipped or mixed', r'input .*limited to the range|message '),
     ('other', 'Other', None),
     ('late', 'Inputs held until their first sample', r'input \S+ is held at '),
+    # Said of every such input, also of one that the scenario sets.
+    ('unconnected', 'Unconnected inputs', r'unconnected input '),
     ('stub', 'Operations answered by a stub', r'(unconnected )?operation '),
     ('constant', 'Constants', r'input \S+ is the constant '),
     ('not judged', 'Not judged', r'logged output |warm-up: '))
@@ -293,6 +295,14 @@ def group_assumptions(lines):
         found[next((group for group, _, pattern in ASSUMPTION_GROUPS if pattern and re.match(pattern, line)),
                    'other')].append(line)
     return [(group, title, found[group]) for group, title, _ in ASSUMPTION_GROUPS if found[group]]
+
+
+def inputs_without_data(lines):
+    """How many inputs and inter-runnable variables the lines say are held for the whole run."""
+    held = [found for group, _, found in group_assumptions(lines) if group == 'no data']
+    # The fields of a record or an array are one input.
+    return len({re.split(r'[.\[]', line.split()[1])[0] if line.startswith('input ') else line
+                for line in (held[0] if held else [])})
 
 
 def dataset_name(index):

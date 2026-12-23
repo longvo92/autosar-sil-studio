@@ -950,7 +950,8 @@ class LogScenarioDialog(Dialog):
         (folder / 'check.json').write_text(json.dumps(spec), encoding='utf-8')
         self.check_button.setEnabled(False)
         self.check_status.setText('Reading the project and the log...')
-        self.engine.start(check_arguments(self.project, folder / 'check.json', folder / 'report.json', self.cflags))
+        self.engine.start(check_arguments(self.project, folder / 'check.json', folder / 'report.json',
+                                          folder / 'w', self.cflags))
 
     def _stop_check(self):
         if self.engine.running:

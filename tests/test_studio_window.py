@@ -2375,8 +2375,13 @@ class TestCheckInputs(WindowCase):
         project.write_text(good, encoding='utf-8')
         dialog.check_button.click()
         self.assertTrue(dialog.engine.running)
+        kept = Path(dialog._check_folder.name)
+        arguments = dialog.engine.process.arguments()
+        # Everything that a stopped engine leaves behind lies in the folder that goes with the dialog.
+        self.assertEqual(Path(arguments[arguments.index('--work-dir') + 1]).parent, kept)
         dialog.reject()
         self.assertFalse(dialog.engine.running)
+        self.assertFalse(kept.exists())
         self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*before, 'wrong.csv']))
         self.assertEqual(self.messages, [])
 
