@@ -416,42 +416,139 @@ def sample_pictures(window, camera, sample, temp, options):
 
     error_pictures(window, camera, sample, temp, options, scenario)
     several_pictures(window, camera, temp)
-    return project
 
 
-def dialog_pictures(window, camera, sample, temp, project):
-    from studio.dialogs import HelpDialog, LogScenarioDialog, NewProjectDialog, RunSettingsDialog
-    from studio.session import RunSettings
-
-    dialog = NewProjectDialog(window)
-    dialog.show()
-    settle()
-    if sample:
-        dialog.root.setText(str(sample))
-        dialog.file.setText(str(temp / 'new/project.json'))
-        (temp / 'new').mkdir()
-        dialog.read_compositions()
-        wait(dialog.finished_step)
-        camera.save(dialog, 'dialog-new-project')
-        dialog.action.click()
-        wait(dialog.finished_step)
+def wait_for(condition, seconds=600):
+    limit = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > limit:
+            raise TimeoutError('The dialog did not reach the state for its picture')
         settle()
-        camera.save(dialog, 'dialog-new-project-schedule')
-    else:
-        camera.save(dialog, 'dialog-new-project')
-    dialog.close()
+        time.sleep(0.02)
 
-    if project:
-        dialog = LogScenarioDialog(project, window)
-        dialog.log.setText(str(project.parent / 'drive.blf'))
-        dialog.definitions.setText(str(project.parent / 'signals.xlsx'))
-        dialog.add_dbc(project.parent / 'vehicle.dbc', '1')
-        dialog.add_dbc(project.parent / 'chassis.dbc')
-        dialog.warmup.setText('2000')
+
+def project_dialog_pictures(window, camera, sample, temp):
+    """Every state of New project; the projects go to a Documents folder of this run."""
+    from scripts.scale_check import document, named, write_project
+    from studio.dialogs import NewProjectDialog
+
+    def opened(root=None):
+        dialog = NewProjectDialog(window)
         dialog.show()
         settle()
-        camera.save(dialog, 'dialog-log-scenario')
-        dialog.close()
+        if root is not None:
+            dialog.root.setText(str(root))
+            dialog.read_compositions()
+            settle()
+        return dialog
+
+    def finished(dialog):
+        wait_for(lambda: not dialog.engine.running)
+        settle()
+
+    long = temp / 'customer projects' / 'DoorAndSeatControl_VariantWithHeatingAndVentilation_Release_2026_12'
+    long.mkdir(parents=True, exist_ok=True)
+    write_project(long, 2, 5)
+    synthetic = long / 'codegen'
+    dialog = opened()
+    camera.save(dialog, 'new-project-empty')
+    dialog.close()
+
+    dialog = opened(sample or synthetic)
+    camera.save(dialog, 'new-project-reading')
+    wait_for(lambda: dialog._task == 'create')
+    camera.save(dialog, 'new-project-creating')
+    wait_for(lambda: dialog.pages.currentIndex() == 1)
+    camera.save(dialog, 'new-project-order')
+    last_init = max(row for row, entry in enumerate(dialog.entries) if entry['period_ms'] is None)
+    dialog.schedule.selectRow(last_init)
+    dialog.move(1)
+    camera.save(dialog, 'new-project-order-warning')
+    dialog.close()
+
+    several = copy_sample(synthetic, long / 'codegen two compositions')
+    second = document('Other', [named('COMPOSITION-SW-COMPONENT-TYPE', 'DoorModuleTestBench', '<COMPONENTS/>')])
+    (several / 'arxml' / 'second.arxml').write_text(second, encoding='utf-8')
+    dialog = opened(several)
+    finished(dialog)
+    camera.save(dialog, 'new-project-several')
+    dialog.compositions.setCurrentIndex(1)
+    settle()
+    camera.save(dialog, 'new-project-several-chosen')
+    dialog.close()
+
+    damaged = copy_sample(synthetic, long / 'codegen damaged')
+    path = damaged / 'arxml' / 'composition.arxml'
+    path.write_bytes(path.read_bytes()[:400])
+    dialog = opened(damaged)
+    finished(dialog)
+    camera.save(dialog, 'new-project-error')
+    dialog.close()
+
+    documents = os.environ['ASW_SIL_STUDIO_DOCUMENTS']
+    os.environ['ASW_SIL_STUDIO_DOCUMENTS'] = str(synthetic / 'docs')
+    dialog = opened(synthetic)
+    finished(dialog)
+    camera.save(dialog, 'new-project-inside-root')
+    dialog.close()
+    os.environ['ASW_SIL_STUDIO_DOCUMENTS'] = documents
+
+
+def log_dialog_pictures(window, camera, temp):
+    """Every state of New log, with long paths; no file has to be a real one."""
+    from studio.dialogs import LogScenarioDialog
+
+    folder = temp / 'customer projects' / 'log project with a long name for the variant with seat heating'
+    can = folder / 'measurements and network descriptions'
+    can.mkdir(parents=True)
+    log = can / 'measurement_2026-12-18_night_drive_with_cold_start_and_low_voltage.blf'
+    files = [can / name for name in ('vehicle_powertrain_and_body_network_2026_12.dbc', 'chassis.dbc',
+                                     'signal_definitions_of_the_door_module.xlsx')]
+    for path in (log, *files):
+        path.write_bytes(b'')
+    project = folder / 'project.json'
+    project.write_text(json.dumps({'components': {}}), encoding='utf-8')
+
+    def opened(**options):
+        dialog = LogScenarioDialog(project, window, **options)
+        dialog.show()
+        settle()
+        return dialog
+
+    dialog = opened()
+    camera.save(dialog, 'new-log-first')
+    dialog.log.setText(str(log))
+    dialog.add_dbc(files[0], '1')
+    dialog.add_dbc(files[1])
+    dialog.definitions.setText(str(files[2]))
+    dialog.warmup.setText('2000')
+    settle()
+    camera.save(dialog, 'new-log-first-filled')
+    inputs = dialog.inputs()
+    dialog.close()
+
+    dialog = opened(log=log, inputs=inputs)
+    camera.save(dialog, 'new-log-summary')
+    dialog.more_button.click()
+    settle()
+    camera.save(dialog, 'new-log-summary-more')
+    dialog.close()
+
+    files[0].unlink()
+    dialog = opened(log=log, inputs=inputs)
+    camera.save(dialog, 'new-log-missing')
+    dialog.change_button.click()
+    settle()
+    camera.save(dialog, 'new-log-missing-changed')
+    dialog.close()
+
+
+def dialog_pictures(window, camera, sample, temp):
+    from studio.dialogs import HelpDialog, RunSettingsDialog
+    from studio.session import RunSettings
+
+    project_dialog_pictures(window, camera, sample, temp)
+    log_dialog_pictures(window, camera, temp)
     for dialog, name in ((RunSettingsDialog(RunSettings('200', '', ['/DTEST_MODE=1']), window), 'dialog-settings'),
                          (HelpDialog(window), 'dialog-help')):
         dialog.show()
@@ -574,6 +671,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sil-shot-', ignore_cleanup_errors=True) as folder:
         temp = Path(folder).resolve()
         os.environ['ASW_SIL_STUDIO_HOME'] = str(temp / 'home')
+        # New projects of the pictures do not go to the Documents folder of the user.
+        os.environ['ASW_SIL_STUDIO_DOCUMENTS'] = str(temp / 'Documents')
         from PySide6.QtGui import QCursor
         from PySide6.QtWidgets import QApplication
         from studio.app import apply_style, dispose
@@ -592,11 +691,10 @@ def main():
             dispose(window)
             return
         camera.window(window, 'start')
-        project = None
         sample = options.sample and options.sample.resolve()
         if sample:
-            project = sample_pictures(window, camera, sample, temp, options)
-        dialog_pictures(window, camera, sample, temp, project)
+            sample_pictures(window, camera, sample, temp, options)
+        dialog_pictures(window, camera, sample, temp)
         if options.components:
             scale_pictures(window, camera, temp, options.components, options.ticks)
         screen_pictures(window, camera, temp)

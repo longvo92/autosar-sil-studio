@@ -30,6 +30,9 @@ BUILD_STARTED = re.compile(r'^(-- |Build cache miss |MSBuild version )', re.MULT
 REPLAY_STARTED = re.compile(r'^(Build cache hit |Assumptions for )|sil_demo\.vcxproj -> '
                             r'|Linking C executable \S*sil_demo', re.MULTILINE)
 MAX_RECENT = 10
+# Where new projects are proposed, below the Documents folder; the variable replaces that folder.
+PROJECTS_FOLDER = 'ASW SIL'
+DOCUMENTS_VARIABLE = 'ASW_SIL_STUDIO_DOCUMENTS'
 BASELINE_SUFFIX = '.silbase'
 # Where baselines go next to a project, unless the user chooses another folder.
 BASELINE_FOLDER = 'baselines'
@@ -392,6 +395,76 @@ def writable_folder(folder):
             return True
     except OSError:
         return False
+
+
+def inside(path, folder):
+    """Whether a path is a folder or lies below it."""
+    return Path(path).resolve().is_relative_to(Path(folder).resolve())
+
+
+def propose_project(documents, composition):
+    """Documents/ASW SIL/<composition>/project.json, or <composition> 2 and so on where a project is there."""
+    name = re.sub(r'[<>:"/\\|?*]', '_', composition.rstrip('/').rpartition('/')[2])
+    base = Path(documents) / PROJECTS_FOLDER
+    number = 1
+    while True:
+        folder = base / (name if number == 1 else f'{name} {number}')
+        if not (folder / 'project.json').exists() and (folder.is_dir() or not folder.exists()):
+            return folder / 'project.json'
+        number += 1
+
+
+def propose_scenario_name(folder, stem):
+    """The name of the log, made unique among the files next to the project."""
+    name, number = stem, 1
+    while (Path(folder) / f'{name}.json').exists():
+        number += 1
+        name = f'{stem} {number}'
+    return name
+
+
+def valid_log_inputs(value):
+    """Whether a stored value has the form that log_inputs returns."""
+    return (isinstance(value, dict) and set(value) == {'dbc', 'signals', 'warmup'}
+            and isinstance(value['signals'], str) and isinstance(value['warmup'], str)
+            and isinstance(value['dbc'], list) and bool(value['dbc'])
+            and all(isinstance(entry, list) and len(entry) == 2 and all(isinstance(part, str) for part in entry)
+                    for entry in value['dbc']))
+
+
+def log_inputs(scenario):
+    """What a later log scenario can take over from one: {'dbc': [[path, channel]], 'signals': path, 'warmup': text}
+    with full paths, read as the command line reads them: relative to the scenario file. None for another file."""
+    scenario = Path(scenario)
+
+    def full(name):
+        return str((scenario.parent / name).resolve())
+
+    try:
+        data = json.loads(scenario.read_text(encoding='utf-8-sig'))
+        if not isinstance(data, dict) or 'log' not in data:
+            return None
+        entries = [entry if isinstance(entry, dict) else {'file': entry} for entry in data['dbc']]
+        result = {'dbc': [[full(entry['file']), str(entry.get('channel', ''))] for entry in entries],
+                  'signals': full(data['signals']), 'warmup': str(data.get('warmup_ms', ''))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return result if valid_log_inputs(result) else None
+
+
+def newest_log_inputs(scenarios):
+    """The inputs of the log scenario that was written last, or None if there is none."""
+    def written(path):
+        try:
+            return Path(path).stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    for path in sorted(scenarios, key=written, reverse=True):
+        found = log_inputs(path) if Path(path).suffix.lower() == '.json' else None
+        if found:
+            return found
+    return None
 
 
 class InputWatch:

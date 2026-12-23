@@ -21,8 +21,8 @@ from studio.scope import Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, debug_arguments,
                             debug_workspace, default_baseline_folder, drop_kind, elapsed_text, error_locations,
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
-                            home_folder, open_vscode, project_folder, project_id, project_title, read_project,
-                            run_arguments, run_phase, viewable, writable_folder)
+                            home_folder, newest_log_inputs, open_vscode, project_folder, project_id, project_title,
+                            read_project, run_arguments, run_phase, valid_log_inputs, viewable, writable_folder)
 from studio.signals import SignalList
 from studio.start import ReadyPage, StartPage
 from studio.verdict import VerdictBar
@@ -1370,9 +1370,22 @@ class MainWindow(QMainWindow):
 
         if self.project is None:
             return
-        dialog = LogScenarioDialog(self.project, self, log)
+        dialog = LogScenarioDialog(self.project, self, log, self._log_inputs())
         if dialog.exec() and dialog.created:
+            self.settings.setValue(self._key('log_inputs'), json.dumps(dialog.inputs()))
+            self.settings.sync()
             self.add_scenario(dialog.created)
+
+    def _log_inputs(self):
+        """What the last log scenario of the project used, to be proposed for the next one."""
+        try:
+            stored = json.loads(self.settings.value(self._key('log_inputs'), '') or 'null')
+        except (TypeError, ValueError):
+            stored = None
+        if valid_log_inputs(stored):
+            return stored
+        return newest_log_inputs([self.scenarios.itemData(row) for row in range(self.scenarios.count())
+                                  if self.scenarios.itemData(row)])
 
     def edit_settings(self):
         from studio.dialogs import RunSettingsDialog

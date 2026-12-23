@@ -65,17 +65,6 @@ class Steps:
         edit.setFocus()
         QTest.keyClicks(edit, text)
 
-    def browse(self, name, dialog, edit):
-        """Fill a field through the Browse button next to it; its file dialog is one answer with the field."""
-        from PySide6.QtWidgets import QPushButton
-
-        def height(widget):
-            return widget.mapTo(dialog, widget.rect().center()).y()
-
-        buttons = [button for button in dialog.findChildren(QPushButton)
-                   if button.text() == 'Browse...' and button.isVisible()]
-        self.click(name, min(buttons, key=lambda button: abs(height(button) - height(edit))))
-
     def drop(self, name, window, path):
         # Recorded first: what the drop opens is answered before the drop returns.
         self.names.append(name)
@@ -85,12 +74,6 @@ class Steps:
     def outside(self, name):
         """A step in another program, which the Studio only starts."""
         self.names.append(name)
-
-
-def push_button(widget, text):
-    from PySide6.QtWidgets import QPushButton
-
-    return next(button for button in widget.findChildren(QPushButton) if button.text() == text and button.isVisible())
 
 
 def answer_dialog(kind, start, drive):
@@ -132,7 +115,7 @@ def answer_dialog(kind, start, drive):
 class TestJobs(WindowCase):
     def test_new_project_to_first_plot(self):
         from scripts.scale_check import write_project as write_codegen
-        from studio.dialogs import Dialog, NewProjectDialog
+        from studio.dialogs import NewProjectDialog
 
         folder = self.root / 'job new'
         folder.mkdir()
@@ -140,62 +123,59 @@ class TestJobs(WindowCase):
         codegen = folder / 'codegen'
         # A codegen root that comes with a scenario, as the sample does.
         shutil.copy(folder / 'scenario.csv', codegen / 'scenario.csv')
-        target = self.root / 'job new project' / 'project.json'
-        target.parent.mkdir()
+        target = Path(os.environ['ASW_SIL_STUDIO_DOCUMENTS']) / 'ASW SIL' / 'System' / 'project.json'
         window = self.window()
         steps = Steps()
 
         def drive(dialog):
-            self.assertEqual(dialog.root.text(), str(codegen))
-            wait_until(lambda: not dialog.engine.running and dialog.compositions.count())
-            steps.browse('project file', dialog, dialog.file)
-            steps.click('Create', dialog.action)
-            wait(dialog.finished_step)
-            settle()
-            self.assertEqual(dialog.pages.currentIndex(), 1, dialog.status.text())
-            steps.click('Save order and open', dialog.action)
+            # Read, proposed and created without a question; the order is confirmed.
+            wait_until(lambda: dialog.pages.currentIndex() == 1)
+            steps.click('Use this order', dialog.action)
 
-        with patch.object(Dialog, 'ask_save', lambda *_: str(target)):
-            answer_dialog(NewProjectDialog, lambda: steps.drop('drop folder', window, codegen), drive)
-        self.assertEqual(window.project, target.resolve())
+        answer_dialog(NewProjectDialog, lambda: steps.drop('drop folder', window, codegen), drive)
+        self.assertEqual(window.project, target)
         steps.click('Run', window.ready.button)
         wait(window.run_finished)
         settle()
         self.assertIsNotNone(window.run_data, window.output.toPlainText()[-3000:])
         self.assertTrue(window.scope.lanes)
         self.assertEqual(self.messages, [])
-        self.assertEqual(steps.names, ['drop folder', 'project file', 'Create', 'Save order and open', 'Run'])
+        self.assertEqual(steps.names, ['drop folder', 'Use this order', 'Run'])
 
     @unittest.skipUnless(HAVE_LOGS, 'Optional python-can and cantools are unavailable')
     def test_next_can_log(self):
         from scripts.studio_screenshots import write_log
-        from studio.dialogs import Dialog, LogScenarioDialog
+        from studio.dialogs import LogScenarioDialog
 
         project = write_project(self.root / 'job log')
         logs = project.parent / 'logs'
         logs.mkdir()
         write_log(project, project.parent / 'good.csv', logs)
+        shutil.copy(logs / 'drive.blf', logs / 'night.blf')
         window = self.window()
         window.open_project(project)
+
+        def first(dialog):
+            # The log before this one, which asked for everything.
+            dialog.add_dbc(logs / 'vehicle.dbc')
+            dialog.definitions.setText(str(logs / 'signals.csv'))
+            dialog.warmup.setText('200')
+            dialog.create_button.click()
+
+        answer_dialog(LogScenarioDialog, lambda: window.new_log_scenario(logs / 'drive.blf'), first)
         steps = Steps()
-        picked = {'DBC file': logs / 'vehicle.dbc', 'Signal definitions of CAN Toolbox': logs / 'signals.csv'}
 
         def drive(dialog):
-            self.assertEqual(dialog.log.text(), str(logs / 'drive.blf'))
-            steps.click('DBC', push_button(dialog, 'Add DBC...'))
-            steps.browse('definitions', dialog, dialog.definitions)
-            steps.type('warm-up', dialog.warmup, '200')
-            steps.click('OK', push_button(dialog, 'OK'))
+            steps.click('Create scenario', dialog.create_button)
 
-        with patch.object(Dialog, 'ask_file', lambda _, title, *__: str(picked[title])):
-            answer_dialog(LogScenarioDialog, lambda: steps.drop('drop log', window, logs / 'drive.blf'), drive)
-        self.assertEqual(window.scenario(), project.parent / 'drive.json')
+        answer_dialog(LogScenarioDialog, lambda: steps.drop('drop log', window, logs / 'night.blf'), drive)
+        self.assertEqual(window.scenario(), project.parent / 'night.json')
         steps.click('Run', window.ready.button)
         wait(window.run_finished)
         settle()
         self.assertEqual(window.verdict.state, 'NOT CHECKED', window.output.toPlainText()[-3000:])
         self.assertEqual(self.messages, [])
-        self.assertEqual(steps.names, ['drop log', 'DBC', 'definitions', 'warm-up', 'OK', 'Run'])
+        self.assertEqual(steps.names, ['drop log', 'Create scenario', 'Run'])
 
     def test_compare_a_new_release_with_the_old_one(self):
         project = write_project(self.root / 'job compare')

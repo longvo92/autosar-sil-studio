@@ -175,16 +175,11 @@ class WindowCase(unittest.TestCase):
         # A project folder with spaces and letters outside ASCII.
         cls.root = Path(temp.name).resolve() / 'my project - thử nghiệm ä'
         cls.root.mkdir()
-        previous = os.environ.get('ASW_SIL_STUDIO_HOME')
-        os.environ['ASW_SIL_STUDIO_HOME'] = str(cls.root / 'home')
-
-        def restore():
-            if previous is None:
-                os.environ.pop('ASW_SIL_STUDIO_HOME', None)
-            else:
-                os.environ['ASW_SIL_STUDIO_HOME'] = previous
-
-        cls.addClassCleanup(restore)
+        # Neither the settings nor new projects may go to the folders of the user.
+        environment = patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(cls.root / 'home'),
+                                              'ASW_SIL_STUDIO_DOCUMENTS': str(cls.root / 'Documents')})
+        environment.start()
+        cls.addClassCleanup(environment.stop)
 
     def window(self):
         from studio.app import dispose
@@ -1864,49 +1859,371 @@ class TestVerdictActions(WindowCase):
             self.assertIn('same outputs as the baseline', window.verdict.sentence.full)
 
 
-class TestDialogs(WindowCase):
-    def test_new_project_from_codegen_folders(self):
-        from scripts.scale_check import write_project as write_codegen
+def codegen_folder(folder, components=2):
+    """A codegen root with one composition, as scripts/scale_check.py writes it."""
+    from scripts.scale_check import write_project as write_codegen
+
+    folder.mkdir(parents=True, exist_ok=True)
+    write_codegen(folder, components, 5)
+    return folder / 'codegen'
+
+
+class TestNewProject(WindowCase):
+    def dialog(self, window, root=None):
         from studio.dialogs import NewProjectDialog
 
-        folder = self.root / 'code gen'
-        folder.mkdir()
-        write_codegen(folder, 2, 5)
-        window = self.window()
-        dialog = NewProjectDialog(window)
+        dialog = NewProjectDialog(window, root)
+        dialog.message = self.messages.append
         self.addCleanup(dialog.close)
-        target = self.root / 'new' / 'project.json'
-        target.parent.mkdir()
-        dialog.root.setText(str(folder / 'codegen'))
-        dialog.file.setText(str(target))
+        dialog.show()
+        settle()
+        return dialog
+
+    def test_place_in_a_redirected_documents_folder(self):
+        from PySide6.QtCore import QStandardPaths
+        from studio.dialogs import documents_folder
+
+        codegen = codegen_folder(self.root / 'redirected')
+        redirected = self.root / 'OneDrive - C\u00f4ng ty' / 'T\u00e0i li\u1ec7u'
+        window = self.window()
+        with (patch.dict(os.environ, {'ASW_SIL_STUDIO_DOCUMENTS': ''}),
+              patch.object(QStandardPaths, 'writableLocation', lambda *_: str(redirected))):
+            self.assertEqual(documents_folder(), redirected)
+            dialog = self.dialog(window, codegen)
+            wait_until(lambda: dialog.pages.currentIndex() == 1)
+        self.assertEqual(dialog.path, redirected / 'ASW SIL' / 'System' / 'project.json')
+        self.assertTrue(dialog.path.is_file())
+
+    def test_nothing_is_written_inside_the_codegen_root(self):
+        codegen = codegen_folder(self.root / 'inside')
+        window = self.window()
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_DOCUMENTS': str(codegen / 'docs')}):
+            dialog = self.dialog(window, codegen)
+            wait(dialog.finished_step)
+        self.assertEqual((dialog.pages.currentIndex(), dialog.place), (0, None))
+        self.assertIn('inside the codegen root', dialog.status.text())
+        self.assertFalse(dialog.action.isEnabled())
+        dialog.ask_save = lambda *_: str(codegen / 'arxml' / 'project.json')
+        dialog.choose_place()
+        self.assertIn('inside the codegen root', self.messages.pop())
+        self.assertIsNone(dialog.place)
+        dialog.ask_save = lambda *_: str(self.root / 'inside project' / 'here.json')
+        dialog.choose_place()
+        self.assertTrue(dialog.action.isEnabled())
+        # The folder is made only when the project is written.
+        self.assertFalse((self.root / 'inside project').exists())
+        dialog.action.click()
+        wait_until(lambda: dialog.pages.currentIndex() == 1)
+        self.assertTrue((self.root / 'inside project' / 'here.json').is_file())
+        self.assertFalse((codegen / 'docs').exists())
+
+    def test_several_compositions_are_the_choice_of_the_user(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from scripts.scale_check import document, named
+
+        codegen = codegen_folder(self.root / 'several')
+        (codegen / 'arxml' / 'second.arxml').write_text(
+            document('Other', [named('COMPOSITION-SW-COMPONENT-TYPE', 'Second', '<COMPONENTS></COMPONENTS>')]),
+            encoding='utf-8')
+        window = self.window()
+        dialog = self.dialog(window)
+        self.assertTrue(dialog.root.hasFocus())
+        dialog.ask_folder = lambda *_: str(codegen)
+        dialog._browse_root()
+        wait(dialog.finished_step)
+        self.assertEqual([dialog.compositions.itemText(row) for row in range(dialog.compositions.count())],
+                         ['/Other/Second', '/Top/System'])
+        self.assertEqual(dialog.compositions.currentIndex(), -1)
+        self.assertTrue(dialog.compositions.hasFocus())
+        self.assertIn('2 compositions', dialog.status.text())
+        self.assertFalse(dialog.action.isEnabled())
+        self.assertFalse(dialog.engine.running)
+        dialog.compositions.setCurrentIndex(1)
+        self.assertEqual(dialog.place.parent.name.split()[0], 'System')
+        self.assertFalse(dialog.engine.running)
+        QTest.mouseClick(dialog.action, Qt.MouseButton.LeftButton)
+        wait_until(lambda: dialog.pages.currentIndex() == 1)
+        self.assertTrue(dialog.action.hasFocus())
+
+    def test_cancel_and_change_while_the_project_is_created(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        codegen = codegen_folder(self.root / 'cancel')
+        documents = self.root / 'cancel documents'
+        window = self.window()
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_DOCUMENTS': str(documents)}):
+            dialog = self.dialog(window, codegen)
+            wait_until(lambda: dialog._task == 'create')
+            self.assertTrue(dialog.progress.isVisible())
+            self.assertEqual(dialog.status.text(), 'Creating the project...')
+            QTest.keyClick(dialog, Qt.Key.Key_Escape)
+            self.assertFalse(dialog.isVisible())
+            self.assertFalse(dialog.engine.running)
+            self.assertIsNone(dialog.created)
+            # Nothing is left of it, also not the folders that were made for it.
+            self.assertFalse(documents.exists())
+
+            # Change while it is created: it is written at the chosen place instead.
+            dialog = self.dialog(window, codegen)
+            wait_until(lambda: dialog._task == 'create')
+            other = self.root / 'chosen place' / 'project.json'
+            dialog.ask_save = lambda *_: str(other)
+            QTest.mouseClick(dialog.change_button, Qt.MouseButton.LeftButton)
+            wait_until(lambda: dialog.pages.currentIndex() == 1)
+        self.assertTrue(other.is_file())
+        self.assertFalse(documents.exists())
+        self.assertEqual(self.messages, [])
+
+        # In a folder that was there before, what was still written stays, and the user is told.
+        existing = self.root / 'existing documents'
+        (existing / 'ASW SIL' / 'System').mkdir(parents=True)
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_DOCUMENTS': str(existing)}):
+            dialog = self.dialog(window, codegen)
+            wait_until(lambda: dialog._task == 'create')
+            dialog.reject()
+        written = (existing / 'ASW SIL' / 'System' / 'project.json').is_file()
+        self.assertEqual(written, bool(self.messages))
+        self.assertTrue((existing / 'ASW SIL' / 'System').is_dir())
+
+    def test_closing_the_order_page_keeps_the_project(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        from studio.dialogs import NewProjectDialog
+
+        codegen = codegen_folder(self.root / 'keep')
+        window = self.window()
+        said, timer = [], QTimer()
+
+        def close():
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, NewProjectDialog) and dialog.pages.currentIndex() == 1:
+                said.append(dialog.answers.text())
+                timer.stop()
+                dialog.cancel.click()
+
+        timer.timeout.connect(close)
+        timer.start(20)
+        window.new_project(codegen)
+        self.assertEqual(len(said), 1)
+        self.assertIn(f'Project written: {window.project}', said[0])
+        self.assertIs(window.center.currentWidget(), window.ready)
+
+    def test_engine_errors_stay_visible_and_open_their_file(self):
+        empty = self.root / 'empty root'
+        empty.mkdir()
+        window = self.window()
+        dialog = self.dialog(window, empty)
+        wait(dialog.finished_step)
+        self.assertEqual(dialog.status.text(), 'The ARXML cannot be read.')
+        self.assertTrue(dialog.error.isVisible())
+        self.assertIn('No composition ARXML export below', dialog.error.toPlainText())
+        self.assertTrue(dialog.root.hasFocus())
+        self.assertFalse(dialog.open_button.isVisible())
+
+        codegen = codegen_folder(self.root / 'damaged')
+        damaged = codegen / 'arxml' / 'composition.arxml'
+        damaged.write_bytes(damaged.read_bytes()[:400])
+        dialog.root.setText(str(codegen))
         dialog.read_compositions()
         wait(dialog.finished_step)
-        self.assertEqual(dialog.compositions.currentText(), '/Top/System')
-        dialog.action.click()
-        wait(dialog.finished_step)
-        self.assertEqual(dialog.pages.currentIndex(), 1, dialog.status.text())
+        self.assertIn('composition.arxml:', dialog.error.toPlainText())
+        self.assertTrue(dialog.open_button.isVisible())
+        opened = []
+        window.open_location = opened.append
+        dialog.open_button.click()
+        self.assertEqual(Path(opened[0].file), damaged)
+        self.assertGreater(opened[0].line, 0)
+
+
+class TestNewLog(WindowCase):
+    """Writing log scenarios needs no engine; the files only have to be there."""
+
+    def project(self, name):
+        project = write_project(self.root / name)
+        can = project.parent / 'can \u00e4'
+        can.mkdir()
+        for file in ('vehicle.dbc', 'chassis.dbc', 'signals.xlsx', 'drive.blf', 'night.blf'):
+            (can / file).write_bytes(b'')
+        return project, can
+
+    def dialog(self, window, project, **options):
+        from studio.dialogs import LogScenarioDialog
+
+        dialog = LogScenarioDialog(project, window, **options)
+        dialog.message = self.messages.append
+        self.addCleanup(dialog.close)
+        dialog.show()
+        dialog.activateWindow()
+        settle()
+        return dialog
+
+    def answered(self, window, log, answer):
+        """window.new_log_scenario with answer(dialog) in place of the user."""
+        from studio.dialogs import LogScenarioDialog
+
+        seen = []
+
+        def exec_(dialog):
+            dialog.show()
+            settle()
+            seen.append(answer(dialog))
+            return dialog.result()
+
+        with patch.object(LogScenarioDialog, 'exec', exec_):
+            window.new_log_scenario(log)
+        return seen[0]
+
+    def first_log(self, window, can):
+        def answer(dialog):
+            self.assertTrue(dialog.full)
+            self.assertEqual(dialog.dbc.rowCount(), 0)
+            dialog.add_dbc(can / 'vehicle.dbc', '1')
+            dialog.add_dbc(can / 'chassis.dbc')
+            dialog.definitions.setText(str(can / 'signals.xlsx'))
+            dialog.warmup.setText('2000')
+            dialog.create_button.click()
+            return dialog.created
+
+        return self.answered(window, can / 'drive.blf', answer)
+
+    def test_the_first_log_asks_for_everything_and_the_next_one_for_nothing(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        project, can = self.project('next log')
+        window = self.window()
+        window.open_project(project)
+        first = self.first_log(window, can)
+        self.assertEqual(first, project.parent / 'drive.json')
+
+        def answer(dialog):
+            self.assertFalse(dialog.full)
+            self.assertEqual(dialog.summary.full,
+                             'vehicle.dbc (channel 1), chassis.dbc; signals.xlsx; warm-up 2000 ms')
+            self.assertIn(str(can / 'chassis.dbc'), dialog.summary.toolTip())
+            for hidden in (dialog.dbc, dialog.definitions, dialog.warmup, dialog.start, dialog.duration,
+                           dialog.missing):
+                self.assertFalse(hidden.isVisible(), hidden)
+            self.assertTrue(dialog.create_button.isDefault() and dialog.create_button.hasFocus())
+            # The name of the log is taken, so another one is proposed.
+            self.assertEqual(dialog.name.text(), 'drive 2')
+            QTest.keyClick(dialog, Qt.Key.Key_Return)
+            return dialog.created
+
+        second = self.answered(window, can / 'drive.blf', answer)
+        self.assertEqual(second, project.parent / 'drive 2.json')
+        self.assertEqual(json.loads(second.read_text(encoding='utf-8')), {
+            'log': 'can \u00e4/drive.blf', 'signals': 'can \u00e4/signals.xlsx', 'warmup_ms': 2000,
+            'dbc': [{'file': 'can \u00e4/vehicle.dbc', 'channel': 1}, 'can \u00e4/chassis.dbc']})
+        self.assertEqual(window.scenario(), second)
+        self.assertEqual(self.messages, [])
+
+    def test_inputs_of_the_newest_log_scenario_and_a_missing_file(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        project, can = self.project('from file')
+        for name, file, age in (('old.json', 'chassis.dbc', 100), ('newer.json', 'vehicle.dbc', 0)):
+            path = project.parent / name
+            path.write_text(json.dumps({'log': 'can \u00e4/drive.blf', 'dbc': [f'can \u00e4/{file}'],
+                                        'signals': 'can \u00e4/signals.xlsx'}), encoding='utf-8')
+            os.utime(path, (path.stat().st_atime, path.stat().st_mtime - age))
+        window = self.window()
+        window.open_project(project)
+        inputs = window._log_inputs()
+        self.assertEqual(inputs, {'dbc': [[str(can / 'vehicle.dbc'), '']], 'signals': str(can / 'signals.xlsx'),
+                                  'warmup': ''})
+
+        (can / 'vehicle.dbc').unlink()
+        dialog = self.dialog(window, project, log=can / 'night.blf', inputs=inputs)
+        self.assertFalse(dialog.full)
+        self.assertEqual(dialog.missing.text(), 'Missing: vehicle.dbc; replace it with Change.')
+        self.assertTrue(dialog.missing.isVisible())
+        self.assertFalse(dialog.create_button.isEnabled())
+        self.assertTrue(dialog.change_button.hasFocus())
+        dialog.create()
+        self.assertIn('Missing', self.messages.pop())
+        QTest.mouseClick(dialog.change_button, Qt.MouseButton.LeftButton)
+        settle()
+        self.assertTrue(dialog.full and dialog.dbc.isVisible())
+        self.assertFalse(dialog.dbc.item(0, 0).icon().isNull())
+        self.assertEqual(dialog.missing.text(), 'Missing: vehicle.dbc; replace it.')
+        dialog.dbc.selectRow(0)
+        dialog.remove_button.click()
+        dialog.add_dbc(can / 'chassis.dbc')
+        self.assertTrue(dialog.create_button.isEnabled())
+        self.assertFalse(dialog.missing.isVisible())
+        # Start and duration are below More and are never taken over.
+        self.assertFalse(dialog.start.isVisible())
+        dialog.more_button.click()
+        self.assertTrue(dialog.start.isVisible() and dialog.duration.isVisible())
+        self.assertEqual((dialog.start.text(), dialog.duration.text()), ('', ''))
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        self.assertFalse(dialog.isVisible())
+        self.assertIsNone(dialog.created)
+        self.assertEqual(sorted(path.name for path in project.parent.glob('*.json')),
+                         ['newer.json', 'old.json', 'project.json'])
+
+
+class TestDialogs(WindowCase):
+    def test_new_project_from_codegen_folders(self):
+        from studio.dialogs import NewProjectDialog
+
+        codegen = codegen_folder(self.root / 'code gen')
+        documents = self.root / 'Documents'
+        window = self.window()
+        dialog = NewProjectDialog(window, codegen)
+        self.addCleanup(dialog.close)
+        # One composition and the proposed place: nothing is left to ask, so the order is shown.
+        wait_until(lambda: dialog.pages.currentIndex() == 1)
+        target = documents / 'ASW SIL' / 'System' / 'project.json'
+        self.assertEqual((dialog.compositions.currentText(), dialog.path), ('/Top/System', target))
         self.assertEqual(dialog.schedule.rowCount(), 6)
-        self.assertTrue(all(dialog.schedule.item(row, 4).text().startswith('proposal') for row in range(6)))
+        for row in range(6):
+            why = dialog.schedule.item(row, 4)
+            self.assertTrue(why.text().startswith('Proposal: '), why.text())
+            self.assertFalse(why.icon().isNull())
+        self.assertEqual(dialog.count_label.text(),
+                         '6 of 6 lines are only a proposal: check them against your scheduler.')
+        self.assertIn(f'Project written: {target}', dialog.answers.text())
+        self.assertEqual(dialog.action.text(), 'Use this order')
         order = [(entry['instance'], entry['event']) for entry in dialog.entries]
         # Init events stay before periodic ones.
         self.assertFalse(dialog.can_move(1, 1))
         dialog.schedule.selectRow(2)
         dialog.move(1)
         dialog.action.click()
-        self.assertEqual(dialog.created, target.resolve())
+        self.assertEqual(dialog.created, target)
         saved = json.loads(target.read_text(encoding='utf-8'))['schedule']
         order[2], order[3] = order[3], order[2]
         self.assertEqual([(entry['instance'], entry['event']) for entry in saved], order)
         self.assertEqual([entry['order'] for entry in saved], list(range(6)))
+        stored = target.read_bytes()
 
-        again = NewProjectDialog(window)
+        # A project is there now: another place is proposed, and the file is never replaced.
+        again = NewProjectDialog(window, codegen)
         self.addCleanup(again.close)
-        again.root.setText(str(folder / 'codegen'))
-        again.file.setText(str(target))
-        again.action.click()
-        wait(again.finished_step)
-        self.assertIsNone(again.created)
-        self.assertIn('File already exists', again.status.text())
+        wait_until(lambda: again.pages.currentIndex() == 1)
+        self.assertEqual(again.path, documents / 'ASW SIL' / 'System 2' / 'project.json')
+        third = NewProjectDialog(window)
+        self.addCleanup(third.close)
+        third.message = self.messages.append
+        third.ask_save = lambda *_: str(target)
+        third.choose_place()
+        self.assertIn('never replaced', self.messages.pop())
+        self.assertIsNone(third.place)
+        third.root.setText(str(codegen))
+        third.ask_save = lambda *_: str(self.root / 'by hand')
+        third.choose_place()
+        # The file appears after it was chosen.
+        (self.root / 'by hand.json').write_bytes(stored)
+        third.read_compositions()
+        wait(third.finished_step)
+        self.assertIn('exists already', self.messages.pop())
+        self.assertEqual((third.pages.currentIndex(), third.created), (0, None))
+        self.assertEqual(target.read_bytes(), stored)
 
     def test_new_log_scenario_and_settings(self):
         from studio.dialogs import HelpDialog, LogScenarioDialog, RunSettingsDialog

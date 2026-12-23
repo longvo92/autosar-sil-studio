@@ -500,6 +500,50 @@ class TestSession(unittest.TestCase):
         (self.root / 'a file').write_text('', encoding='utf-8')
         self.assertFalse(writable_folder(self.root / 'a file'))
 
+    def test_place_of_a_new_project(self):
+        from studio.session import inside, propose_project
+
+        documents = self.root / 'T\u00e0i li\u1ec7u'
+        base = documents / 'ASW SIL'
+        self.assertEqual(propose_project(documents, '/Top/System'), base / 'System' / 'project.json')
+        self.assertFalse(documents.exists())
+        for folder in ('System', 'System 2'):
+            (base / folder).mkdir(parents=True)
+            (base / folder / 'project.json').write_text('{}', encoding='utf-8')
+        (base / 'System 3').write_text('a file, not a folder', encoding='utf-8')
+        self.assertEqual(propose_project(documents, '/Top/System'), base / 'System 4' / 'project.json')
+        root = self.root / 'codegen'
+        self.assertTrue(inside(root, root) and inside(root / 'a' / 'b.json', root))
+        self.assertTrue(inside(root / 'x' / '..' / 'b.json', root))
+        self.assertFalse(inside(self.root / 'codegen 2' / 'b.json', root) or inside(self.root, root))
+
+    def test_what_a_log_scenario_leaves_for_the_next_one(self):
+        from studio.session import log_inputs, newest_log_inputs, propose_scenario_name, valid_log_inputs
+
+        folder = self.root / 'sc\u00e9narios'
+        folder.mkdir()
+        path = folder / 'drive.json'
+        # Relative paths mean the folder of the scenario file, as for the command line.
+        path.write_text(json.dumps({'log': 'd.blf', 'dbc': ['../dbc/a.dbc', {'file': 'b.dbc', 'channel': 2}],
+                                    'signals': 'signals.csv', 'warmup_ms': 0, 'start_ms': 5}), encoding='utf-8')
+        found = log_inputs(path)
+        self.assertEqual(found, {'dbc': [[str(self.root / 'dbc' / 'a.dbc'), ''], [str(folder / 'b.dbc'), '2']],
+                                 'signals': str(folder / 'signals.csv'), 'warmup': '0'})
+        self.assertTrue(valid_log_inputs(found))
+        self.assertFalse(valid_log_inputs({**found, 'dbc': []}) or valid_log_inputs(None))
+        for number, text in enumerate(('{', '[1]', '{"log": "a.blf"}', '{"log": "a.blf", "dbc": 3, "signals": "s"}',
+                                       '{"blf": "a.blf"}')):
+            other = folder / f'other {number}.json'
+            other.write_text(text, encoding='utf-8')
+            self.assertIsNone(log_inputs(other), text)
+        later = [folder / 'other 0.json', folder / 'table.csv', folder / 'gone.json', path]
+        self.assertEqual(newest_log_inputs(later), found)
+        self.assertIsNone(newest_log_inputs(later[:3]))
+
+        self.assertEqual(propose_scenario_name(folder, 'night'), 'night')
+        (folder / 'drive 2.json').write_text('{}', encoding='utf-8')
+        self.assertEqual(propose_scenario_name(folder, 'drive'), 'drive 3')
+
     def test_phase_of_a_run(self):
         from studio.session import elapsed_text, run_phase
 
