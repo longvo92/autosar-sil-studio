@@ -361,6 +361,19 @@ class TestLogScenarios(unittest.TestCase):
             prepare_replay([self.scenario()], self.root / 'data', project.fields, tick, model=project.model,
                            require_expected=False)
 
+    def test_an_automatic_response_does_not_block_a_log(self):
+        project_files(self.root)
+        manifest = json.loads(self.path.read_text())
+        manifest['services']['nv']['default'] = 'automatic'
+        self.path.write_text(json.dumps(manifest))
+        project, tick, _, _ = generate_code(self.path, self.root / 'automatic')
+        from sil_scenarios import assumption_lines, prepare_replay
+
+        data, = prepare_replay([self.scenario()], self.root / 'data', project.fields, tick, model=project.model,
+                               require_expected=False)
+        lines = assumption_lines(project.assumptions, data.columns)
+        self.assertEqual(len([line for line in lines if line.startswith('operation nv has no provider')]), 1, lines)
+
     def test_problems_are_reported_together(self):
         inputs = {**INPUTS, 'Veh_Bad': ('uint16', 'unsupported', 0), 'Veh_Missing': ('uint16', None, 0),
                   'Veh_Blank': ('uint16', None, 0), 'Veh_Twice': ('uint16', None, 0)}

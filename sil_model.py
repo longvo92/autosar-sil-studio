@@ -7,7 +7,7 @@ import re
 from sil_contract import check, identifier, integer, keys, mapping, number, source_paths
 from sil_folders import folder_in
 from sil_headers import FIXED_CONSTANTS
-from sil_types import RESERVED_NAMES, Types, DEFAULT_INITIALIZER
+from sil_types import AUTOMATIC, RESERVED_NAMES, Types, DEFAULT_INITIALIZER
 
 
 DECIMAL = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?')
@@ -83,6 +83,8 @@ class Service:
     server: Endpoint | None
     default: Response | None = None
     unconnected: bool = False
+    # The response is AUTOMATIC: nobody gave it, so a run has to say that it is made up.
+    automatic: bool = False
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,9 @@ def parse_scaling(name, spec, type_name, types):
 
 
 def parse_response(name, spec, arguments, types):
+    if spec == AUTOMATIC:
+        return Response(0, tuple((argument.name, types.value(argument.type_name))
+                                 for argument in arguments if argument.direction != 'in'))
     keys(spec, ('status',), ('out',))
     outputs = [argument for argument in arguments if argument.direction != 'in']
     values = mapping(spec.get('out', {}))
@@ -295,7 +300,8 @@ def parse_composition(cfg, path):
         if 'default' in service:
             check(server is None, f'Default response for a service with a server {name}')
             default = parse_response(name, service['default'], clients[0].arguments, types)
-        services.append(Service(name, clients, server, default, unconnected_flag(name, service, 'server')))
+        services.append(Service(name, clients, server, default, unconnected_flag(name, service, 'server'),
+                                service.get('default') == AUTOMATIC))
     check(used == endpoints.keys(), f'Unresolved endpoints: {", ".join(sorted(endpoints.keys() - used))}')
 
     ordered = {}

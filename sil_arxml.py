@@ -8,7 +8,7 @@ from xml.parsers import expat
 
 from sil_contract import check, float32_number, identifier, integer, keys, mapping, number
 from sil_folders import CodegenFolders, code_spec, differences, folder_in, shared_utilities
-from sil_types import BUILTIN_TYPES
+from sil_types import AUTOMATIC, BUILTIN_TYPES
 
 
 AUTOSAR_NS = 'http://autosar.org/schema/r4.0'
@@ -1145,6 +1145,10 @@ class Importer:
         for name, response in responses.items():
             if name in services and 'server' not in services[name]:
                 services[name]['default'] = response
+        # Nothing in the composition answers these; the scenario may, and every run lists the ones it leaves open.
+        for service in services.values():
+            if 'server' not in service:
+                service.setdefault('default', AUTOMATIC)
 
     def add_group(self, ports, leaf_scopes, initials):
         boundary = [port for port in ports if not port.scope]

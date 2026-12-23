@@ -163,7 +163,7 @@ def assumption_metadata(model):
                               for name, output in service.default.outputs
                               for suffix, value in value_leaves(output))
             entries.append({'kind': 'operation', 'name': service.name, 'unconnected': service.unconnected,
-                            'fields': fields})
+                            'automatic': service.automatic, 'fields': fields})
     for component in model.components:
         for irv in component.irvs:
             if {kind for _, kind, _ in irv.accesses} == {'read'}:

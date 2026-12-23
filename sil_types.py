@@ -5,6 +5,8 @@ from sil_contract import ScalarRange, check, float32_number, identifier, integer
 
 
 DEFAULT_INITIALIZER = object()
+# The default response of a service that nobody provides or answers: status 0 and zero in every output.
+AUTOMATIC = 'automatic'
 # Names of the generated standard headers. The 64-bit platform types exist there but are not supported values.
 RESERVED_NAMES = ('Std_ReturnType', 'E_OK', 'E_NOT_OK', 'sint64', 'uint64', 'float64')
 

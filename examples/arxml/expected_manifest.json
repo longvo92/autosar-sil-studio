@@ -28,7 +28,7 @@
     "cluster__source_Link_Data": {"readers": ["cluster__consumer.Link.Data"], "writer": "cluster__source.Link.Data"}
   },
   "services": {
-    "Remote_Adjust": {"clients": ["cluster__consumer.Remote.Adjust"]},
+    "Remote_Adjust": {"clients": ["cluster__consumer.Remote.Adjust"], "default": "automatic"},
     "cluster__source_Srv_Adjust": {"clients": ["cluster__consumer.Local.Adjust"], "server": "cluster__source.Srv.Adjust"}
   },
   "schedule": [

@@ -227,9 +227,17 @@ def assumption_lines(assumptions, columns):
         if kind == 'irv':
             lines.append(f'inter-runnable variable {name} is never written, held at {entry["value"]}')
             continue
+        missing = [(label, value) for column, label, value in fields if column not in supplied]
+        # Metadata of an earlier version does not have the key.
+        if entry.get('automatic') and missing:
+            if len(missing) == len(fields):
+                answer = 'status=0' + (' and zero data' if len(fields) > 1 else '')
+            else:
+                answer = ' '.join(f'{label}={value}' for label, value in missing)
+            lines.append(f'operation {name} has no provider and no given response, answered with {answer}')
+            continue
         if entry['unconnected']:
             lines.append(f'unconnected {kind} {name}')
-        missing = [(label, value) for column, label, value in fields if column not in supplied]
         if not missing:
             continue
         if kind == 'operation':
