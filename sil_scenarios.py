@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import struct
 import zlib
 
@@ -231,10 +232,11 @@ def assumption_lines(assumptions, columns):
         # Metadata of an earlier version does not have the key.
         if entry.get('automatic') and missing:
             if len(missing) == len(fields):
-                answer = 'status=0' + (' and zero data' if len(fields) > 1 else '')
+                outputs = dict.fromkeys(re.split(r'[.\[]', label)[1] for _, label, _ in fields[1:])
+                answer = 'and no given response, answered with status=0' + (f' and zero in {", ".join(outputs)}' if outputs else '')
             else:
-                answer = ' '.join(f'{label}={value}' for label, value in missing)
-            lines.append(f'operation {name} has no provider and no given response, answered with {answer}')
+                answer = 'and no given ' + ' '.join(f'{label}, taken as {value};' for label, value in missing).rstrip(';')
+            lines.append(f'operation {name} has no provider {answer}')
             continue
         if entry['unconnected']:
             lines.append(f'unconnected {kind} {name}')

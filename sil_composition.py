@@ -172,6 +172,34 @@ def assumption_metadata(model):
     return entries
 
 
+def stub_inputs(model):
+    """What a log scenario can set of the services without a server: [name, details] like the external inputs.
+
+    The name joins service and argument, as that of a signal joins port and element; "return" is the returned status.
+    """
+    result = []
+    for service in model.services:
+        if service.server:
+            continue
+        default = service.default
+        values = dict(default.outputs) if default else {}
+        result.append([f'{service.name}_return', {
+            'column': f'status.{service.name}', 'type': 'uint8', 'writer': False, 'scaling': None,
+            'initial': default.status if default else 0}])
+        for argument in service.clients[0].arguments:
+            if argument.direction == 'in':
+                continue
+            scalar = not model.types.aggregate(argument.type_name)
+            leaf = next(model.types.leaves(argument.type_name))
+            scaling = service.scaling.get(argument.name)
+            result.append([f'{service.name}_{argument.name}', {
+                'column': f'out.{service.name}.{argument.name}', 'writer': False,
+                'type': TYPE_NAMES[leaf.width, leaf.limit, leaf.minimum] if scalar else None,
+                'scaling': list(scaling) if isinstance(scaling, tuple) else scaling,
+                'initial': values.get(argument.name, model.types.value(argument.type_name)) if scalar else None}])
+    return result
+
+
 def composition_description(model, signals, irvs):
     """Who writes, reads and calls what, and when; a result carries it for its reader."""
     services = [{'name': service.name, 'server': service.server.instance if service.server else None,
@@ -330,7 +358,7 @@ def generate_typed(model, include_dirs=(), debug=False):
                  '    sil_m2_quiet = quiet;', *resets, '}']
     events = [Event(declare(event.instance, event.name, lambda symbol: f'void {symbol}(void)'), event.period,
                     event.offset) for event in model.events]
-    description = {'signals': signals, 'columns': recording.columns, 'irv_columns': irv_recording.columns,
+    description = {'signals': signals, 'stubs': stub_inputs(model), 'columns': recording.columns, 'irv_columns': irv_recording.columns,
                    'schedule': [[event.instance, event.name, event.period, event.offset] for event in model.events],
                    'description': composition_description(model, described, described_irvs)}
     targets = []

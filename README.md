@@ -59,6 +59,9 @@ A log scenario is a JSON file next to the log:
 {"log": "drive.blf", "dbc": ["vehicle.dbc"], "signals": "signals.xlsx", "warmup_ms": 2000}
 ```
 
+`signals` maps CAN signals and constants to the model. [examples/mapping](examples/mapping/README.md) is a runnable example
+to copy, with an Excel file for sender-receiver data and for the answers of client-server operations.
+
 ## Limits
 
 - Explicit, unqueued sender-receiver, synchronous client-server and explicit inter-runnable variables. PIM, implicit and queued communication and asynchronous calls are rejected.

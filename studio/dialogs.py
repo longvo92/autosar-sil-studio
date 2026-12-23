@@ -624,7 +624,8 @@ class NewProjectDialog(Dialog):
         self.stub_note.setText(
             f'<b>{len(rows)} {"operation has" if len(rows) == 1 else "operations have"} no provider and '
             f'{"is" if len(rows) == 1 else "are"} answered by a stub.</b> Every run lists them as assumptions. For '
-            'other values add "responses" to the project file, or out. and status. columns to a CSV scenario.')
+            'other values add rows to the signal definitions of a log scenario, "responses" to the project file, or '
+            'out. and status. columns to a CSV scenario.')
         self.stubs.setRowCount(len(rows))
         for row, texts in enumerate(rows):
             for column, text in enumerate(texts):

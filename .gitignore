@@ -13,7 +13,9 @@ artifacts/
 *.arxml
 !examples/arxml/*.arxml
 *.dbc
+!examples/mapping/vehicle.dbc
 *.blf
+!examples/mapping/drive.blf
 *.a2l
 *.mat
 *.slx

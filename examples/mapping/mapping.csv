@@ -1,0 +1,8 @@
+Side,Interface,Data Element,CAN Signal,Message,Datatype,Formula,Value Map,Constant,Enabled,Note
+input,RP_Vehicle,Speed,VehSpd,VehicleState,,,,,TRUE,"S/R from CAN: Interface = R-port, Data Element = data element. Physical values; the CompuMethod of the model gives the raw value."
+input,RP_Vehicle,Gear,GearPos,,,,"0=0, 4=1, 7=2",,TRUE,"S/R from CAN with other codes: CAN value = model value. Without Message the DBC is searched."
+input,RP_Vehicle,Enable,,,,,,1,TRUE,"S/R that is not on CAN: a constant."
+input,RP_IoHwAb,DIO_Get_Level,PlugDetected,ChargeState,,,,,TRUE,"C/S output from CAN: Interface = R-port, Data Element = OPERATION_ARGUMENT."
+input,RP_IoHwAb,DIO_Get_return,IoFault,ChargeState,,,,,TRUE,"C/S return value from CAN: OPERATION_return, 0 = E_OK. Not needed when it is always E_OK."
+input,RP_Nv,ReadLimit_Limit,,,,,,80,TRUE,"C/S output that is not on CAN: a constant, here 80 km/h from NvM."
+output,PP_Control,SpeedLimit,SpdLimit,ControlOut,,,,,TRUE,"Output of the ECU in the log: shown next to the result, never judged."

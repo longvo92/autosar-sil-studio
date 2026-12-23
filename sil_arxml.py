@@ -1224,6 +1224,12 @@ class Importer:
                     spec['server'] = providers[0].endpoint(member)
                 elif unconnected:
                     spec['unconnected'] = True
+                if not providers:
+                    scalings = {name: self.scaling(node, type_name) for node, (name, direction, type_name)
+                                in zip(member.items('ARGUMENTS'), detail) if direction != 'in'}
+                    scalings = {name: scaling for name, scaling in scalings.items() if scaling is not None}
+                    if scalings:
+                        spec['scaling'] = scalings
                 target = self.manifest['services']
             if name in target:
                 member.fail(f'Ambiguous connection name {name}')

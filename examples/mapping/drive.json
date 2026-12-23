@@ -1,0 +1,5 @@
+{
+  "log": "drive.blf",
+  "dbc": ["vehicle.dbc"],
+  "signals": "mapping.xlsx"
+}

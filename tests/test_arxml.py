@@ -461,8 +461,9 @@ class TestArxml(unittest.TestCase):
         self.assertEqual(load_manifest(self.path)['services']['Remote_Adjust']['default'], 'automatic')
         with self.csv.open(newline='') as stream:
             rows = list(csv.DictReader(stream))[:2]
-        for kept, line in (((), 'status=0 and zero data'),
-                           (('status.Remote_Adjust', 'out.Remote_Adjust.state'), 'out.result[0]=0 out.result[1]=0')):
+        for kept, line in (((), 'response, answered with status=0 and zero in result, state'),
+                           (('status.Remote_Adjust', 'out.Remote_Adjust.state'), 
+                            'out.result[0], taken as 0; out.result[1], taken as 0')):
             with self.subTest(kept=kept):
                 shown = [{name: value for name, value in row.items() if name in kept
                           or not name.startswith(('status.', 'out.', 'expect.'))} for row in rows]
@@ -480,8 +481,7 @@ class TestArxml(unittest.TestCase):
                     writer.writerow(shown[0])
                 result = self.run_case('--scenario', scenario)
                 self.assertEqual(result.returncode, 0, result.stdout)
-                self.assertIn('  operation Remote_Adjust has no provider and no given response, answered with '
-                              f'{line}\n', result.stdout)
+                self.assertIn(f'  operation Remote_Adjust has no provider and no given {line}\n', result.stdout)
 
     @unittest.skipUnless(CLANG, 'Optional Clang tooling is unavailable')
     def test_optional_prototype_check(self):
