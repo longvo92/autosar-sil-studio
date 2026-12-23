@@ -42,6 +42,32 @@ class TestExample(unittest.TestCase):
                       metadata['assumptions'])
         self.assertFalse([line for line in metadata['assumptions'] if 'operation RP_IoHwAb' in line])
 
+    def test_a_result_shows_scaled_answers_and_the_gaps_of_their_messages(self):
+        import can
+
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / 'mapping'
+            shutil.copytree(EXAMPLE, folder)
+            with can.BLFReader(str(folder / 'drive.blf')) as reader:
+                frames = list(reader)
+            first = min(frame.timestamp for frame in frames)
+            # ChargeState, which carries both answers of the I/O driver, pauses.
+            with can.BLFWriter(str(folder / 'drive.blf')) as writer:
+                for frame in frames:
+                    if frame.arbitration_id != 512 or not 0.195 < frame.timestamp - first < 0.805:
+                        writer.on_message_received(frame)
+            process = run(folder / 'project.json', '--scenario', folder / 'drive.json', '--work-dir', Path(temp) / 'work',
+                          '--save-result', Path(temp) / 'gap.silrun')
+            self.assertEqual(process.returncode, 3, process.stdout)
+            metadata = read(Path(temp) / 'gap.silrun')[0]
+        spans = {metadata['columns'][item['column']]['name']: item['spans'] for item in metadata['held']}
+        for name in ('out.RP_IoHwAb_DIO_Get.Level', 'status.RP_IoHwAb_DIO_Get'):
+            self.assertEqual(spans[name], [[200.0, 810.0]])
+        self.assertNotIn('out.RP_Nv_ReadLimit.Limit', spans)
+        limits = [column for column in metadata['columns'] if column['name'].endswith('ReadLimit.Limit')]
+        self.assertEqual([(column['kind'], column['scaling']) for column in limits],
+                         [('stub', ['0', '1', '10']), ('call', ['0', '1', '10'])])
+
 
 @unittest.skipUnless(HAVE_LOGS, 'Optional python-can and cantools packages are unavailable')
 class TestOperationRows(unittest.TestCase):

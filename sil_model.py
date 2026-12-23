@@ -87,6 +87,8 @@ class Service:
     automatic: bool = False
     # Output argument: how the physical value follows from the raw one, as for a signal.
     scaling: dict = field(default_factory=dict)
+    # Ports of the composition with the same interface as an unconnected service; a connector may be missing.
+    offered_by: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -292,7 +294,7 @@ def parse_composition(cfg, path):
     services = []
     for name, service in mapping(cfg['services']).items():
         identifier(name)
-        keys(service, ('clients',), ('server', 'default', 'unconnected', 'scaling'))
+        keys(service, ('clients',), ('server', 'default', 'unconnected', 'scaling', 'offered_by'))
         check(isinstance(service['clients'], list) and service['clients'], f'Missing clients for {name}')
         clients = tuple(connect(client, 'call') for client in service['clients'])
         server = connect(service['server'], 'server') if 'server' in service else None
@@ -306,10 +308,14 @@ def parse_composition(cfg, path):
         outputs = {argument.name: argument.type_name for argument in clients[0].arguments if argument.direction != 'in'}
         check(set(scaling) <= set(outputs) and not (scaling and server),
               f'Scaling of service {name} needs output arguments of a service without a server')
-        services.append(Service(name, clients, server, default, unconnected_flag(name, service, 'server'),
+        unconnected = unconnected_flag(name, service, 'server')
+        offers = service.get('offered_by', [])
+        check(isinstance(offers, list) and all(isinstance(port, str) for port in offers) and (unconnected or not offers),
+              f'Invalid offered_by of service {name}')
+        services.append(Service(name, clients, server, default, unconnected,
                                 service.get('default') == AUTOMATIC,
                                 {argument: parse_scaling(f'{name}.{argument}', value, outputs[argument], types)
-                                 for argument, value in scaling.items()}))
+                                 for argument, value in scaling.items()}, tuple(offers)))
     check(used == endpoints.keys(), f'Unresolved endpoints: {", ".join(sorted(endpoints.keys() - used))}')
 
     ordered = {}

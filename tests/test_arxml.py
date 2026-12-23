@@ -380,7 +380,7 @@ class TestArxml(unittest.TestCase):
         self.assertEqual(signal['readers'], ['cluster__source.In.Data'])
         service = manifest['services']['cluster__consumer_Remote_Adjust']
         self.assertEqual(service, {'clients': ['cluster__consumer.Remote.Adjust'], 'unconnected': True,
-                                   'default': 'automatic'})
+                                   'offered_by': ['cluster__source.Srv'], 'default': 'automatic'})
         unused = manifest['signals']['cluster__consumer_Result_Value']
         self.assertEqual(unused, {'readers': [], 'writer': 'cluster__consumer.Result.Value'})
 
@@ -393,6 +393,8 @@ class TestArxml(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('15 ms expect.cluster__consumer_Result_Value=287 expected 287', result.stdout)
             self.assertIn('  unconnected input cluster__source_In_Data\n'
+                          '  operation cluster__consumer_Remote_Adjust is not connected although cluster__source.Srv '
+                          'provides its interface; a connector may be missing\n'
                           '  unconnected operation cluster__consumer_Remote_Adjust\n', result.stdout)
 
     def test_unconnected_operation_without_call_point_needs_no_stub(self):

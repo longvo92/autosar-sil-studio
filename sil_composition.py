@@ -59,7 +59,11 @@ def trace_format(leaf):
     return ('%ld', 'long') if leaf.signed else ('%u', 'unsigned')
 
 
-def emit_call(endpoint, symbol, target, types, fields, code, resets, index, recording):
+def recorded_scaling(scaling):
+    return list(scaling) if isinstance(scaling, tuple) else scaling
+
+
+def emit_call(endpoint, symbol, target, types, fields, code, resets, index, recording, scaling):
     """Emit one client wrapper and the observations for its last completed call."""
     args = endpoint.arguments
     base = f'sil_m2_record_{index}'
@@ -92,10 +96,10 @@ def emit_call(endpoint, symbol, target, types, fields, code, resets, index, reco
                   count=links['count'])
     for i, arg, var in inputs:
         recording.add('call', f'in.{endpoint.name}.{arg.name}', endpoint.name, role, var, arg.type_name, types,
-                      available=count, count=links['count'])
+                      available=count, scaling=recorded_scaling(scaling.get(arg.name)), count=links['count'])
     for i, arg, var in outputs:
         recording.add('call', f'out.{endpoint.name}.{arg.name}', endpoint.name, role, var, arg.type_name, types,
-                      available=success, **links)
+                      available=success, scaling=recorded_scaling(scaling.get(arg.name)), **links)
 
     code.append(signature(symbol, args, types) + ' {')
     code += [f'    if ({count} == UINT16_MAX) {{',
@@ -163,7 +167,7 @@ def assumption_metadata(model):
                               for name, output in service.default.outputs
                               for suffix, value in value_leaves(output))
             entries.append({'kind': 'operation', 'name': service.name, 'unconnected': service.unconnected,
-                            'automatic': service.automatic, 'fields': fields})
+                            'automatic': service.automatic, 'offered_by': list(service.offered_by), 'fields': fields})
     for component in model.components:
         for irv in component.irvs:
             if {kind for _, kind, _ in irv.accesses} == {'read'}:
@@ -191,11 +195,10 @@ def stub_inputs(model):
                 continue
             scalar = not model.types.aggregate(argument.type_name)
             leaf = next(model.types.leaves(argument.type_name))
-            scaling = service.scaling.get(argument.name)
             result.append([f'{service.name}_{argument.name}', {
                 'column': f'out.{service.name}.{argument.name}', 'writer': False,
                 'type': TYPE_NAMES[leaf.width, leaf.limit, leaf.minimum] if scalar else None,
-                'scaling': list(scaling) if isinstance(scaling, tuple) else scaling,
+                'scaling': recorded_scaling(service.scaling.get(argument.name)),
                 'initial': values.get(argument.name, model.types.value(argument.type_name)) if scalar else None}])
     return result
 
@@ -276,7 +279,7 @@ def generate_typed(model, include_dirs=(), debug=False):
         var = f'sil_m2_cell_{index}'
         code.append(f'static {signal.type_name} {var} = {signal.initializer};')
         add_projection(fields, f'expect.{signal.name}', var, signal.type_name, types)
-        scaling = list(signal.scaling) if isinstance(signal.scaling, tuple) else signal.scaling
+        scaling = recorded_scaling(signal.scaling)
         scalar = not types.aggregate(signal.type_name)
         leaf = next(types.leaves(signal.type_name))
         signals.append([signal.name, {'type': TYPE_NAMES[leaf.width, leaf.limit, leaf.minimum] if scalar else None,
@@ -344,11 +347,13 @@ def generate_typed(model, include_dirs=(), debug=False):
                     code.append(f'static {arg.type_name} {var}{initial};')
                     add_projection(fields, f'out.{service.name}.{arg.name}', var, arg.type_name, types,
                                    required=default is None)
-                    recording.add('stub', f'out.{service.name}.{arg.name}', None, 'input', var, arg.type_name, types)
+                    recording.add('stub', f'out.{service.name}.{arg.name}', None, 'input', var, arg.type_name, types,
+                                  scaling=recorded_scaling(service.scaling.get(arg.name)))
                     responses[i] = var
             target = (status, responses)
         for client in service.clients:
-            emit_call(client, symbols[client.name], target, types, fields, code, resets, call_index, recording)
+            emit_call(client, symbols[client.name], target, types, fields, code, resets, call_index, recording,
+                      service.scaling)
             call_index += 1
 
     before_dispatch = None

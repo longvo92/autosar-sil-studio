@@ -247,14 +247,17 @@ def assumption_lines(assumptions, columns):
             lines.append(f'inter-runnable variable {name} is never written, held at {entry["value"]}')
             continue
         missing = [(label, value) for column, label, value in fields if column not in supplied]
-        # Metadata of an earlier version does not have the key.
+        # Metadata of an earlier version has neither offered_by nor automatic.
+        if entry.get('offered_by'):
+            lines.append(f'operation {name} is not connected although {", ".join(entry["offered_by"])} provides its '
+                         'interface; a connector may be missing')
         if entry.get('automatic') and missing:
             if len(missing) == len(fields):
                 outputs = dict.fromkeys(re.split(r'[.\[]', label)[1] for _, label, _ in fields[1:])
                 answer = 'and no given response, answered with status=0' + (f' and zero in {", ".join(outputs)}' if outputs else '')
             else:
                 answer = 'and no given ' + ' '.join(f'{label}, taken as {value};' for label, value in missing).rstrip(';')
-            lines.append(f'operation {name} has no provider {answer}')
+            lines.append(f'{"unconnected " if entry["unconnected"] else ""}operation {name} has no provider {answer}')
             continue
         if entry['unconnected']:
             lines.append(f'unconnected {kind} {name}')

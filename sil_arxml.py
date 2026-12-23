@@ -1224,6 +1224,11 @@ class Importer:
                     spec['server'] = providers[0].endpoint(member)
                 elif unconnected:
                     spec['unconnected'] = True
+                    # A component that offers the same interface hints at a forgotten connector.
+                    offers = sorted({f'{port.instance}.{port.node.name}' for port in self.ports.values()
+                                     if port.provided and port.scope in leaf_scopes and port.interface is interface})
+                    if offers:
+                        spec['offered_by'] = offers
                 if not providers:
                     scalings = {name: self.scaling(node, type_name) for node, (name, direction, type_name)
                                 in zip(member.items('ARGUMENTS'), detail) if direction != 'in'}
