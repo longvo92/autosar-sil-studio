@@ -11,6 +11,9 @@ All data is synthetic.
 
 - Only the joined name `INTERFACE_ELEMENT` counts. For an operation in a message such as `RP_IoHwAb_DIO_Get has no
   provider` append `_ARGUMENT` or `_return` to that name and cut it at any `_`.
+- A service port that the SWC does not delegate to the composition has the name of the SWC instance in front:
+  operation `GetValue` of port `ActiveTimeSrv` in the instance `Control_SWC` is `Control_SWC_ActiveTimeSrv` +
+  `GetValue_Value`. The import report and the assumptions show the full name.
 - Fill in either **CAN Signal** or **Constant**. **Value Map** (`CAN=model`) and then **Formula** (`/10`, `x*2+1`)
   change a CAN value. Both give physical values; the CompuMethod of the model turns them into raw ones.
 - IN arguments come from the code and are never mapped. Records and arrays cannot be mapped; give them in `responses`

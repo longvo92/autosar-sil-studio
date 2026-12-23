@@ -462,7 +462,7 @@ class TestArxml(unittest.TestCase):
         with self.csv.open(newline='') as stream:
             rows = list(csv.DictReader(stream))[:2]
         for kept, line in (((), 'response, answered with status=0 and zero in result, state'),
-                           (('status.Remote_Adjust', 'out.Remote_Adjust.state'), 
+                           (('status.Remote_Adjust', 'out.Remote_Adjust.state'),
                             'out.result[0], taken as 0; out.result[1], taken as 0')):
             with self.subTest(kept=kept):
                 shown = [{name: value for name, value in row.items() if name in kept

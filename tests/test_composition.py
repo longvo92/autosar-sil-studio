@@ -131,8 +131,15 @@ class TestComposition(unittest.TestCase):
 
     def test_missing_external_response(self):
         self.csv.write_text(self.csv.read_text().replace(',out.betaRemote.state', ''))
-        with self.assertRaisesRegex(ValueError, 'Missing service response'):
+        with self.assertRaisesRegex(ValueError, 'Missing service response: out.betaRemote.state'):
             generate(self.path, self.root / 'out')
+
+    def test_unknown_columns_are_named_with_similar_fields(self):
+        self.csv.write_text(self.csv.read_text().replace(',out.betaRemote.state', ',set.betaRemote_state,expect.zzz'))
+        with self.assertRaises(ValueError) as caught:
+            generate(self.path, self.root / 'out')
+        self.assertRegex(str(caught.exception), r'Unknown fields set\.betaRemote_state \(similar: out\.betaRemote\.state')
+        self.assertTrue(str(caught.exception).endswith('; expect.zzz'))
 
     def test_duplicate_json_key(self):
         source = self.path.read_text().replace('"components": {', '"components": {}, "components": {')

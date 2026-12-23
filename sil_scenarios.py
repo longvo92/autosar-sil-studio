@@ -164,6 +164,22 @@ class ScenarioData:
         return self.expected and (self.ticks - 1) * tick >= self.warmup
 
 
+def unknown_fields(names, fields):
+    """Name every unknown column, with the fields of the same kind that resemble it most."""
+    def words(name):
+        return set(re.split(r'[._\[\]]+', name.lower())) - {'', 'set', 'out', 'status', 'expect', 'in', 'count'}
+
+    lines = []
+    for name in names:
+        # A response is easily taken for an input, so set., out. and status. count as one kind.
+        observed, wanted = name.startswith('expect.'), words(name)
+        ranked = sorted((-len(wanted & words(field)) / len(wanted | words(field)), field) for field in fields
+                        if field.startswith('expect.') == observed and wanted & words(field))
+        close = [field for score, field in ranked if score <= -0.4][:3]
+        lines.append(name + (f' (similar: {", ".join(close)})' if close else ''))
+    return f'Unknown field{"s" if len(names) > 1 else ""} ' + '; '.join(lines)
+
+
 def write_dataset(scenario, dataset, fields, tick, *, model=None, outdated=False, require_expected=True):
     """Validate rows and stream field IDs and typed scalar values to a binary file.
 
@@ -191,11 +207,13 @@ def write_dataset(scenario, dataset, fields, tick, *, model=None, outdated=False
     with closing(rows) as reader:
         cols = next(reader, [])
         check(cols and cols[0] == 'time_ms' and len(cols) == len(set(cols)), 'Invalid CSV header')
-        check(all(c in fields for c in cols[1:]), 'Unknown field')
+        unknown = [c for c in cols[1:] if c not in fields]
+        check(not unknown, unknown_fields(unknown, fields) if unknown else '')
         expected = any(c.startswith('expect.') for c in cols)
         check(expected or not require_expected, 'Missing expected output')
         required = {k for k, field in fields.items() if field.required}
-        check(required.issubset(cols), 'Missing service response')
+        missing = sorted(required.difference(cols))
+        check(not missing, f'Missing service response: {", ".join(missing)}')
         columns = cols[1:]
         if scenario.suffix.lower() == '.json':
             for c in columns:
