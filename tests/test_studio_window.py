@@ -2987,6 +2987,7 @@ class TestReviewFindings(WindowCase):
         self.assertEqual((window.comparing, window.baseline_folder), (False, str(project.parent / 'baselines')))
 
 
+@unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
 class TestStart(unittest.TestCase):
     def test_the_window_starts_and_closes(self):
         with tempfile.TemporaryDirectory() as folder:
