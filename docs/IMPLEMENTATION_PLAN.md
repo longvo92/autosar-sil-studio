@@ -54,7 +54,7 @@ Results, on Windows with CMake and MSVC 19.44:
 - 50 SWCs: met with the synthetic composition of `scripts/scale_check.py`: 150 runnables, 203 signals, 253 columns, 30,000 ticks and 4 symbols that every component or its shared folder defines. Import 3.0 s, generation 2.2 s, first build 74.4 s, second build from the cache 7.6 s, replay 29.7 s with the full trace and 8.9 s quiet (both including CSV validation), executable 256 KiB. The test suite runs the same check with 5 SWCs and 200 ticks. Times are of one run on one PC.
 - Reporting: met. Unsupported features are reported with ARXML file and line; `ClassicSample` is rejected, among other features for the PIM and implicit IRV of `Controller_SWC`. Colliding symbols are isolated and listed in `symbols.json` with their components and source files; a use that cannot be isolated is an error that names them. Source locations of symbols are files, without line numbers.
 
-The GCC and Clang paths, including ELF objects, were not run.
+The results above were not repeated with GCC or Clang. Since then CI runs the test suite, with its small synthetic projects, on Linux with GCC as well.
 
 ## M6 · Replay CAN logs and compare releases
 
@@ -70,7 +70,9 @@ Results, on Windows with CMake and MSVC 19.44, python-can 4.6.1 and cantools 41.
 - Acceptance SWCs: the delivered CSV scenario saved as a baseline passes, a BLF written from its inputs is UNCHANGED against it, and a copy of the code with `TORQUE_STEP_C` 12 instead of 10 is CHANGED at 650 ms in the torque command, where the rate limiter first acts.
 - The comparison reads and compares rows that differ column by column: 3.7 s for 450 columns over 30,000 ticks when every row differs.
 
-The GCC and Clang paths were not run. No log from a real vehicle or bench was replayed.
+The results above were not repeated with GCC or Clang; CI runs the tests of log scenarios and baselines on Linux with GCC as well.
+
+Open: no log from a real vehicle or bench was replayed. The first attempt of the owner stopped with errors while importing the BLF.
 
 ## M7 · Scope
 
@@ -80,7 +82,7 @@ Done when a colleague installs it and finds a seeded fault without help from the
 
 Implemented: the result file (`--save-result`) with IRVs, expected values, the baseline comparison, logged outputs and a description of the composition; ASW SIL Studio with the verdict bar, signal list, scope, values, runnables and calls, mismatches, assumptions, connections, output, the dialogs for a new project and a new log scenario, export; and `scripts/build_studio.py` for one executable.
 
-Open: the completion condition. No person other than the implementation has used the application, so nothing is known about whether a colleague finds a seeded fault without help.
+Open: the completion condition. The owner reports that a colleague can run the application. That a colleague found a seeded fault without help is not recorded.
 
 The window was redesigned after M8 so that every step names the next one. Steps counted by `tests/test_studio_flow.py`, before and after: new project to first plot 6 and 3, next CAN log with the same DBC files 7 and 3, FAIL to the C statement 3 and 2, comparison with an earlier release 4 and 3. The owner tried the first part of it. Counts do not show that the window is understood; the completion condition is still open.
 

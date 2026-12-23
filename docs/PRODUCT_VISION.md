@@ -1,6 +1,6 @@
 # Product vision
 
-Status: approved on 2026-12-22. This describes the target. M5, M6 and M8 are complete, the trial by a colleague that ends M7 is not; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
+Status: approved on 2026-12-22. This describes the target. M5, M6 and M8 are complete. Two proofs are open: the replay of a log from a real vehicle, and a colleague who finds a seeded fault without help, which ends M7; [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) lists what works today.
 
 ## Purpose
 
@@ -46,7 +46,9 @@ The tool finds and explains problems. It never edits application code.
 | IRV | Explicit access only (`Rte_IrvRead`, `Rte_IrvWrite`) | The owner can configure the models this way; implicit access can wait for a real need |
 | PIM | Not supported; import rejects it | The company stack does not use it |
 | Connections | Taken from the composition ARXML | It exists for the 5 to 50 SWCs; typing or guessing connections is not needed |
-| Runnable order | Declared by the user in the project file | The owner decides the order. A timing ARXML with an execution order constraint can propose it later |
+| Runnable order | Declared by the user in the project file | The owner decides the order. A new project proposes it from the execution order constraints of a timing ARXML, if there is one |
+| Release of the SWCs | All SWCs of a run come from the same release | They are always released together, so the report does not list a version per SWC |
+| Compiler | MSVC Build Tools, also for colleagues | The owner confirmed that the company license allows it. GCC can run projects, but not debug them |
 | Colliding globals | Rename at compile time, only the symbols that several components define | One executable stays easy to debug, and no component is changed or left sharing a variable |
 | User interface | PySide6 desktop application over the same engine as the CLI | Same stack as CAN Toolbox; the core stays headless |
 
@@ -63,7 +65,7 @@ A run must never look better than its evidence.
 | ERROR | Import, build, input or execution failed |
 
 - Every report lists the inputs that were held constant or had no samples.
-- A baseline stores fingerprints of its log, DBC, mapping and schedule. If they differ, the comparison is refused.
+- A baseline stores its input values, its schedule and fingerprints of its log, DBC and mapping. If the schedule or an input value differs, the comparison is refused. Other files that give equal input values are accepted and named in the report.
 - The CLI keeps stopping at the first mismatch. The GUI continues to the end to show the whole plot; the verdict is still FAIL.
 
 ## Mapping file
@@ -74,7 +76,7 @@ One rule must differ. CAN Toolbox fills an element that has no CAN signal, or no
 
 ## Log replay rules
 
-The current BLF adapter reads raw unsigned fields of up to 16 bits, has no DBC support and requires exactly one sample per tick. Real logs need:
+The first BLF adapter, from M4, reads raw unsigned fields of up to 16 bits without a DBC and needs exactly one sample per tick. Log scenarios, from M6, add what real logs need:
 
 - DBC decoding with scaling, signed and floating-point signals;
 - sample-and-hold, because messages have different cycle times;
@@ -96,16 +98,16 @@ A typical test connects 5 to 50 SWCs, with a fastest period of 10 ms. Logs last 
 
 Observed in local synthetic Embedded Coder R2024a output of the AUTOSAR Study project:
 
-| Finding | Current core |
+| Finding | Support today |
 |---|---|
-| `SensorAdapter_SWC` has 34 explicit S/R points and ran after a custom script built its manifest | Import from the folder is missing |
-| Application initial values and an external platform `uint8` stopped direct ARXML import | Unsupported |
-| `Controller_SWC` runs at 10 ms and 100 ms and passes IRVs with `Rte_IrvIRead` and `Rte_IrvIWrite` | All IRV access unsupported; only the explicit form is planned |
-| `Controller_SWC` calls NvM and DEM through C/S; NvM uses `void*` buffers | `void*` arguments unsupported |
-| `Controller_SWC` uses `Rte_Pim` for its NvM buffers | PIM unsupported, and stays so |
-| The composition of these SWCs with `Controller_SWC` stops at the first problem, its PIM, with a file and line | The rejection is intended; reporting all problems in one pass is missing |
-| The composition also has a timing ARXML with an execution order constraint for the periodic runnables | Not used |
-| Target SWCs often use `sint16` and `uint32` (stated by the owner) | Unsupported |
+| `SensorAdapter_SWC` has 34 explicit S/R points and ran after a custom script built its manifest | Imported from its unchanged folder, without a script |
+| Application initial values and an external platform `uint8` stopped direct ARXML import | Supported for scalar values |
+| `Controller_SWC` runs at 10 ms and 100 ms and passes IRVs with `Rte_IrvIRead` and `Rte_IrvIWrite` | Several periods and explicit scalar IRVs are supported; implicit IRV access is rejected |
+| `Controller_SWC` calls NvM and DEM through C/S; NvM uses `void*` buffers | Operations are external stubs; `void*` arguments are not supported |
+| `Controller_SWC` uses `Rte_Pim` for its NvM buffers | Rejected, and stays so |
+| The composition of these SWCs with `Controller_SWC` stops at the first problem, its PIM, with a file and line | Still rejected, with all problems in one pass |
+| The composition also has a timing ARXML with an execution order constraint for the periodic runnables | Used to propose the order of a new project |
+| Target SWCs often use `sint16` and `uint32` (stated by the owner) | Supported, with the other integers of up to 32 bits |
 
 ## Roadmap
 
@@ -121,5 +123,4 @@ M5 runs real SWCs, M6 replays CAN logs and compares releases, M7 adds the scope,
 
 ## Open questions
 
-1. Does every SWC in a run come from the same release? If versions can be mixed, the report must list the version of each one.
-2. Do company license terms allow MSVC Build Tools for colleagues? GCC is the fallback for running, but debugging it needs a separate trial.
+None. The two questions of the first version, mixed releases and the license of the Build Tools, are answered under [Decisions](#decisions).
