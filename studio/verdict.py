@@ -23,10 +23,11 @@ STYLES = {
 
 
 class ElidedLabel(QLabel):
-    """One line of text that ends with an ellipsis instead of widening the window; the tooltip holds all of it."""
+    """One line of text that is cut with an ellipsis instead of widening the window; the tooltip holds all of it."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, mode=Qt.TextElideMode.ElideRight):
         super().__init__(parent)
+        self.mode = mode
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.full = ''
 
@@ -40,7 +41,7 @@ class ElidedLabel(QLabel):
 
     def paintEvent(self, _):
         painter = QPainter(self)
-        text = self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, self.width())
+        text = self.fontMetrics().elidedText(self.full, self.mode, self.width())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
 
 

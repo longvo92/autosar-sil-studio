@@ -24,6 +24,11 @@ NO_COMPILER = ('CMake was not found', 'CMAKE_C_COMPILER not set', 'No CMAKE_C_CO
 BUILD_ERROR = re.compile(r'(\b(fatal )?error [A-Z]+[0-9]+\b|:[0-9]+(:[0-9]+)?: (fatal )?error:|\bLINK : fatal error)')
 # What the columns of a CSV scenario start with.
 SCENARIO_FIELDS = ('set.', 'expect.', 'status.', 'out.')
+# Lines of the engine output that show how far a run is; CMake and MSBuild print them.
+BUILD_STARTED = re.compile(r'^(-- |Build cache miss |MSBuild version )', re.MULTILINE)
+REPLAY_STARTED = re.compile(r'^(Build cache hit |Assumptions for )|sil_demo\.vcxproj -> '
+                            r'|Linking C executable \S*sil_demo', re.MULTILINE)
+MAX_RECENT = 10
 ARXML_PROBLEM = re.compile(r'\.arxml:[0-9]+: ')
 
 
@@ -126,13 +131,80 @@ def open_vscode(program, workspace):
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def run_phase(output):
+    """'generate', 'build' or 'replay' for the engine output of a run so far, None if it does not tell."""
+    if REPLAY_STARTED.search(output):
+        return 'replay'
+    if BUILD_STARTED.search(output):
+        return 'build'
+    # The command line starts with the generation, which prints nothing.
+    return None if output.strip() else 'generate'
+
+
+def elapsed_text(seconds):
+    return f'{int(seconds) // 60}:{int(seconds) % 60:02}'
+
+
+def add_recent(paths, path):
+    """The recent projects with path first, at most ten and none of them twice."""
+    def key(item):
+        return os.path.normcase(os.path.abspath(item))
+
+    return [str(path), *(item for item in paths if key(item) != key(path))][:MAX_RECENT]
+
+
+def project_title(path):
+    """The short name of a project; project.json says nothing, its folder does."""
+    path = Path(path)
+    return path.parent.name if path.name.lower() == 'project.json' else path.name
+
+
+def is_project_data(data):
+    return isinstance(data, dict) and bool({'components', 'arxml', 'cells'} & data.keys())
+
+
+def is_scenario_data(data):
+    return isinstance(data, dict) and ('log' in data or 'blf' in data)
+
+
+def is_scenario_header(header):
+    # The export of the scope also starts with time_ms.
+    return bool(header) and header[0] == 'time_ms' and all(name.startswith(SCENARIO_FIELDS) for name in header[1:])
+
+
+def csv_header(path):
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        return next(csv.reader(stream), [])
+
+
+def drop_kind(path):
+    """What a dropped path is: 'folder', 'project', 'scenario', 'log' or None. An unreadable file is an error."""
+    path = Path(path)
+    if path.is_dir():
+        return 'folder'
+    suffix = path.suffix.lower()
+    try:
+        if not path.is_file():
+            raise OSError('there is no such file')
+        if suffix == '.blf':
+            return 'log'
+        if suffix == '.json':
+            data = json.loads(path.read_text(encoding='utf-8-sig'))
+            return 'project' if is_project_data(data) else 'scenario' if is_scenario_data(data) else None
+        if suffix == '.csv':
+            return 'scenario' if is_scenario_header(csv_header(path)) else None
+    except (OSError, ValueError, csv.Error) as exc:
+        raise ValueError(f'Cannot read {path}: {exc}') from exc
+    return None
+
+
 def read_project(path):
     """Return the project JSON; only what the window itself shows is taken from it."""
     try:
         data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise ValueError(f'Cannot read the project {path}: {exc}') from exc
-    if not isinstance(data, dict) or not ({'components', 'arxml', 'cells'} & data.keys()):
+    if not is_project_data(data):
         raise ValueError(f'{path} is not a project file')
     return data
 
@@ -149,16 +221,11 @@ def is_scenario(path):
     """Whether a file in a project or codegen folder looks like a scenario."""
     try:
         if path.suffix.lower() == '.csv':
-            with path.open(encoding='utf-8-sig', newline='') as stream:
-                header = next(csv.reader(stream), [])
-            # The export of the scope also starts with time_ms.
-            return (bool(header) and header[0] == 'time_ms'
-                    and all(name.startswith(SCENARIO_FIELDS) for name in header[1:]))
+            return is_scenario_header(csv_header(path))
         if path.suffix.lower() == '.json':
             if path.stat().st_size > 100_000:
                 return False
-            data = json.loads(path.read_text(encoding='utf-8-sig'))
-            return isinstance(data, dict) and ('log' in data or 'blf' in data)
+            return is_scenario_data(json.loads(path.read_text(encoding='utf-8-sig')))
     except (OSError, ValueError, csv.Error):
         return False
     return False

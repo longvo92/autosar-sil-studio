@@ -61,7 +61,8 @@ class Camera:
     def window(self, window, name):
         for width, height in self.sizes:
             window.resize(width, height)
-            window._size_docks()
+            if window.center.currentWidget() is window.scope:
+                window._size_docks()
             settle()
             window.scope.fit() if window.run_data and name.endswith('overview') else None
             settle()
@@ -83,6 +84,77 @@ def run(window, expected, **options):
     if window.verdict.state != expected:
         raise ValueError(f'Expected {expected}, got {window.verdict.state}: {window.verdict.sentence.full}\n'
                          f'{window.output.toPlainText()[-4000:]}')
+
+
+def running_picture(window, camera, expected):
+    """Run the selected scenario and take a picture while the program is built."""
+    ended = []
+
+    def note():
+        ended.append(True)
+
+    def wait_for(condition):
+        limit = time.monotonic() + 600
+        while not (condition() or ended):
+            if time.monotonic() > limit:
+                raise TimeoutError('The run did not end in time')
+            settle()
+            time.sleep(0.05)
+
+    window.run_finished.connect(note)
+    if not window.run():
+        raise ValueError('The run did not start')
+    wait_for(lambda: 'Building' in window.ready.progress.text())
+    if ended:
+        raise ValueError('The run ended before its picture was taken')
+    camera.window(window, 'running')
+    wait_for(lambda: False)
+    window.run_finished.disconnect(note)
+    settle()
+    if window.verdict.state != expected:
+        raise ValueError(f'Expected {expected}, got {window.verdict.state}: {window.verdict.sentence.full}')
+
+
+def menu_picture(camera, window, menu, button, name):
+    window.resize(*camera.sizes[0])
+    settle()
+    menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+    settle()
+    camera.save(menu, name)
+    menu.hide()
+
+
+def screen_pictures(window, camera, temp):
+    """The ready screen with long names and without a scenario, the menus and the start with recent projects."""
+    from studio.app import dispose
+    from studio.mainwindow import MainWindow
+
+    # Long names, as AUTOSAR systems have them.
+    name = 'DoorAndSeatControlComposition_VariantWithHeatingAndVentilation_Release_2026_12'
+    folder = temp / 'customer projects' / name
+    folder.mkdir(parents=True)
+    project = folder / 'project.json'
+    project.write_text(json.dumps({'components': {}}), encoding='utf-8')
+    window.act_compare.setChecked(False)
+    window.open_project(project)
+    camera.window(window, 'ready-no-scenario')
+    scenario = folder / 'DoorControl_SWC_LeftFront_WindowLift_AntiPinch_LowVoltage_and_ColdStart_regression.csv'
+    scenario.write_text('time_ms\n0\n', encoding='utf-8')
+    window.add_scenario(scenario)
+    camera.window(window, 'ready-long-names')
+    gone = temp / 'removed project' / 'project.json'
+    gone.parent.mkdir()
+    gone.write_text(json.dumps({'components': {}}), encoding='utf-8')
+    window.open_project(gone)
+    window.open_project(project)
+    gone.unlink()
+    window.project_menu.aboutToShow.emit()
+    menu_picture(camera, window, window.project_menu, window.project_button, 'menu-project')
+    menu_picture(camera, window, window.more_button.menu(), window.more_button, 'menu-more')
+    again = MainWindow()
+    again.show()
+    camera.window(again, 'start-recent')
+    dispose(again)
 
 
 def copy_sample(sample, folder):
@@ -196,8 +268,8 @@ def sample_pictures(window, camera, sample, temp, options):
     project = create_project(temp / 'good/project.json', sample)
     window.open_project(project)
     window.add_scenario(scenario)
-    camera.window(window, 'idle')
-    run(window, 'PASS')
+    camera.window(window, 'ready')
+    running_picture(window, camera, 'PASS')
     camera.window(window, 'pass')
 
     faulty = copy_sample(sample, temp / 'faulty-code')
@@ -247,6 +319,8 @@ def sample_pictures(window, camera, sample, temp, options):
     seed_fault(broken, options.fault_file, options.fault_old, options.fault_old + ' undeclared_name;')
     window.open_project(create_project(temp / 'broken/project.json', broken))
     window.add_scenario(scenario)
+    # The log scrolls to the error when it appears, at the size that the window then has.
+    window.resize(*camera.sizes[0])
     run(window, 'ERROR')
     camera.window(window, 'error-build')
     return project
@@ -403,6 +477,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sil-shot-', ignore_cleanup_errors=True) as folder:
         temp = Path(folder).resolve()
         os.environ['ASW_SIL_STUDIO_HOME'] = str(temp / 'home')
+        from PySide6.QtGui import QCursor
         from PySide6.QtWidgets import QApplication
         from studio.app import apply_style, dispose
         from studio.mainwindow import MainWindow
@@ -410,6 +485,8 @@ def main():
         application = QApplication.instance() or QApplication(['shots'])
         apply_style(application)
         camera = Camera(options.out.resolve(), sizes)
+        # Offscreen, the pointer would rest on the first button and show it as hovered.
+        QCursor.setPos(700, 700)
         window = MainWindow()
         window.message = lambda text, *_: print('message:', text)
         window.show()
@@ -425,6 +502,7 @@ def main():
         dialog_pictures(window, camera, sample, temp, project)
         if options.components:
             scale_pictures(window, camera, temp, options.components, options.ticks)
+        screen_pictures(window, camera, temp)
         dispose(window)
 
 

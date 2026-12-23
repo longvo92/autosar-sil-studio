@@ -137,6 +137,29 @@ def settle():
         QApplication.processEvents()
 
 
+def drop(window, *paths, on=None):
+    """Drag files from another program onto a widget of the window and let go; return whether it took them."""
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    from PySide6.QtWidgets import QApplication
+
+    target = on or window
+    position = target.mapTo(window, target.rect().center())
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+    what = (Qt.DropAction.CopyAction, data, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    # Sent to the native window, so that Qt picks the widget below the pointer as for a real drag.
+    handle = window.windowHandle()
+    enter = QDragEnterEvent(position, *what)
+    QApplication.sendEvent(handle, enter)
+    QApplication.sendEvent(handle, QDragMoveEvent(position, *what))
+    release = QDropEvent(QPointF(position), *what)
+    release.setAccepted(False)
+    QApplication.sendEvent(handle, release)
+    settle()
+    return release.isAccepted()
+
+
 @unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
 class WindowCase(unittest.TestCase):
     @classmethod
@@ -210,7 +233,7 @@ class TestVerdicts(WindowCase):
         self.assertFalse(window.act_run.isEnabled())
         self.assertTrue(window.open_project(project))
         self.assert_state(window, 'NOT RUN')
-        self.assertIn('Press Run (F5)', window.hint.text())
+        self.assertIn('Press Run (F5)', window.ready.note.text())
         self.assertEqual(window.scenario().name, 'good.csv')
         self.run_scenario(window)
         self.assert_state(window, 'PASS')
@@ -357,8 +380,17 @@ class TestVerdicts(WindowCase):
         self.assertIn('ctrl.c', window.verdict.sentence.full)
         self.assertRegex(window.verdict.sentence.full, r'ctrl\.c[(:]\d+')
         self.assertIn('missing_name', window.verdict.sentence.full)
-        self.assertNotIn('Traceback', window.hint.text() + window.verdict.sentence.full)
-        self.assertIs(window.tabs.currentWidget(), window.output)
+        self.assertNotIn('Traceback', window.ready.note.text() + window.verdict.sentence.full)
+        self.assertIn('missing_name', window.ready.note.text())
+        self.assertIs(window.center.currentWidget(), window.ready)
+        self.assertTrue(window.ready.log.isVisible())
+        self.assertIn('missing_name', window.ready.log.toPlainText())
+        # The log stands at the error line, not at its beginning.
+        self.assertIn('missing_name', window.ready.log.textCursor().block().text())
+        cursor = window.ready.log.cursorRect()
+        self.assertTrue(window.ready.log.viewport().rect().contains(cursor.center()), cursor)
+        self.assertFalse(window.signal_dock.isVisible() or window.value_dock.isVisible()
+                         or window.bottom_dock.isVisible())
         self.assertIsNone(window.run_data)
         self.assertEqual(window.scope.lane_keys(), [])
         self.assertIsNone(window.verdict.go_button.isVisible() or None)
@@ -464,6 +496,8 @@ class TestVerdicts(WindowCase):
 
     @unittest.skipUnless(os.name == 'nt', 'The running test program is found by its locked executable')
     def test_stop_ends_the_test_program_as_well(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
         from studio.session import project_folder
 
         project = write_project(self.root / 'stop')
@@ -471,10 +505,22 @@ class TestVerdicts(WindowCase):
         source.write_text(source.read_text().replace('++runs;', 'volatile int forever = 1; while (forever) {}'))
         window = self.window()
         window.open_project(project)
-        self.assertTrue(window.run())
+        self.assertIs(window.run_button.defaultAction(), window.act_run)
+        QTest.mouseClick(window.ready.button, Qt.MouseButton.LeftButton)
         self.assertFalse(window.act_run.isEnabled())
         self.assertTrue(window.act_stop.isEnabled())
         self.assert_state(window, 'RUNNING')
+        self.assertEqual(window.run_button.actions(), [window.act_stop])
+        self.assertIs(window.run_button.defaultAction(), window.act_stop)
+        self.assertIn('Stop', window.ready.button.text())
+        self.assertIn('a run is active', window.act_run.toolTip())
+        self.assertRegex(window.ready.progress.text(), r'^(Generating code and test data|Building|Replaying|Working)  ')
+        for dock in (window.signal_dock, window.value_dock, window.bottom_dock):
+            self.assertFalse(dock.isVisible())
+        # No drop while a run is active.
+        self.assertFalse(drop(window, project.parent / 'good.csv'))
+        window.open_dropped([str(project.parent / 'open.csv')])
+        self.assertEqual(window.scenario().name, 'good.csv')
         work = project_folder(project) / 'w'
 
         def locked():
@@ -490,10 +536,15 @@ class TestVerdicts(WindowCase):
 
         # The replay is running once its executable cannot be opened for writing.
         wait_until(locked)
-        window.act_stop.trigger()
+        self.assertIn('Replaying', window.ready.progress.text())
+        QTest.mouseClick(window.run_button, Qt.MouseButton.LeftButton)
         wait(window.run_finished, 60)
         self.assert_state(window, 'STOPPED')
         self.assertTrue(window.act_run.isEnabled())
+        self.assertIs(window.run_button.defaultAction(), window.act_run)
+        self.assertIs(window.center.currentWidget(), window.ready)
+        self.assertIn('stopped', window.ready.note.text())
+        self.assertEqual(window.ready.progress.text(), '')
         wait_until(lambda: not locked(), 30)
         shutil.rmtree(work)
 
@@ -760,6 +811,286 @@ class TestDrawnPixels(WindowCase):
                          if sum(image.pixelColor(x, y).saturation() > 120 for y in range(top, bottom))
                          < 0.8 * (bottom - top)]
                 self.assertEqual(empty, [])
+
+
+class TestScreens(WindowCase):
+    """Start and ready screen, recent projects, drop and the layout of the docks."""
+
+    def assert_docks(self, window, visible):
+        for dock in (window.signal_dock, window.value_dock, window.bottom_dock):
+            self.assertEqual(dock.isVisible(), visible, dock.objectName())
+
+    def test_docks_and_verdict_bar_belong_to_their_screens(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        project = write_project(self.root / 'screens')
+        window = self.window()
+        self.assertIs(window.center.currentWidget(), window.start)
+        self.assert_docks(window, False)
+        self.assertFalse(window.verdict_toolbar.isVisible())
+        for action in (window.act_run, window.act_log, window.act_compare, window.act_settings):
+            self.assertIn('Not available: open a project first', action.toolTip())
+        self.assertIn('Not available: no run is active', window.act_stop.toolTip())
+        self.assertIn('run a scenario first', window.act_csv.toolTip())
+        self.assertIn('run a scenario first', window.act_debug.toolTip())
+
+        window.open_project(project)
+        self.assertIs(window.center.currentWidget(), window.ready)
+        self.assert_docks(window, False)
+        self.assertFalse(window.verdict_toolbar.isVisible())
+        self.assertEqual((window.ready.scenario.full, window.ready.comparison.full), ('good.csv', 'no baseline'))
+        self.assertNotIn('Not available', window.act_run.toolTip())
+
+        QTest.mouseClick(window.ready.button, Qt.MouseButton.LeftButton)
+        wait(window.run_finished)
+        settle()
+        self.assert_state(window, 'PASS')
+        self.assertIs(window.center.currentWidget(), window.scope)
+        self.assert_docks(window, True)
+        self.assertTrue(window.verdict_toolbar.isVisible())
+        self.assertGreaterEqual(window.signal_dock.width(), 250)
+        self.assertGreaterEqual(window.value_dock.width(), 400)
+
+        # Another project without a result takes them away again.
+        window.open_project(write_project(self.root / 'screens too'))
+        self.assert_docks(window, False)
+        self.assertFalse(window.verdict_toolbar.isVisible())
+        self.assertIsNone(window.run_data)
+
+    def test_a_project_without_a_scenario(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        project = write_project(self.root / 'no scenario')
+        data = json.loads(project.read_text(encoding='utf-8'))
+        del data['scenario']
+        project.write_text(json.dumps(data), encoding='utf-8')
+        for name in ('good.csv', 'open.csv', 'wrong.csv'):
+            (project.parent / name).rename(project.parent / f'{name}.kept')
+        window = self.window()
+        window.open_project(project)
+        self.assertIsNone(window.scenario())
+        self.assertFalse(window.ready.button.isEnabled())
+        self.assertIn('the project has no scenario', window.ready.button.toolTip())
+        self.assertTrue(window.ready.choices.isVisible())
+        chosen = project.parent / 'good.csv'
+        (project.parent / 'good.csv.kept').rename(chosen)
+        window.ask_file = lambda *_: str(chosen)
+        QTest.mouseClick(window.ready.browse_button, Qt.MouseButton.LeftButton)
+        self.assertEqual(window.scenario(), chosen)
+        self.assertTrue(window.ready.button.isEnabled())
+        self.assertFalse(window.ready.choices.isVisible())
+
+    def test_scenario_list_and_menus_reach_every_action(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from studio.mainwindow import CHOICE_ROLE
+
+        project = write_project(self.root / 'menus')
+        window = self.window()
+        window.open_project(project)
+        combo = window.scenarios
+        choices = {combo.itemData(row, CHOICE_ROLE): row for row in range(combo.count())
+                   if combo.itemData(row, CHOICE_ROLE)}
+        asked = []
+        window.ask_file = lambda title, *_: asked.append(title) or ''
+        combo.activated.emit(choices['browse'])
+        with patch.object(window, 'new_log_scenario', lambda *_: asked.append('log')):
+            combo.activated.emit(choices['log'])
+        self.assertEqual(asked, ['Choose a scenario', 'log'])
+        self.assertEqual(window.scenario().name, 'good.csv')
+
+        self.assertEqual(window.more_button.menu().actions()[:2], [window.act_csv, window.act_png])
+        self.assertIn(window.act_settings, window.more_button.menu().actions())
+        window.project_menu.aboutToShow.emit()
+        actions = window.project_menu.actions()
+        self.assertIn(window.act_open, actions)
+        self.assertIn(window.act_new, actions)
+        # The shortcuts of all actions still belong to the window.
+        keys = {action.shortcut().toString() for action in window.actions()}
+        self.assertLessEqual({'Ctrl+O', 'Ctrl+N', 'Ctrl+L', 'F5', 'Shift+F5', 'F9', 'F4', 'Ctrl+B', 'Ctrl+M',
+                              'Ctrl+E', 'Ctrl+Shift+E', 'Ctrl+,', 'F1'}, keys)
+        window.activateWindow()
+        window.ready.button.setFocus()
+        QTest.keyClick(window, Qt.Key.Key_F5)
+        self.assertTrue(window.engine.running, 'F5 did not start a run')
+        QTest.keyClick(window, Qt.Key.Key_F5, Qt.KeyboardModifier.ShiftModifier)
+        wait(window.run_finished, 60)
+        self.assert_state(window, 'STOPPED')
+
+    def test_recent_projects(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        projects = [write_project(self.root / 'recent' / f'system {index:02}') for index in range(11)]
+        home = self.root / 'recent home'
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(home)}):
+            window = self.window()
+            self.assertEqual(window.recent_projects(), [])
+            self.assertTrue(window.start.empty.isVisible())
+            for project in projects:
+                self.assertTrue(window.open_project(project))
+            newest = [str(project) for project in reversed(projects)][:10]
+            self.assertEqual(window.recent_projects(), newest)
+            # Opening one again moves it to the front without a second entry.
+            window.open_project(projects[5])
+            newest.remove(str(projects[5]))
+            newest.insert(0, str(projects[5]))
+            self.assertEqual(window.recent_projects(), newest)
+            window.project_menu.aboutToShow.emit()
+            listed = [action.data() for action in window.project_menu.actions() if action.data()]
+            self.assertEqual(listed, newest)
+            window.close()
+
+            gone = projects[10]
+            gone.unlink()
+            window = self.window()
+            recent = window.start.recent
+
+            def item(path):
+                return next(recent.item(row) for row in range(recent.count())
+                            if recent.item(row).data(Qt.ItemDataRole.UserRole) == str(path))
+
+            def click(path):
+                recent.scrollToItem(item(path))
+                QTest.mouseClick(recent.viewport(), Qt.MouseButton.LeftButton,
+                                 pos=recent.visualItemRect(item(path)).center())
+                settle()
+
+            self.assertEqual(recent.count(), 10)
+            self.assertIn('system 10  (missing)', item(gone).text())
+            self.assertFalse(window.start.remove_button.isEnabled())
+            # A click on a missing project only selects it, so that it can be removed.
+            click(gone)
+            self.assertIsNone(window.project)
+            self.assertEqual(self.messages, [])
+            QTest.mouseClick(window.start.remove_button, Qt.MouseButton.LeftButton)
+            self.assertNotIn(str(gone), window.recent_projects())
+            self.assertEqual(recent.count(), 9)
+            click(projects[9])
+            self.assertEqual(window.project, projects[9])
+            self.assertIs(window.center.currentWidget(), window.ready)
+
+            # A missing project is also marked in the menu and can be removed there.
+            projects[8].unlink()
+            window.project_menu.aboutToShow.emit()
+            entries = window.project_menu.actions()
+            marked = next(action for action in entries if action.data() == str(projects[8]))
+            self.assertIn('(missing)', marked.text())
+            self.assertFalse(marked.isEnabled())
+            next(action for action in entries if action.text().startswith('Remove missing')).trigger()
+            self.assertNotIn(str(projects[8]), window.recent_projects())
+            entries = window.project_menu
+            entries.aboutToShow.emit()
+            next(action for action in entries.actions() if action.data() == str(projects[7])).trigger()
+            self.assertEqual(window.project, projects[7])
+
+    def test_drop_of_every_kind(self):
+        from studio.dialogs import LogScenarioDialog, NewProjectDialog
+
+        project = write_project(self.root / 'drop')
+        folder = project.parent
+        (folder / 'drive.blf').write_bytes(b'LOGG')
+        spec = folder / 'logged.json'
+        spec.write_text(json.dumps({'log': 'drive.blf', 'dbc': ['a.dbc'], 'signals': 's.csv'}), encoding='utf-8')
+        (folder / 'notes.txt').write_text('a', encoding='utf-8')
+        (folder / 'table.csv').write_text('a,b\n1,2\n', encoding='utf-8')
+        (folder / 'other.json').write_text('{"a": 1}', encoding='utf-8')
+        (folder / 'broken.json').write_text('{', encoding='utf-8')
+        codegen = folder / 'code gen'
+        codegen.mkdir()
+        window = self.window()
+
+        # Without a project.
+        for name in ('drive.blf', 'good.csv', 'logged.json'):
+            self.assertTrue(drop(window, folder / name))
+            self.assertEqual(self.messages.pop(), f'Open a project first, then drop {name} again.')
+        self.assertTrue(drop(window, project, on=window.start.drop_area))
+        self.assertEqual(window.project, project)
+
+        for name in ('notes.txt', 'table.csv', 'other.json'):
+            drop(window, folder / name)
+            message = self.messages.pop()
+            self.assertIn(f'{name} cannot be used here', message)
+            self.assertIn('a codegen folder, a CAN log (BLF) or a scenario', message)
+        drop(window, folder / 'broken.json')
+        self.assertIn('Cannot read', self.messages.pop())
+        drop(window, folder / 'missing.csv')
+        self.assertIn('Cannot read', self.messages.pop())
+        drop(window, project, spec)
+        self.assertIn('one item at a time', self.messages.pop())
+        self.assertEqual(window.scenario().name, 'good.csv')
+
+        drop(window, folder / 'open.csv', on=window.ready.button)
+        self.assertEqual(window.scenario(), folder / 'open.csv')
+        drop(window, spec)
+        self.assertEqual(window.scenario(), spec)
+
+        seen = []
+
+        def new_project(dialog):
+            seen.append(('project', dialog.root.text()))
+            # Closing the dialog ends the reading of the ARXML that it has started.
+            dialog.reject()
+            return 0
+
+        def new_log(dialog):
+            seen.append(('log', dialog.log.text(), dialog.name.text()))
+            return 0
+
+        with (patch.object(NewProjectDialog, 'exec', new_project),
+              patch.object(LogScenarioDialog, 'exec', new_log)):
+            drop(window, codegen)
+            drop(window, folder / 'drive.blf')
+        self.assertEqual(seen, [('project', str(codegen)), ('log', str(folder / 'drive.blf'), 'drive')])
+        self.assertEqual(self.messages, [])
+
+        # Widgets that accept drops of their own do not keep a file.
+        self.run_scenario(window, 'good.csv')
+        for widget, name in ((window.signals.search, 'open.csv'), (window.scope.view.viewport(), 'wrong.csv')):
+            self.assertTrue(drop(window, folder / name, on=widget), name)
+            self.assertEqual(window.scenario(), folder / name)
+        self.assertEqual(window.signals.search.text(), '')
+        self.assert_state(window, 'OUTDATED')
+
+    def test_old_layouts_are_ignored_and_the_new_one_is_kept(self):
+        from PySide6.QtCore import QSettings, Qt
+        from studio.session import project_id
+
+        project = write_project(self.root / 'layouts')
+        home = self.root / 'layout home'
+        left, right = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(home)}):
+            window = self.window()
+            window.open_project(project)
+            self.run_scenario(window)
+            window.addDockWidget(right, window.signal_dock)
+            old = window.saveState()
+            window.close()
+            stored = QSettings(str(home / 'settings.ini'), QSettings.Format.IniFormat)
+            stored.clear()
+            # What the earlier window stored, with a setting that stays in use.
+            stored.setValue('window/state', old)
+            stored.setValue(f'projects/{project_id(project)}/layout', old)
+            stored.setValue(f'projects/{project_id(project)}/warmup', '100')
+            stored.sync()
+
+            window = self.window()
+            self.assert_docks(window, False)
+            window.open_project(project)
+            self.assert_docks(window, False)
+            self.assertEqual(window.run_settings.warmup_ms, '100')
+            self.run_scenario(window)
+            self.assertEqual(window.dockWidgetArea(window.signal_dock), left)
+            window.addDockWidget(right, window.signal_dock)
+            window.close()
+
+            window = self.window()
+            window.open_project(project)
+            self.run_scenario(window)
+            self.assertEqual(window.dockWidgetArea(window.signal_dock), right)
+            self.assert_docks(window, True)
 
 
 class TestDialogs(WindowCase):

@@ -50,7 +50,7 @@ class NewProjectDialog(Dialog):
 
     finished_step = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, root=None):
         super().__init__(parent)
         self.setWindowTitle('New project')
         self.resize(860, 520)
@@ -118,6 +118,9 @@ class NewProjectDialog(Dialog):
         outer.addWidget(self.pages, 1)
         outer.addWidget(self.buttons)
         self.entries = []
+        if root is not None:
+            self.root.setText(str(root))
+            self.read_compositions()
 
     def done(self, result):
         if self.engine.running:
@@ -270,7 +273,7 @@ class NewProjectDialog(Dialog):
 class LogScenarioDialog(Dialog):
     """Write the JSON of a log scenario next to the project."""
 
-    def __init__(self, project, parent=None):
+    def __init__(self, project, parent=None, log=None):
         super().__init__(parent)
         self.setWindowTitle('New log scenario')
         self.resize(760, 460)
@@ -323,6 +326,8 @@ class LogScenarioDialog(Dialog):
         layout.addLayout(form)
         layout.addWidget(note)
         layout.addWidget(buttons)
+        if log is not None:
+            self.log.setText(str(log))
 
     def _browse(self, edit, title, filters):
         path = self.ask_file(title, edit.text() or str(self.project.parent), f'{filters};;All files (*)')

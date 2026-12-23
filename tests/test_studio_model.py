@@ -417,6 +417,55 @@ class TestSession(unittest.TestCase):
         self.assertIn('--policy', arguments)
         self.assertEqual(settings.warmup_ms, '200')
 
+    def test_phase_of_a_run(self):
+        from studio.session import elapsed_text, run_phase
+
+        # The lines that a real quiet run prints with CMake and MSVC, in their order.
+        configure = '-- Selecting Windows SDK version 10.0.26100.0\n-- Configuring done (0.0s)\n'
+        miss = configure + 'Build cache miss cc7252b89eab\nMSBuild version 17.14.40\n  ctrl.c\n'
+        built = miss + '  sil_demo.vcxproj -> C:\\work\\build\\bin\\sil_demo.exe\n'
+        self.assertEqual(run_phase(''), 'generate')
+        self.assertEqual(run_phase(configure), 'build')
+        self.assertEqual(run_phase(miss), 'build')
+        self.assertEqual(run_phase(miss + '  sil_component_0.vcxproj -> x.lib\n'), 'build')
+        self.assertEqual(run_phase(built), 'replay')
+        self.assertEqual(run_phase(configure + 'Build cache hit cc7252b89eab\n'), 'replay')
+        self.assertEqual(run_phase('Assumptions for good.csv\n  a\n'), 'replay')
+        # Output that says nothing about the phase is not guessed from.
+        self.assertIsNone(run_phase('UserWarning: something\n'))
+        self.assertEqual([elapsed_text(seconds) for seconds in (0.4, 9, 75.9, 600)], ['0:00', '0:09', '1:15', '10:00'])
+
+    def test_recent_projects_are_ten_without_a_second_entry(self):
+        from studio.session import add_recent, project_title
+
+        paths = []
+        for index in range(12):
+            paths = add_recent(paths, self.root / f'{index}.json')
+        self.assertEqual(paths, [str(self.root / f'{index}.json') for index in range(11, 1, -1)])
+        again = add_recent(paths, self.root / '5.json')
+        self.assertEqual((again[0], len(again), again.count(str(self.root / '5.json'))),
+                         (str(self.root / '5.json'), 10, 1))
+        self.assertEqual(project_title(self.root / 'door' / 'project.json'), 'door')
+        self.assertEqual(project_title(self.root / 'door' / 'bench.json'), 'bench.json')
+
+    def test_what_a_dropped_path_is(self):
+        from studio.session import drop_kind
+
+        files = {'p.json': '{"components": {}}', 'log.json': '{"log": "a.blf"}', 'other.json': '{"a": 1}',
+                 'list.json': '[1]', 's.csv': 'time_ms,set.A,expect.B\n0,1,2\n', 'export.csv': 'time_ms,A\n0,1\n',
+                 'a.blf': '', 'a.txt': '', 'broken.json': '{'}
+        for name, text in files.items():
+            (self.root / name).write_text(text, encoding='utf-8')
+        (self.root / 'folder.json').mkdir()
+        kinds = {name: drop_kind(self.root / name) for name in files if name != 'broken.json'}
+        self.assertEqual(kinds, {'p.json': 'project', 'log.json': 'scenario', 'other.json': None, 'list.json': None,
+                                 's.csv': 'scenario', 'export.csv': None, 'a.blf': 'log', 'a.txt': None})
+        self.assertEqual(drop_kind(self.root / 'folder.json'), 'folder')
+        # A file that cannot be read is an error, not a file of no kind.
+        for name in ('broken.json', 'missing.csv', 'missing.blf'):
+            with self.assertRaisesRegex(ValueError, 'Cannot read'):
+                drop_kind(self.root / name)
+
 
 if __name__ == '__main__':
     unittest.main()
