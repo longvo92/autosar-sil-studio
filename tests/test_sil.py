@@ -49,6 +49,10 @@ class TestSil(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'full tick'):
             generate(self.path, self.root / 'out')
 
+    def test_project_path_that_is_not_resolved(self):
+        # The same happens with a junction, or a Windows short name such as RUNNER~1.
+        generate(self.path.parent / '..' / 'demo' / self.path.name, self.root / 'out')
+
     def test_missing_stub(self):
         self.csv.write_text(self.csv.read_text().replace(',status.bias', ''))
         with self.assertRaisesRegex(ValueError, 'Missing service'):

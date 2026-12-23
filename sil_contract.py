@@ -55,7 +55,7 @@ def float32_number(value):
 
 def source_paths(path, names, base=None):
     """Resolve C sources below base, which is the manifest folder unless the manifest names a root."""
-    base = base or path.parent
+    base = (base or path.parent).resolve()
     check(isinstance(names, list), 'Invalid source list')
     files = []
     for name in names:
