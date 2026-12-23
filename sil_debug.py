@@ -7,10 +7,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from sil_build import atomic_json, build_workspace, load_executable, replay_fields, source_directory, source_groups
+from sil_build import (atomic_json, build_workspace, native_executable, replay_fields, source_directory, source_groups,
+                       verify_generation)
 from sil_contract import check
 from sil_debug_code import LOCATE_VARIABLE, STOP_VARIABLE, WORKSPACE
-from sil_scenarios import prepare_replay, scenario_paths
+from sil_scenarios import hash_file, prepare_replay, read_json, scenario_paths
 
 
 LAST_ACCESS = re.compile(r'^ASW_SIL_DEBUG_LAST ([0-9]+|none)$', re.MULTILINE)
@@ -48,19 +49,27 @@ def keep_dataset(folder, dataset):
 
 
 def debug_executable(work, state):
-    """Return the debug program and build only what is missing; a paused program cannot be replaced."""
+    """Return the debug program and build only what is missing; a paused program cannot be replaced.
+
+    build.json knows the last build only. Every debug program keeps its own marker, so that going back to an earlier
+    state of the sources finds the program that a debugger may still hold open.
+    """
+    verify_generation(work, state)
+    executable = native_executable(work, state)
+    marker = executable.with_name('debug.json')
+    symbols = source_directory(work, state) / 'build/bin/sil_demo.pdb'
+    if marker.is_file() and executable.is_file() and symbols.is_file() \
+            and read_json(marker) == {'sha256': hash_file(executable)}:
+        return executable
+    marker.unlink(missing_ok=True)
     try:
-        executable = load_executable(work, state)
-        if (source_directory(work, state) / 'build/bin/sil_demo.pdb').is_file():
-            return executable
-    except (OSError, ValueError, KeyError):
-        pass
-    try:
-        return build_workspace(work, state)
+        build_workspace(work, state)
     except subprocess.CalledProcessError:
         print('The debug build failed. If the normal build works, look for a component that declares an RTE API itself '
               'or uses its name without calling it; a debug build supports direct calls only', flush=True)
         raise
+    atomic_json(marker, {'sha256': hash_file(executable)})
+    return executable
 
 
 def replay_command(executable, dataset):
