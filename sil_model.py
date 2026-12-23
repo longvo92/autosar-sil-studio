@@ -1,5 +1,5 @@
 """Typed composition IR shared by JSON and the ARXML adapter."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 import re
@@ -7,7 +7,7 @@ import re
 from sil_contract import check, identifier, integer, keys, mapping, number, source_paths
 from sil_folders import folder_in
 from sil_headers import FIXED_CONSTANTS
-from sil_types import RESERVED_NAMES, Types, DEFAULT_INITIALIZER
+from sil_types import AUTOMATIC, RESERVED_NAMES, Types, DEFAULT_INITIALIZER
 
 
 DECIMAL = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?')
@@ -83,6 +83,12 @@ class Service:
     server: Endpoint | None
     default: Response | None = None
     unconnected: bool = False
+    # The response is AUTOMATIC: nobody gave it, so a run has to say that it is made up.
+    automatic: bool = False
+    # Output argument: how the physical value follows from the raw one, as for a signal.
+    scaling: dict = field(default_factory=dict)
+    # Ports of the composition with the same interface as an unconnected service; a connector may be missing.
+    offered_by: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,9 @@ def parse_scaling(name, spec, type_name, types):
 
 
 def parse_response(name, spec, arguments, types):
+    if spec == AUTOMATIC:
+        return Response(0, tuple((argument.name, types.value(argument.type_name))
+                                 for argument in arguments if argument.direction != 'in'))
     keys(spec, ('status',), ('out',))
     outputs = [argument for argument in arguments if argument.direction != 'in']
     values = mapping(spec.get('out', {}))
@@ -285,7 +294,7 @@ def parse_composition(cfg, path):
     services = []
     for name, service in mapping(cfg['services']).items():
         identifier(name)
-        keys(service, ('clients',), ('server', 'default', 'unconnected'))
+        keys(service, ('clients',), ('server', 'default', 'unconnected', 'scaling', 'offered_by'))
         check(isinstance(service['clients'], list) and service['clients'], f'Missing clients for {name}')
         clients = tuple(connect(client, 'call') for client in service['clients'])
         server = connect(service['server'], 'server') if 'server' in service else None
@@ -295,7 +304,18 @@ def parse_composition(cfg, path):
         if 'default' in service:
             check(server is None, f'Default response for a service with a server {name}')
             default = parse_response(name, service['default'], clients[0].arguments, types)
-        services.append(Service(name, clients, server, default, unconnected_flag(name, service, 'server')))
+        scaling = mapping(service.get('scaling', {}))
+        outputs = {argument.name: argument.type_name for argument in clients[0].arguments if argument.direction != 'in'}
+        check(set(scaling) <= set(outputs) and not (scaling and server),
+              f'Scaling of service {name} needs output arguments of a service without a server')
+        unconnected = unconnected_flag(name, service, 'server')
+        offers = service.get('offered_by', [])
+        check(isinstance(offers, list) and all(isinstance(port, str) for port in offers) and (unconnected or not offers),
+              f'Invalid offered_by of service {name}')
+        services.append(Service(name, clients, server, default, unconnected,
+                                service.get('default') == AUTOMATIC,
+                                {argument: parse_scaling(f'{name}.{argument}', value, outputs[argument], types)
+                                 for argument, value in scaling.items()}, tuple(offers)))
     check(used == endpoints.keys(), f'Unresolved endpoints: {", ".join(sorted(endpoints.keys() - used))}')
 
     ordered = {}

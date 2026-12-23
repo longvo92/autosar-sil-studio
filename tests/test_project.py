@@ -159,7 +159,7 @@ class TestProposal(CodegenTree):
         self.assertEqual([f'{instance}.{name}' for instance, name, _, _ in schedule],
                          ['b.Init', 'a.Slow', 'b.Step', 'a.Fast'])
 
-    def test_operations_that_still_need_a_response(self):
+    def test_operations_that_are_answered_with_zeros(self):
         from sil_project import open_operations
 
         arguments = {'Nv.Read': [['value', 'out', 'uint16']], 'Dem.Set': [['status', 'in', 'uint8']],

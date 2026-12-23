@@ -10,13 +10,13 @@ from PySide6.QtCore import QStandardPaths, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QIntValidator
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-                               QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton,
+                               QProgressBar, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton,
                                QVBoxLayout, QWidget)
 
 from studio.icons import icon
 from studio.runner import EngineProcess
 from studio.session import (DOCUMENTS_VARIABLE, PROJECTS_FOLDER, RunSettings, error_locations, error_summary,
-                            find_file, inside, propose_project, propose_scenario_name)
+                            find_file, inside, log_inputs, propose_project, propose_scenario_name, replace_file)
 from studio.values import fill, table
 from studio.verdict import ElidedLabel
 
@@ -93,11 +93,12 @@ class NewProjectDialog(Dialog):
     """Create a project from a codegen root with --create-project, then confirm the order of the runnables."""
 
     finished_step = Signal()
-    WIDTH, ORDER_SIZE = 760, (960, 560)
+    WIDTH, ORDER_SIZE = 760, (1100, 720)
 
     def __init__(self, parent=None, root=None):
         super().__init__(parent)
         self.setWindowTitle('New project')
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
         self.created, self.report, self.entries = None, None, []
         self.engine = EngineProcess(self)
         self.engine.finished.connect(self._finished)
@@ -196,7 +197,11 @@ class NewProjectDialog(Dialog):
         self.schedule.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.schedule.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.schedule.setTabKeyNavigation(False)
-        layout.addWidget(self.schedule, 1)
+        self.schedule.setMinimumHeight(120)
+        order = QWidget()
+        order_layout = QVBoxLayout(order)
+        order_layout.setContentsMargins(0, 0, 0, 0)
+        order_layout.addWidget(self.schedule, 1)
         row = QHBoxLayout()
         self.up = quiet_button('Move up')
         self.up.clicked.connect(lambda: self.move(-1))
@@ -208,10 +213,28 @@ class NewProjectDialog(Dialog):
         self.warning.setStyleSheet('color: #a3201a;')
         self.warning.setWordWrap(True)
         row.addWidget(self.warning, 1)
-        layout.addLayout(row)
-        self.answers = QLabel()
-        self.answers.setWordWrap(True)
-        self.answers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        order_layout.addLayout(row)
+        # Hundreds of operations are usual, so they are a list that scrolls and never text that grows the dialog.
+        self.stub_note = QLabel()
+        self.stub_note.setWordWrap(True)
+        self.stubs = table(('Operation', 'Answer'), stretch=0)
+        self.stubs.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.stubs.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.stubs.setTabKeyNavigation(False)
+        self.stubs.setMinimumHeight(70)
+        self.stub_box = QWidget()
+        stub_layout = QVBoxLayout(self.stub_box)
+        stub_layout.setContentsMargins(0, 6, 0, 0)
+        stub_layout.addWidget(self.stub_note)
+        stub_layout.addWidget(self.stubs, 1)
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(order)
+        self.splitter.addWidget(self.stub_box)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 1)
+        layout.addWidget(self.splitter, 1)
+        self.answers = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         row = QHBoxLayout()
         row.addWidget(self.answers, 1)
         self.move_button = quiet_button('Change place...')
@@ -225,7 +248,16 @@ class NewProjectDialog(Dialog):
         """Each page has its own size, so that neither leaves an empty part of the dialog."""
         self.pages.setCurrentIndex(index)
         if index:
-            self.resize(*self.ORDER_SIZE)
+            room = self.screen().availableGeometry()
+            width, height = (min(size, int(part * 0.9)) for size, part in
+                             zip(self.ORDER_SIZE, (room.width(), room.height())))
+            self.resize(width, height)
+            self.splitter.setSizes([3 * height // 4, height // 4])
+            # It grew around the middle of the first page and must not reach over the edge of the screen.
+            corner = self.pos()
+            # Not self.move, which moves a line of the order.
+            QDialog.move(self, max(room.left(), min(corner.x(), room.right() - width)),
+                         max(room.top(), min(corner.y(), room.bottom() - height)))
         else:
             self._fit()
 
@@ -575,19 +607,29 @@ class NewProjectDialog(Dialog):
         self.action.setEnabled(True)
         self.cancel.setText('Close')
         self._show_place()
+        self._show_stubs()
         self._fill_schedule(None)
         self._show_page(1)
         self.action.setFocus()
 
     def _show_place(self):
-        lines = [f'Project written: {self.path}']
-        if self.report['responses']:
-            lines.append('Answered with status 0, because unconnected and without data: '
-                         + ', '.join(self.report['responses']))
-        if self.report['missing']:
-            lines.append('Still need a response (add "responses" to the project, or out. and status. columns): '
-                         + ', '.join(name for name, _ in self.report['missing']))
-        self.answers.setText('\n'.join(lines))
+        self.answers.set_text(f'Project written: {self.path}')
+
+    def _show_stubs(self):
+        """The operations that nothing provides, first those whose made up data the code may work with."""
+        zeros = sorted(self.report['automatic'], key=lambda entry: not entry[1])
+        rows = [(name, f'status 0, zero in {", ".join(outputs)}' if outputs else 'status 0') for name, outputs in zeros]
+        rows += [(name, 'status 0') for name in self.report['responses']]
+        self.stub_box.setVisible(bool(rows))
+        self.stub_note.setText(
+            f'<b>{len(rows)} {"operation has" if len(rows) == 1 else "operations have"} no provider and '
+            f'{"is" if len(rows) == 1 else "are"} answered by a stub.</b> Every run lists them as assumptions. For '
+            'other values add rows to the signal definitions of a log scenario, "responses" to the project file, or '
+            'out. and status. columns to a CSV scenario.')
+        self.stubs.setRowCount(len(rows))
+        for row, texts in enumerate(rows):
+            for column, text in enumerate(texts):
+                fill(self.stubs, row, column, text)
 
     def _fill_schedule(self, selected):
         self.schedule.setRowCount(len(self.entries))
@@ -663,10 +705,14 @@ class LogScenarioDialog(Dialog):
 
     WIDTH = 720
 
-    def __init__(self, project, parent=None, log=None, inputs=None):
+    def __init__(self, project, parent=None, log=None, inputs=None, scenario=None):
+        """With scenario, the path of a log scenario, that file is changed; ValueError if it is none."""
         super().__init__(parent)
-        self.setWindowTitle('New log scenario')
+        self.setWindowTitle('Edit log scenario' if scenario else 'New log scenario')
         self.project = Path(project)
+        self.scenario = Path(scenario) if scenario else None
+        # Relative names in the file start here.
+        self.folder = self.scenario.parent if scenario else self.project.parent
         self.created, self._suggested, self._focused = None, '', False
         # The files that were taken over; one that is missing has to be replaced first.
         self._remembered = set()
@@ -685,7 +731,33 @@ class LogScenarioDialog(Dialog):
         if log is not None:
             self.log.setText(str(log))
         self.full = True
+        if self.scenario is not None:
+            self._load()
         self._set_full(not inputs)
+
+    def _load(self):
+        """Show what the scenario file holds."""
+        try:
+            self._original = self.scenario.read_bytes()
+            data = json.loads(self._original.decode('utf-8-sig'))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'{self.scenario} cannot be read: {exc}') from exc
+        inputs = log_inputs(self.scenario)
+        if inputs is None or not isinstance(data['log'], str):
+            raise ValueError(f'{self.scenario} is not a complete log scenario; correct it in an editor.')
+        for path, channel in inputs['dbc']:
+            self.add_dbc(path, channel)
+        self.log.setText(str((self.folder / data['log']).resolve()))
+        self.definitions.setText(inputs['signals'])
+        self.warmup.setText(inputs['warmup'])
+        self.start.setText(str(data.get('start_ms', '')))
+        self.duration.setText(str(data.get('duration_ms', '')))
+        self._remembered = {path for path, _ in inputs['dbc']} | {inputs['signals']}
+        self.more_button.setChecked(bool(self.start.text() or self.duration.text()))
+        self.name.setText(self.scenario.name)
+        self.name.setReadOnly(True)
+        self.name.setEnabled(False)
+        self.create_button.setText('Save changes')
 
     def _build(self):
         self.summary = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
@@ -876,6 +948,8 @@ class LogScenarioDialog(Dialog):
         self.summary.setToolTip('\n'.join([*(file for file, _ in rows), definitions]))
 
     def _suggest_name(self, text):
+        if self.scenario is not None:
+            return
         suggestion = propose_scenario_name(self.project.parent, Path(text).stem) if text else ''
         if self.name.text() in ('', self._suggested):
             self.name.setText(suggestion)
@@ -886,14 +960,14 @@ class LogScenarioDialog(Dialog):
         if not path.is_absolute():
             return path.as_posix()
         try:
-            return Path(os.path.relpath(path, self.project.parent)).as_posix()
+            return Path(os.path.relpath(path, self.folder)).as_posix()
         except ValueError:
             return path.as_posix()
 
     def inputs(self):
         """What a later log scenario of the project takes over, with full paths."""
         def full(name):
-            return str((self.project.parent / name).resolve())
+            return str((self.folder / name).resolve())
 
         return {'dbc': [[full(file), channel] for file, channel in self._dbc_rows()],
                 'signals': full(self.definitions.text().strip()), 'warmup': self.warmup.text().strip()}
@@ -925,6 +999,9 @@ class LogScenarioDialog(Dialog):
             if missing:
                 raise ValueError(f'Missing: {", ".join(missing)}')
             spec = self.description()
+            if self.scenario is not None:
+                self._save(spec)
+                return
             if not name or Path(name).name != name:
                 raise ValueError('Give the scenario a file name without folders.')
             path = self.project.parent / (name if name.lower().endswith('.json') else f'{name}.json')
@@ -938,6 +1015,15 @@ class LogScenarioDialog(Dialog):
             self.message(str(exc))
             return
         self.created = path
+        self.accept()
+
+    def _save(self, spec):
+        if self.scenario.read_bytes() != self._original:
+            raise ValueError(f'{self.scenario.name} was changed outside this dialog and is not written over. '
+                             'Open the dialog again.')
+        replace_file(self.scenario, lambda target: Path(target).write_text(json.dumps(spec, indent=2) + '\n',
+                                                                          encoding='utf-8'))
+        self.created = self.scenario
         self.accept()
 
 
@@ -982,7 +1068,8 @@ HELP = """
 <p><b>Open project...</b> or <b>New from codegen folder...</b>, or drop either on the window. For a new project check
 the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
-<p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log. Then <b>Run</b>.</p>
+<p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log, and
+<b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. Then <b>Run</b>.</p>
 <h2>3. Read the verdict</h2>
 <table cellpadding="2">
 <tr><td>PASS</td><td>All expected values match.</td></tr>
@@ -1016,6 +1103,7 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <h2>Shortcuts</h2>
 <table cellpadding="2">
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
+<tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
 <tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>

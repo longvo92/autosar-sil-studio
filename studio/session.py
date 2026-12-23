@@ -226,6 +226,8 @@ def read_project(path):
 
 
 def is_log_scenario(path):
+    if path.suffix.lower() != '.json':
+        return False
     try:
         data = json.loads(path.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):

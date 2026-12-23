@@ -166,8 +166,11 @@ class WindowCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
+        import pyqtgraph
         from studio.app import apply_style
 
+        # pyqtgraph drops mouse moves that follow each other within 10 ms, as those of a test on a fast computer do.
+        pyqtgraph.setConfigOption('mouseRateLimit', -1)
         cls.application = QApplication.instance() or QApplication(['tests'])
         apply_style(cls.application)
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -982,7 +985,8 @@ class TestScreens(WindowCase):
         self.assertEqual(asked, ['Choose a scenario', 'log'])
         self.assertEqual(window.scenario().name, 'good.csv')
 
-        self.assertEqual(window.more_button.menu().actions()[:2], [window.act_csv, window.act_png])
+        entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
+        self.assertEqual(entries, [window.act_edit_log, window.act_csv, window.act_png, window.act_settings])
         self.assertIn(window.act_settings, window.more_button.menu().actions())
         window.project_menu.aboutToShow.emit()
         actions = window.project_menu.actions()
@@ -2029,6 +2033,35 @@ class TestNewProject(WindowCase):
         self.assertEqual(list((existing / 'ASW SIL').rglob('*')), [existing / 'ASW SIL' / 'System'])
         self.assertEqual(self.messages, [])
 
+    def test_many_stubs_do_not_grow_the_dialog(self):
+        window = self.window()
+        dialog = self.dialog(window)
+        dialog.path = self.root / 'a place' / 'project.json'
+        dialog.report = {'responses': ['swc_Dem_Set'], 'automatic': [
+            *((f'RP_SWC_IoHwAb_DIO_{number}_Set', []) for number in range(150)),
+            *((f'RP_Sensor_{number}_Get', ['value', 'state']) for number in range(150))],
+            'schedule': [{'order': order, 'instance': f'SWC_{order}', 'event': 'Step', 'period_ms': 10,
+                          'reason': 'proposal: composition order'} for order in range(40)]}
+        dialog._show_schedule()
+        settle()
+        room = dialog.screen().availableGeometry()
+        self.assertLessEqual(dialog.width(), room.width())
+        self.assertLessEqual(dialog.height(), room.height())
+        self.assertLess(dialog.minimumSizeHint().height(), 480)
+        self.assertLess(dialog.minimumSizeHint().width(), 900)
+        self.assertGreater(dialog.schedule.height(), dialog.stubs.height())
+        # Those with made up data come first.
+        self.assertEqual((dialog.stubs.rowCount(), dialog.stubs.item(0, 1).text()),
+                         (301, 'status 0, zero in value, state'))
+        self.assertIn('301 operations have no provider', dialog.stub_note.text())
+        before = dialog.schedule.height()
+        dialog.resize(dialog.width(), dialog.height() - 150)
+        settle()
+        self.assertLess(dialog.schedule.height(), before)
+        dialog.report.update(responses=[], automatic=[])
+        dialog._show_stubs()
+        self.assertFalse(dialog.stub_box.isVisible())
+
     def test_closing_the_order_page_keeps_the_project(self):
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication
@@ -2161,6 +2194,57 @@ class TestNewLog(WindowCase):
             'dbc': [{'file': 'can \u00e4/vehicle.dbc', 'channel': 1}, 'can \u00e4/chassis.dbc']})
         self.assertEqual(window.scenario(), second)
         self.assertEqual(self.messages, [])
+
+    def test_a_wrong_definitions_file_is_replaced_in_the_scenario(self):
+        from studio.dialogs import LogScenarioDialog
+
+        project, can = self.project('wrong file')
+        window = self.window()
+        window.open_project(project)
+        (can / 'other.xlsx').write_bytes(b'')
+        path = self.first_log(window, can)
+        spec = json.loads(path.read_text(encoding='utf-8'))
+        path.write_text(json.dumps({**spec, 'start_ms': 40}), encoding='utf-8')
+        window.fill_scenarios(path)
+        window._enable()
+        # As after a run that failed because of the file.
+        window.output.setPlainText(f'FAIL {path}: 172 problems found in the log scenario\n  Input a: b')
+        window._show_error(path)
+        window._enable()
+        self.assertTrue(window.ready.edit_button.isVisible() and window.act_edit_log.isEnabled())
+
+        def exec_(dialog):
+            dialog.show()
+            settle()
+            self.assertTrue(dialog.full and dialog.start.isVisible())
+            self.assertEqual((dialog.log.text(), dialog.definitions.text(), dialog.warmup.text(), dialog.start.text()),
+                             (str(can / 'drive.blf'), str(can / 'signals.xlsx'), '2000', '40'))
+            self.assertEqual(dialog._dbc_rows(), [(str(can / 'vehicle.dbc'), '1'), (str(can / 'chassis.dbc'), '')])
+            dialog.message = self.messages.append
+            dialog.definitions.setText(str(can / 'other.xlsx'))
+            change(dialog)
+            dialog.create_button.click()
+            return dialog.result()
+
+        def change(dialog):
+            path.write_text(path.read_text(encoding='utf-8') + '\n', encoding='utf-8')
+
+        with patch.object(LogScenarioDialog, 'exec', exec_):
+            window.ready.edit_button.click()
+            self.assertIn('was changed outside', self.messages.pop())
+            self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['signals'], spec['signals'])
+            change = lambda dialog: None  # noqa: E731
+            window.ready.edit_button.click()
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')),
+                         {**spec, 'signals': 'can \u00e4/other.xlsx', 'start_ms': 40})
+        self.assertEqual((window.scenario(), window.verdict.state, self.messages), (path, 'NOT RUN', []))
+        self.assertEqual(window._log_inputs()['signals'], str(can / 'other.xlsx'))
+
+        path.write_text('{"log": "x.blf"}', encoding='utf-8')
+        window.edit_log_scenario()
+        self.assertIn('not a complete log scenario', self.messages.pop())
+        window.add_scenario(project.parent / 'normal.csv')
+        self.assertFalse(window.act_edit_log.isEnabled() or window.ready.edit_button.isVisible())
 
     def test_inputs_of_the_newest_log_scenario_and_a_missing_file(self):
         from PySide6.QtCore import Qt

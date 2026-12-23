@@ -168,6 +168,7 @@ class ReadyPage(QWidget):
 
     pressed = Signal()
     new_log = Signal()
+    edit_log = Signal()
     browse = Signal()
     settings_pressed = Signal()
 
@@ -198,6 +199,13 @@ class ReadyPage(QWidget):
         for row, (name, value) in enumerate((('Scenario', self.scenario), ('Compare with', self.compare_button))):
             grid.addWidget(QLabel(name), row, 0)
             grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignLeft if row else Qt.Alignment())
+        # Only there for a log scenario.
+        self.edit_button = QPushButton(icon('log'), 'Edit log scenario...')
+        self.edit_button.setToolTip('Change the log, DBC or definitions files (Ctrl+Shift+L)')
+        self.edit_button.setAutoDefault(False)
+        self.edit_button.clicked.connect(self.edit_log.emit)
+        self.edit_button.hide()
+        grid.addWidget(self.edit_button, 0, 2)
         # Only there while a setting is not at its default.
         self.settings_label = QLabel('Run settings')
         self.settings_button = QToolButton()

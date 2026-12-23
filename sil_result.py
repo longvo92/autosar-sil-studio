@@ -307,13 +307,15 @@ class ResultWriter:
         return result
 
     def held_part(self, data, end_ms):
-        """Per external input the intervals in which its value is held for lack of samples."""
+        """Per external input and stub response the intervals in which its value is held for lack of samples."""
         supplied, result = set(data.columns), []
         for index, column in enumerate(self.model['columns']):
-            if column['role'] != 'input' or column['kind'] != 'signal':
+            if column['role'] != 'input' or column['kind'] not in ('signal', 'stub'):
                 continue
-            field = f'set.{column["name"]}'
-            spans = [[0, end_ms]] if field not in supplied else data.held.get(field, [])
+            # A stub response that the scenario does not set has its constant answer and lacks no samples.
+            stub = column['kind'] == 'stub'
+            field = column['name'] if stub else f'set.{column["name"]}'
+            spans = [[0, end_ms]] if field not in supplied and not stub else data.held.get(field, [])
             if spans:
                 result.append({'column': index, 'spans': spans})
         return result

@@ -9,6 +9,7 @@ from sil_arxml import (COMPOSITION, ITEM_ERRORS, ArxmlError, ArxmlErrors, Import
 from sil_composition import generate_composition
 from sil_contract import check
 from sil_folders import SKIPPED, SUFFIX, component_types
+from sil_types import AUTOMATIC
 
 
 ELEMENT = 'EOC-EXECUTABLE-ENTITY-REF'
@@ -220,8 +221,8 @@ def propose_schedule(instances, reach):
 
 
 def open_operations(manifest):
-    """Add a default to unconnected operations without results; return the services that still need one."""
-    missing = []
+    """Write out the response of unconnected operations without results; return the services answered with zeros."""
+    automatic = []
     for name, service in manifest['services'].items():
         if 'server' in service:
             continue
@@ -231,8 +232,8 @@ def open_operations(manifest):
         if service.get('unconnected') and not outputs:
             service['default'] = {'status': 0}
         else:
-            missing.append((name, outputs))
-    return missing
+            automatic.append((name, outputs))
+    return automatic
 
 
 def relative_root(root, folder):
@@ -243,7 +244,7 @@ def relative_root(root, folder):
         return root.as_posix()
 
 
-def report_lines(path, cfg, schedule, responses, missing):
+def report_lines(path, cfg, schedule, responses, automatic):
     lines = [f'Created {path}', f'Composition {cfg["composition"]} from {", ".join(cfg["arxml"])}',
              'Proposed schedule; check every line that says proposal before you rely on a result:']
     width = max((len(f'{instance}.{name}') for instance, name, _, _ in schedule), default=0)
@@ -253,9 +254,10 @@ def report_lines(path, cfg, schedule, responses, missing):
     if responses:
         lines.append('Answered with status 0, because the operation is unconnected and returns no data:')
         lines.extend(f'  {name}' for name in responses)
-    if missing:
-        lines.append('Operations that still need a response ("responses" here, or out. and status. columns):')
-        lines.extend(f'  {name}' + (f' (OUT: {", ".join(outputs)})' if outputs else '') for name, outputs in missing)
+    if automatic:
+        lines.append('Answered with status 0 and zero data, because nothing in the composition provides the operation; '
+                     'set other values with "responses" here, or out. and status. columns:')
+        lines.extend(f'  {name}' + (f' (OUT: {", ".join(outputs)})' if outputs else '') for name, outputs in automatic)
     return lines
 
 
@@ -285,8 +287,9 @@ def create_project(path, root, composition=None, include_dirs=(), report=None):
         problems.add(exc)
     problems.raise_found()
 
-    missing = open_operations(manifest)
-    responses = {name: service['default'] for name, service in manifest['services'].items() if 'default' in service}
+    automatic = open_operations(manifest)
+    responses = {name: service['default'] for name, service in manifest['services'].items()
+                 if service.get('default', AUTOMATIC) != AUTOMATIC}
     if responses:
         cfg['responses'] = responses
     # The same checks as before a build: the composition model and the includes of the generated code.
@@ -298,8 +301,8 @@ def create_project(path, root, composition=None, include_dirs=(), report=None):
         entries = [{'order': order, 'instance': instance, 'event': name, 'period_ms': entry.get('period_ms'),
                     'reason': reason} for order, (instance, name, entry, reason) in enumerate(schedule)]
         report.write_text(json.dumps({'project': str(path), 'composition': composition, 'schedule': entries,
-                                      'responses': list(responses), 'missing': missing}, indent=2) + '\n',
+                                      'responses': list(responses), 'automatic': automatic}, indent=2) + '\n',
                           encoding='utf-8')
-    text = '\n'.join(report_lines(path, cfg, schedule, responses, missing))
+    text = '\n'.join(report_lines(path, cfg, schedule, responses, automatic))
     encoding = sys.stdout.encoding or 'utf-8'
     print(text.encode(encoding, 'backslashreplace').decode(encoding))

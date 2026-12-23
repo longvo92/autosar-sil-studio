@@ -1,0 +1,32 @@
+{
+  "components": {
+    "control": {
+      "sources": ["control.c"],
+      "sr": {
+        "RP_Vehicle.Speed": {"direction": "read", "api": "Rte_Read_RP_Vehicle_Speed", "type": "uint16"},
+        "RP_Vehicle.Gear": {"direction": "read", "api": "Rte_Read_RP_Vehicle_Gear", "type": "uint8"},
+        "RP_Vehicle.Enable": {"direction": "read", "api": "Rte_Read_RP_Vehicle_Enable", "type": "boolean"},
+        "PP_Control.SpeedLimit": {"direction": "write", "api": "Rte_Write_PP_Control_SpeedLimit", "type": "uint16"}
+      },
+      "cs": {
+        "RP_IoHwAb.DIO_Get": {"api": "Rte_Call_RP_IoHwAb_DIO_Get", "arguments": [["Level", "out", "boolean"]]},
+        "RP_Nv.ReadLimit": {"api": "Rte_Call_RP_Nv_ReadLimit", "arguments": [["Limit", "out", "uint16"]]},
+        "RP_Dem.SetEventStatus": {"api": "Rte_Call_RP_Dem_SetEventStatus", "arguments": [["EventStatus", "in", "uint8"]]}
+      }
+    }
+  },
+  "signals": {
+    "RP_Vehicle_Speed": {"readers": ["control.RP_Vehicle.Speed"], "scaling": {"numerator": ["0", "1"], "denominator": "10"}},
+    "RP_Vehicle_Gear": {"readers": ["control.RP_Vehicle.Gear"]},
+    "RP_Vehicle_Enable": {"readers": ["control.RP_Vehicle.Enable"]},
+    "PP_Control_SpeedLimit": {"writer": "control.PP_Control.SpeedLimit", "readers": [], "scaling": {"numerator": ["0", "1"], "denominator": "10"}}
+  },
+  "services": {
+    "RP_IoHwAb_DIO_Get": {"clients": ["control.RP_IoHwAb.DIO_Get"], "default": "automatic"},
+    "RP_Nv_ReadLimit": {"clients": ["control.RP_Nv.ReadLimit"], "default": "automatic", "scaling": {"Limit": {"numerator": ["0", "1"], "denominator": "10"}}},
+    "RP_Dem_SetEventStatus": {"clients": ["control.RP_Dem.SetEventStatus"], "default": "automatic"}
+  },
+  "schedule": [
+    {"instance": "control", "runnable": "Control_Step", "event": "periodic", "period_ms": 10, "order": 0}
+  ]
+}

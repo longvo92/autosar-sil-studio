@@ -160,6 +160,8 @@ class MainWindow(QMainWindow):
                                     'Ctrl+N', lambda: self.new_project())
         self.act_log = self._action('New from CAN log...', 'log', 'Create a scenario from a CAN log', 'Ctrl+L',
                                     lambda: self.new_log_scenario())
+        self.act_edit_log = self._action('Edit log scenario...', 'log', 'Change the log, DBC or definitions files of the '
+                                         'selected scenario', 'Ctrl+Shift+L', lambda: self.edit_log_scenario())
         self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', lambda: self.run())
         self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop())
         # No button of its own: the inspector has one next to what it stops at.
@@ -233,7 +235,9 @@ class MainWindow(QMainWindow):
         space = QWidget()
         space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bar.addWidget(space)
-        self.more_button, menu = self._menu_button('More', 'more', 'Export and run settings')
+        self.more_button, menu = self._menu_button('More', 'more', 'Edit the log scenario, export and run settings')
+        menu.addAction(self.act_edit_log)
+        menu.addSeparator()
         menu.addAction(self.act_csv)
         menu.addAction(self.act_png)
         menu.addSeparator()
@@ -294,6 +298,7 @@ class MainWindow(QMainWindow):
         self.ready = ReadyPage(self.compare_menu)
         self.ready.pressed.connect(lambda: (self.act_stop if self.engine.running else self.act_run).trigger())
         self.ready.new_log.connect(self.act_log.trigger)
+        self.ready.edit_log.connect(self.act_edit_log.trigger)
         self.ready.browse.connect(self.browse_scenario)
         self.ready.settings_pressed.connect(self.act_settings.trigger)
         self.center = QStackedWidget()
@@ -505,6 +510,7 @@ class MainWindow(QMainWindow):
         self.ready.show_project(self.project, self.scenario(), self._comparison_text(),
                                 self.compare_button.isEnabled(), self.compare_button.toolTip())
         self._show_run_settings()
+        self.ready.edit_button.setVisible(self.act_edit_log.isEnabled())
         running = self.engine.running
         self.ready.show_action(self.act_stop if running else self.act_run,
                                'Stop  (Shift+F5)' if running else 'Run  (F5)')
@@ -816,6 +822,8 @@ class MainWindow(QMainWindow):
             self._available(action, closed or busy)
         for action in (self.act_run, self.act_save):
             self._available(action, closed or busy or no_scenario)
+        self._available(self.act_edit_log, closed or busy or no_scenario
+                        or (None if is_log_scenario(self.scenario()) else 'the scenario is not a log scenario'))
         self.compare_button.setEnabled(not (closed or busy))
         self._show_comparison()
         where = f'\nBaseline folder: {self.baseline_folder}' if self.comparing and project else ''
@@ -1532,9 +1540,30 @@ class MainWindow(QMainWindow):
             return
         dialog = LogScenarioDialog(self.project, self, log, self._log_inputs())
         if dialog.exec() and dialog.created:
-            self.settings.setValue(self._key('log_inputs'), json.dumps(dialog.inputs()))
-            self.settings.sync()
+            self._keep_log_inputs(dialog)
             self.add_scenario(dialog.created)
+
+    def edit_log_scenario(self):
+        from studio.dialogs import LogScenarioDialog
+
+        try:
+            dialog = LogScenarioDialog(self.project, self, scenario=self.scenario())
+        except ValueError as exc:
+            self.message(str(exc))
+            return
+        if dialog.exec() and dialog.created:
+            self._keep_log_inputs(dialog)
+            if self.run_data is None:
+                # The message of the last run is about the files that were just replaced.
+                self.error = None
+                self._show_idle()
+            else:
+                self.check_outdated()
+            self._enable()
+
+    def _keep_log_inputs(self, dialog):
+        self.settings.setValue(self._key('log_inputs'), json.dumps(dialog.inputs()))
+        self.settings.sync()
 
     def _log_inputs(self):
         """What the last log scenario of the project used, to be proposed for the next one."""

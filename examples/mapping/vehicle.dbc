@@ -1,0 +1,18 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: VCU ECU
+
+BO_ 256 VehicleState: 8 VCU
+ SG_ VehSpd : 0|16@1+ (0.01,0) [0|300] "km/h" ECU
+ SG_ GearPos : 16|8@1+ (1,0) [0|7] "" ECU
+
+BO_ 512 ChargeState: 8 VCU
+ SG_ PlugDetected : 0|1@1+ (1,0) [0|1] "" ECU
+ SG_ IoFault : 1|1@1+ (1,0) [0|1] "" ECU
+
+BO_ 768 ControlOut: 8 ECU
+ SG_ SpdLimit : 0|16@1+ (0.1,0) [0|300] "km/h" VCU

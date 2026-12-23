@@ -135,7 +135,8 @@ class TestArxml(unittest.TestCase):
     def test_typed_validation(self):
         original = self.csv.read_text()
         for changed, error in ((original.replace('0,7,2,3', '0,256,2,3'), 'Invalid value'),
-                               (original.replace(',out.Remote_Adjust.result[1]', ''), 'Missing service response')):
+                               (original.replace(',out.Remote_Adjust.result[1]', ',out.Remote_Adjust.result[2]'),
+                                'Unknown field')):
             with self.subTest(error=error):
                 self.csv.write_text(changed)
                 with self.assertRaisesRegex(ValueError, error):
@@ -378,7 +379,8 @@ class TestArxml(unittest.TestCase):
         self.assertNotIn('writer', signal)
         self.assertEqual(signal['readers'], ['cluster__source.In.Data'])
         service = manifest['services']['cluster__consumer_Remote_Adjust']
-        self.assertEqual(service, {'clients': ['cluster__consumer.Remote.Adjust'], 'unconnected': True})
+        self.assertEqual(service, {'clients': ['cluster__consumer.Remote.Adjust'], 'unconnected': True,
+                                   'offered_by': ['cluster__source.Srv'], 'default': 'automatic'})
         unused = manifest['signals']['cluster__consumer_Result_Value']
         self.assertEqual(unused, {'readers': [], 'writer': 'cluster__consumer.Result.Value'})
 
@@ -391,6 +393,8 @@ class TestArxml(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('15 ms expect.cluster__consumer_Result_Value=287 expected 287', result.stdout)
             self.assertIn('  unconnected input cluster__source_In_Data\n'
+                          '  operation cluster__consumer_Remote_Adjust is not connected although cluster__source.Srv '
+                          'provides its interface; a connector may be missing\n'
                           '  unconnected operation cluster__consumer_Remote_Adjust\n', result.stdout)
 
     def test_unconnected_operation_without_call_point_needs_no_stub(self):
@@ -453,6 +457,33 @@ class TestArxml(unittest.TestCase):
         self.path.write_text(json.dumps(cfg))
         self.import_problems([r"Response for services with a server \['cluster__source_Srv_Adjust'\]",
                               r"Unknown response services \['Nope'\]"])
+
+    def test_an_operation_without_a_provider_is_answered_with_zeros(self):
+        # Remote reaches the edge of the composition, where nothing provides it and the project says nothing.
+        self.assertEqual(load_manifest(self.path)['services']['Remote_Adjust']['default'], 'automatic')
+        with self.csv.open(newline='') as stream:
+            rows = list(csv.DictReader(stream))[:2]
+        for kept, line in (((), 'response, answered with status=0 and zero in result, state'),
+                           (('status.Remote_Adjust', 'out.Remote_Adjust.state'),
+                            'out.result[0], taken as 0; out.result[1], taken as 0')):
+            with self.subTest(kept=kept):
+                shown = [{name: value for name, value in row.items() if name in kept
+                          or not name.startswith(('status.', 'out.', 'expect.'))} for row in rows]
+                for row in shown:
+                    row['expect.status.cluster__consumer.Remote.Adjust'] = 0
+                    row['expect.out.cluster__consumer.Remote.Adjust.result[1]'] = 0
+                # The runnable is due at 5 ms only.
+                scenario = self.csv.with_name('open.csv')
+                cfg = json.loads(self.path.read_text())
+                cfg['schedule'][0]['offset_ms'] = 0
+                self.path.write_text(json.dumps(cfg))
+                with scenario.open('w', newline='') as stream:
+                    writer = csv.DictWriter(stream, fieldnames=list(shown[0]))
+                    writer.writeheader()
+                    writer.writerow(shown[0])
+                result = self.run_case('--scenario', scenario)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f'  operation Remote_Adjust has no provider and no given {line}\n', result.stdout)
 
     @unittest.skipUnless(CLANG, 'Optional Clang tooling is unavailable')
     def test_optional_prototype_check(self):

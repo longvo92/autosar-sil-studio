@@ -202,6 +202,8 @@ def external_inputs(definitions, functions, signals, problems):
             signal = signals.get(name)
             if signal is None:
                 problems.add(f'{label}: the composition has no external input {name}{similar(name)}')
+            elif signal.get('ambiguous'):
+                problems.add(f'{label}: {name} names several inputs or service outputs of the composition')
             elif signal['writer']:
                 problems.add(f'{label}: {name} has a writer in the composition{similar(name)}')
             elif signal['type'] is None:
@@ -454,11 +456,16 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes):
     hashes.update({path: hash_file(path) for path in (log, definitions_path) if path.is_file()})
     definitions, functions = load_definitions(definitions_path)
     signals = dict(model['signals'])
+    # The outputs of services without a server; a work directory of an earlier version does not list them.
+    for name, stub in model.get('stubs', []):
+        signals[name] = {**stub, 'ambiguous': name in signals}
     problems = Problems()
-    services = dict.fromkeys(name.split('.')[1] for name, field in fields.items() if field.required)
-    for service in services:
-        problems.add(f'Service {service} has no response; add it to "responses" or "default" of the project')
     inputs, outputs = external_inputs(definitions, functions, signals, problems)
+    mapped = {signals[name].get('column') for name in inputs}
+    for service in dict.fromkeys(name.split('.')[1] for name, field in fields.items()
+                                 if field.required and name not in mapped):
+        problems.add(f'Service {service} has no response; add it to "responses" or "default" of the project, or its '
+                     'outputs to the definitions')
     databases, dbc_paths = dbc_entries(scenario, spec['dbc'], problems, hashes)
     units_of_dbc = {}
     chosen = candidates(inputs, databases, problems, units=units_of_dbc)
@@ -483,12 +490,12 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes):
     notes, columns, changes, held = [], {}, {}, {}
     end_us, tick_us = count * tick * 1000, tick * 1000
     # Columns follow the order of the composition, so that equal scenarios give equal datasets.
-    for name, signal in model['signals']:
+    for name, signal in signals.items():
         item = inputs.get(name)
         if item is None:
             continue
         position = len(columns)
-        column = f'set.{name}'
+        column = signal.get('column', f'set.{name}')
         try:
             if item.element.constant is not None:
                 raw, limited = item.raw(item.element.constant)
