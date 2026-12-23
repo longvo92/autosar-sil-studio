@@ -378,6 +378,7 @@ class TestVerdicts(WindowCase):
         self.assertIsNone(window.run_data)
         self.assertEqual(list(window.home.rglob('*.silrun')), [])
 
+    @unittest.skipUnless(os.name == 'nt', 'Debugging needs Windows')
     def test_debug_here(self):
         from studio.session import debug_workspace
 
