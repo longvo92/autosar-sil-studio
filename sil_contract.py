@@ -160,3 +160,5 @@ class ProjectCode:
     records: list[tuple[str, str | None]] = field(default_factory=list)
     # Comparison tolerances of expected fields from the policy file.
     tolerances: dict = field(default_factory=dict)
+    # What a debug build can stop at; empty for every other build.
+    debug: list = field(default_factory=list)
