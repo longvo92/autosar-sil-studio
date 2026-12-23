@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from sil import generate
+from sil_codegen import generate
 
 
 ROOT = Path(__file__).resolve().parents[1]

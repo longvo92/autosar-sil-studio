@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from sil import generate
+from sil_codegen import generate
 from sil_build import replay_fields
 
 

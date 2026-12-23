@@ -10,7 +10,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from sil import generate
+from sil_codegen import generate
 from sil_build import hash_data
 from sil_replay import JunitReport, replay_direct
 

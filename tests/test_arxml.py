@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from sil import generate, load_manifest
+from sil_codegen import generate, load_manifest
 from sil_arxml import ArxmlError
 from sil_model import parse_composition
 

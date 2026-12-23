@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from sil import generate
+from sil_codegen import generate
 from sil_build import cache_key
 
 

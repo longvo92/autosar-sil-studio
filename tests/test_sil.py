@@ -7,8 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from sil import generate, main
+from sil import main
 from sil_build import find_cmake, find_ctest
+from sil_codegen import generate
 
 ROOT = Path(__file__).resolve().parents[1]
 
