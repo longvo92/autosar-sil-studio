@@ -177,7 +177,9 @@ def unknown_fields(names, fields):
                         if field.startswith('expect.') == observed and wanted & words(field))
         close = [field for score, field in ranked if score <= -0.4][:3]
         lines.append(name + (f' (similar: {", ".join(close)})' if close else ''))
-    return f'Unknown field{"s" if len(names) > 1 else ""} ' + '; '.join(lines)
+    if len(lines) == 1:
+        return f'Unknown field {lines[0]}'
+    return '\n'.join([f'{len(lines)} unknown fields', *(f'  {line}' for line in lines)])
 
 
 def write_dataset(scenario, dataset, fields, tick, *, model=None, outdated=False, require_expected=True):
@@ -270,6 +272,37 @@ def assumption_lines(assumptions, columns):
         else:
             lines.extend(f'input {label} held at {value}' for label, value in missing)
     return lines
+
+
+# What a line of the assumptions is about, the riskiest first: (group, title, pattern of its lines).
+ASSUMPTION_GROUPS = (
+    ('connector', 'Connectors that may be missing', r'operation .*a connector may be missing$'),
+    ('no data', 'Inputs without data', r'input \S+ (held at|has no sample)|inter-runnable variable '),
+    ('altered', 'Samples that were limited, skipped or mixed', r'input .*limited to the range|message '),
+    ('other', 'Other', None),
+    ('late', 'Inputs held until their first sample', r'input \S+ is held at '),
+    # Said of every such input, also of one that the scenario sets.
+    ('unconnected', 'Unconnected inputs', r'unconnected input '),
+    ('stub', 'Operations answered by a stub', r'(unconnected )?operation '),
+    ('constant', 'Constants', r'input \S+ is the constant '),
+    ('not judged', 'Not judged', r'logged output |warm-up: '))
+
+
+def group_assumptions(lines):
+    """Sort the lines into their groups; return [(group, title, lines)] of those that are not empty."""
+    found = {group: [] for group, _, _ in ASSUMPTION_GROUPS}
+    for line in lines:
+        found[next((group for group, _, pattern in ASSUMPTION_GROUPS if pattern and re.match(pattern, line)),
+                   'other')].append(line)
+    return [(group, title, found[group]) for group, title, _ in ASSUMPTION_GROUPS if found[group]]
+
+
+def inputs_without_data(lines):
+    """How many inputs and inter-runnable variables the lines say are held for the whole run."""
+    held = [found for group, _, found in group_assumptions(lines) if group == 'no data']
+    # The fields of a record or an array are one input.
+    return len({re.split(r'[.\[]', line.split()[1])[0] if line.startswith('input ') else line
+                for line in (held[0] if held else [])})
 
 
 def dataset_name(index):

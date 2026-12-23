@@ -17,6 +17,8 @@ KEY_ROLE = Qt.ItemDataRole.UserRole
 TEXT_ROLE = Qt.ItemDataRole.UserRole + 1
 NAME_ROLE = Qt.ItemDataRole.UserRole + 2
 ALL, DIFFERENT, IN_SCOPE = 'all', 'different', 'scope'
+# With more signals than this the groups start closed, except those with a difference.
+LONG_LIST = 60
 
 
 class Search(QLineEdit):
@@ -181,8 +183,10 @@ class SignalList(QWidget):
         self.tree.clear()
         self.items, self._open, self._labelled = {}, None, None
         self._pinned, self._preview = set(), None
-        different = 0
-        for title, groups in (run.tree() if run else []):
+        different, tree = 0, run.tree() if run else []
+        opened = sum(len(columns) for _, groups in tree for _, columns in groups) <= LONG_LIST
+        for title, groups in tree:
+            before = different
             top = QTreeWidgetItem(self.tree, [title])
             font = top.font(0)
             font.setBold(True)
@@ -194,7 +198,7 @@ class SignalList(QWidget):
                     parent = QTreeWidgetItem(top, [group])
                 for column in columns:
                     different += self._add(run, title, parent, column)
-            top.setExpanded(expanded.get(title, True))
+            top.setExpanded(expanded.get(title, opened) or different > before)
         self.tree.blockSignals(False)
         button = self.buttons[DIFFERENT]
         button.setText(f'Different ({different})' if different else 'Different')

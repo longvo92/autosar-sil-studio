@@ -386,6 +386,58 @@ class TestSession(unittest.TestCase):
         self.assertIn('stopped unexpectedly: MemoryError', error_summary('Traceback (most recent):\nMemoryError\n')[0])
         self.assertEqual(error_summary('')[0], 'The command ended without output')
 
+    def test_problems_of_a_scenario(self):
+        from sil_scenarios import unknown_fields
+        from studio.session import scenario_problems
+
+        fields = {'set.Speed': None, 'out.Io.Level': None, 'status.Io': None}
+        two = unknown_fields(['set.Io_Level', 'set.zzz'], fields)
+        headline, rows = scenario_problems(f'> sil.py\nFAIL C:\\a b\\x.csv: {two}\n')
+        self.assertEqual(headline, '2 columns of the scenario do not fit this project')
+        self.assertEqual(rows, [('set.Io_Level', 'no such column in this project', 'out.Io.Level, status.Io'),
+                                ('set.zzz', 'no such column in this project', '')])
+        headline, rows = scenario_problems(f'FAIL C:\\x.csv: {unknown_fields(["set.zzz"], fields)}\n')
+        self.assertEqual((headline, len(rows)), ('The column set.zzz does not fit this project', 1))
+        headline, rows = scenario_problems('FAIL x.csv: Missing service response: out.a.b, status.a\n')
+        self.assertEqual((headline, [row[0] for row in rows]),
+                         ('2 service responses are missing in the scenario', ['out.a.b', 'status.a']))
+        headline, rows = scenario_problems(
+            'FAIL d.json: 40 problems found in the log scenario\n'
+            '  Input A.B: the composition has no external input A_B; similar inputs: A_C, A_D\n'
+            '  Cannot read DBC v.dbc: the file does not exist\n'
+            '  Service S has no response; add it\n' + '  Input A.C: needs a CAN signal or a constant\n' * 37)
+        # Every one of them, however many there are.
+        self.assertEqual((headline, len(rows)), ('40 problems in the log scenario', 40))
+        self.assertEqual(rows[:3], [('A.B', 'the composition has no external input A_B', 'A_C, A_D'),
+                                    ('', 'Cannot read DBC v.dbc: the file does not exist', ''),
+                                    ('S', 'has no response; add it', '')])
+        for other in ('FAIL x.csv: Empty scenario\n', 'ctrl.c(3): error C2065: x\nFAIL Command returned\n', ''):
+            self.assertIsNone(scenario_problems(other))
+
+    def test_groups_of_assumptions(self):
+        from sil_scenarios import group_assumptions, inputs_without_data
+
+        lines = ['input A held at 0', 'unconnected input B', 'operation C answers status=0',
+                 'operation D is not connected although x provides its interface; a connector may be missing',
+                 'unconnected operation E has no provider and no given response, answered with status=0',
+                 'input F is the constant 5, raw 5', 'input G is the constant 900, raw 255, limited to the range of uint8',
+                 'input H is held at 0 until its first sample at 35 ms', 'message M: 3 frames skipped (wrong length)',
+                 'inter-runnable variable c.V is never written, held at 0', 'logged output O is not judged',
+                 'warm-up: ticks before 20 ms are not judged', 'something new']
+        groups = {group: found for group, _, found in group_assumptions(lines)}
+        self.assertEqual(list(groups), ['connector', 'no data', 'altered', 'other', 'late', 'unconnected', 'stub',
+                                        'constant', 'not judged'])
+        self.assertEqual(groups['no data'], [lines[0], lines[9]])
+        self.assertEqual(inputs_without_data(lines), 2)
+        # An unconnected input that the scenario sets has data; one that it does not set is one input, as is a record.
+        self.assertEqual(inputs_without_data(['unconnected input B']), 0)
+        self.assertEqual(inputs_without_data(['unconnected input B', 'input B held at 0', 'input R.a held at 0',
+                                              'input R.b[1] held at 0']), 2)
+        self.assertEqual(groups['altered'], [lines[6], lines[8]])
+        # A line of an unknown kind is shown, never lost.
+        self.assertEqual(groups['other'], ['something new'])
+        self.assertEqual(sum(map(len, groups.values())), len(lines))
+
     def test_changed_inputs(self):
         from studio.session import InputWatch
 

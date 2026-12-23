@@ -211,6 +211,16 @@ Output rows with a CAN signal are decoded like inputs (value map, then formula) 
 
 Problems of definitions, DBC and ports are collected and reported together. The log is read once and only the samples of needed messages are kept.
 
+`--check-log FILE` reads the project and one log scenario like a run, without a build, and writes to FILE, which must not exist yet, how every input is set: `inputs` with `name`, `state`, `source`, `frames` and `text`, `problems` that concern no single input, `outputs` with remarks about logged outputs, and the ticks and warm-up. The exit code is 1 if a run would refuse the scenario. If the log or the definitions cannot be read at all, only `problems` is filled.
+
+| State | Meaning |
+|---|---|
+| `problem` | A run stops with this message |
+| `empty` | No sample in the run; the text says whether the message is missing, on another channel or not decodable |
+| `unset` | An external input that the definitions do not name; it keeps its initial value |
+| `remark` | Set, but with limited values, skipped frames, samples of several channels or a first sample after more than one second |
+| `constant`, `ok` | Set by the definitions, or by the log |
+
 ## Recording and baselines
 
 `--save-baseline DIR` writes `DIR/NAME.silbase` per scenario, NAME being the file name of the scenario without its suffix; `--baseline DIR` compares with that file. A missing or damaged file is an error before the build. Saving never replaces a file, refuses two scenarios of one name and skips a failed run.
@@ -272,6 +282,10 @@ Not supported: GCC or Clang builds; components that declare an RTE API themselve
 - **New projects** are proposed as `Documents/ASW SIL/<composition>/project.json` (`ASW_SIL_STUDIO_DOCUMENTS` replaces the Documents folder), never inside the codegen root. One composition is taken without a question; of several the user chooses, because the list does not say which one is the top.
 - **Reserved folder.** The dialog makes the project folder with an exclusive mkdir, lets the engine write a draft into it and then creates `project.json` without replacing one; it removes or rewrites only what it made itself.
 - **New log scenarios** take over DBC files, definitions and warm-up of the last one of the project. They are shown before the file is written, and a missing file blocks it. Edit log scenario changes the files and times of an existing one in the same dialog and does not write over a change made outside it.
+- **Check inputs** in that dialog runs `--check-log` with the entered files. It is optional and never blocks the scenario; a change of a file removes the shown table.
+- **Problems of a scenario**, such as unknown columns, are a table with similar names in place of the output, which can be opened below it.
+- **Assumptions** are sorted into groups by their text (`ASSUMPTION_GROUPS` in `sil_scenarios.py`), the riskiest first. A line that fits no group is listed under Other. The verdict bar counts those about inputs without data.
+- **Long signal lists** start closed above 60 signals, except components with a difference. The inspector has one open section at a time.
 - **Baselines** go to `baselines` next to the project unless another folder is chosen. Its direct subfolders and the folders used before are offered as well, if they hold a baseline of the scenario.
 - **Open file** starts VS Code at the line of a compiler or ARXML message. Without VS Code only `.c`, `.h`, `.arxml`, `.json` and `.csv` files are handed to Windows, otherwise their folder, so that nothing is run. MSBuild writes paths in the code page of the console; a letter that is lost there matches any one, as long as a single file fits.
 - A result is marked OUTDATED when an input file of it changes (checked every 1.5 s and on activation), another scenario is selected, the run settings change or a later run was stopped. New files added to a codegen or ARXML folder are not noticed until the next run.

@@ -138,8 +138,8 @@ class TestComposition(unittest.TestCase):
         self.csv.write_text(self.csv.read_text().replace(',out.betaRemote.state', ',set.betaRemote_state,expect.zzz'))
         with self.assertRaises(ValueError) as caught:
             generate(self.path, self.root / 'out')
-        self.assertRegex(str(caught.exception), r'Unknown fields set\.betaRemote_state \(similar: out\.betaRemote\.state')
-        self.assertTrue(str(caught.exception).endswith('; expect.zzz'))
+        self.assertRegex(str(caught.exception), r'unknown fields\n  set\.betaRemote_state \(similar: out\.betaRemote\.state')
+        self.assertTrue(str(caught.exception).endswith('\n  expect.zzz'))
 
     def test_duplicate_json_key(self):
         source = self.path.read_text().replace('"components": {', '"components": {}, "components": {')

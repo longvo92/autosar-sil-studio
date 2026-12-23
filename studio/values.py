@@ -17,8 +17,8 @@ ROW_HEIGHT = 21
 PAD = 6
 
 
-def table(headers, stretch=0):
-    widget = QTableWidget(0, len(headers))
+def table(headers, stretch=0, kind=QTableWidget):
+    widget = kind(0, len(headers))
     widget.setHorizontalHeaderLabels(headers)
     widget.verticalHeader().setVisible(False)
     widget.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)

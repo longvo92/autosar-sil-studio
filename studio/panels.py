@@ -3,8 +3,9 @@ import re
 
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QLabel, QListWidget, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHeaderView, QLabel, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
+from sil_scenarios import group_assumptions
 from studio.model import CHANGE, MISMATCH, number_text
 from studio.session import ARXML_PROBLEM, BUILD_ERROR
 from studio.values import fill, table
@@ -75,12 +76,23 @@ class MismatchPanel(QWidget):
         self.opened.emit(column.key, kind, tick)
 
 
+# Groups of assumptions that are open from the start; the others are open while they are short.
+RISKY = ('connector', 'no data', 'altered', 'other')
+SHORT_GROUP = 5
+
+
 class AssumptionsPanel(QWidget):
+    """The assumptions of a run in groups, the riskiest first."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.hint = QLabel()
-        self.list = QListWidget()
-        self.list.setWordWrap(True)
+        self.list = QTreeWidget()
+        self.list.setHeaderHidden(True)
+        self.list.setUniformRowHeights(True)
+        # Long lines are scrolled to instead of cut.
+        self.list.header().setStretchLastSection(False)
+        self.list.header().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(self.hint)
@@ -92,7 +104,14 @@ class AssumptionsPanel(QWidget):
         if run is None:
             self.hint.setText('What a run assumes, such as inputs held at their initial value, is listed here.')
             return
-        self.list.addItems(run.assumptions)
+        for group, title, lines in group_assumptions(run.assumptions):
+            top = QTreeWidgetItem(self.list, [f'{title} ({len(lines)})'])
+            font = top.font(0)
+            font.setBold(True)
+            top.setFont(0, font)
+            for line in lines:
+                QTreeWidgetItem(top, [line]).setToolTip(0, line)
+            top.setExpanded(group in RISKY or len(lines) <= SHORT_GROUP)
         self.hint.setText(f'The verdict holds only with these {len(run.assumptions)} assumptions:'
                           if run.assumptions else 'This run assumes nothing that the scenario did not set.')
 
