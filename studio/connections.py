@@ -90,6 +90,8 @@ class LinkText(QGraphicsSimpleTextItem):
 class Connections(QWidget):
     # A line was clicked: the column key to add to the scope.
     picked = Signal(str)
+    # Another neighborhood is shown: 'signal' or 'component', and its name (None for the external inputs).
+    moved = Signal(str, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -156,12 +158,14 @@ class Connections(QWidget):
         self.position = len(self.history) - 1
         self.current = target
         self._draw()
+        self.moved.emit(*target)
 
     def _travel(self, delta):
         position = self.position + delta
         if 0 <= position < len(self.history):
             self.position, self.current = position, self.history[position]
             self._draw()
+            self.moved.emit(*self.current)
 
     # -- drawing ----------------------------------------------------------------------
 

@@ -202,6 +202,7 @@ class MainWindow(QMainWindow):
         self.assumptions = AssumptionsPanel()
         self.connections = Connections()
         self.connections.picked.connect(self._add_to_scope)
+        self.connections.moved.connect(self._neighborhood_moved)
         self.output = OutputPanel()
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -453,6 +454,12 @@ class MainWindow(QMainWindow):
             verb = 'calls' if column.kind == 'call' else 'writes'
             self.debug_target = (f'{column.kind}:{column.signal}', f'{column.writer} {verb} {column.signal}')
         self._enable()
+
+    def _neighborhood_moved(self, kind, name):
+        """Debug here follows the connections, so that it never stops at something else than the shown signal."""
+        keys = [column.key for column in self.run_data.columns if kind == 'signal' == column.kind
+                and column.signal == name]
+        self._set_debug_target(keys[0] if keys else None)
 
     def _pick_runnable(self, instance, name):
         self.debug_target = (f'runnable:{instance}.{name}', f'{instance} runs {name}')

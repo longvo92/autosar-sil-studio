@@ -325,6 +325,9 @@ def cache_key(state, identity, root):
 
 
 def publish_binary(source, destination):
+    if destination.is_file() and hash_file(destination) == hash_file(source):
+        # A program that a debugger holds open cannot be replaced, and need not be.
+        return
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
         tmp = Path(stream.name)

@@ -256,7 +256,7 @@ A damaged file, a changed entry or another format version is an error, never an 
 - **Files.** `debug/asw-sil-debug.code-workspace` in the work directory names the source folders, the program and its arguments. It is removed at the start of each request, so a failure cannot open an earlier session. Datasets are named after their content and an up-to-date program is not built again, because a paused program keeps both open.
 - **Studio.** It uses the work directory `d` next to `w` of the runs, refuses an outdated result, and starts `Code.exe` with the workspace. VS Code has no command that starts debugging, so the user presses F5 there.
 
-Not supported: GCC or Clang builds, and original names of globals that the build isolates; the debugger shows those with their prefix from `symbols.json`. At the first access of a runnable, locals that are not assigned yet hold filler values.
+Not supported: GCC or Clang builds; components that declare an RTE API themselves or use its name without calling it, for example as a function pointer, which Embedded Coder does not do; and original names of globals that the build isolates; the debugger shows those with their prefix from `symbols.json`. At the first access of a runnable, locals that are not assigned yet hold filler values.
 
 ## ASW SIL Studio
 

@@ -412,6 +412,24 @@ class TestVerdicts(WindowCase):
             self.assertEqual(prepare(), 'sink.Run at 120 ms')
             self.assertEqual((opened, self.messages), ([], []))
 
+            # The target follows real clicks and the connections, also back to a signal that stayed current.
+            from PySide6.QtCore import Qt
+            from PySide6.QtTest import QTest
+
+            tree, item = window.signals.tree, window.signals.items['signal:Out_Twice'][0]
+            tree.scrollToItem(item)
+            for _ in range(2):
+                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(item).center())
+                self.assertEqual(window.debug_target[0], 'signal:Out_Twice')
+                window.values.runnables.cellClicked.emit(0, 0)
+                self.assertEqual(window.debug_target[0], 'runnable:ctrl.Step')
+            window._select('signal:Out_Value')
+            window._select('signal:Out_High')
+            window.connections.back.click()
+            self.assertEqual(window.debug_target[0], 'signal:Out_Value')
+            window.connections.show_component('sink')
+            self.assertFalse(window.act_debug.isEnabled())
+
             window._select('signal:In_Value')
             self.assertFalse(window.act_debug.isEnabled())
             self.assertIn('an input that the scenario sets', window.act_debug.toolTip())

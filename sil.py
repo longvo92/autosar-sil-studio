@@ -35,7 +35,7 @@ def generation_settings(args):
     compiler = tool_path(args.compiler) or ('clang' if coverage else None)
     settings = {'backend': backend, 'compiler': compiler, 'cflags': args.cflag or [], 'ldflags': args.ldflag or [],
                 'policy': str(args.policy.resolve()) if args.policy else None, 'coverage': coverage}
-    if args.debug:
+    if args.debug is not None:
         check(WINDOWS and backend == 'cmake', '--debug needs Windows and the cmake backend with MSVC')
         settings['debug'] = True
     return settings
@@ -67,7 +67,7 @@ def run_in_workspace(args, work, report):
         if args.stage == 'generate':
             print(f'Generated project {state["id"][:12]} in {work}')
             return
-        if args.debug:
+        if args.debug is not None:
             from sil_debug import prepare_debug
             prepare_debug(work, state, args.scenario, args.debug, number(args.debug_ms, 2147483647))
             return

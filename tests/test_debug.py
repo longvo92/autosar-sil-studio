@@ -138,7 +138,8 @@ class TestOptions(DebugCase):
                               (('--debug-ms', '0'), 'belong together'),
                               (('--debug', 'shared', '--debug-ms', '0'), 'needs --work-dir'),
                               (('--debug', 'shared', '--debug-ms', '0', '--work-dir', self.work, '--junit', 'x.xml'),
-                               'only prepares')):
+                               'only prepares'),
+                              (('--debug', '', '--debug-ms', '0'), 'needs --work-dir')):
             with self.subTest(args):
                 result = self.run_case(*args)
                 self.assertEqual(result.returncode, 2, result.stdout)
@@ -210,6 +211,32 @@ class TestDebugHere(DebugCase):
                 paused.kill()
         self.assertIn('alpha writes alphaResult at 0 ms', output)
         self.assertEqual(again['program'], session['program'])
+
+    def test_source_restored_while_its_program_is_paused(self):
+        source = self.path.with_name('source.c')
+        code = source.read_bytes()
+        _, _, session = self.session('shared', 0)
+        with subprocess.Popen([session['program'], *session['args']], cwd=session['cwd'],
+                              stdout=subprocess.DEVNULL, creationflags=0x4) as paused:
+            try:
+                source.write_bytes(code.replace(b'seed = 2', b'seed = 3'))
+                _, _, other = self.session('shared', 0)
+                source.write_bytes(code)
+                _, _, again = self.session('shared', 0)
+            finally:
+                paused.kill()
+        self.assertNotEqual(other['program'], session['program'])
+        self.assertEqual(again['program'], session['program'])
+
+    def test_empty_name_and_unsupported_use_of_an_api(self):
+        result = self.debug('', 0)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('Nothing to debug', result.stdout)
+        worker = self.path.with_name('worker.c')
+        worker.write_text(worker.read_text() + '\nextern Std_ReturnType Rte_Write_Result_Value(uint16 value);\n')
+        result = self.debug('shared', 0)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('declares an RTE API itself', result.stdout)
 
     def test_a_normal_build_has_no_trace_of_it(self):
         result = self.run_case('--work-dir', self.work, '--stage', 'generate')

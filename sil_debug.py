@@ -55,7 +55,12 @@ def debug_executable(work, state):
             return executable
     except (OSError, ValueError, KeyError):
         pass
-    return build_workspace(work, state)
+    try:
+        return build_workspace(work, state)
+    except subprocess.CalledProcessError:
+        print('The debug build failed. If the normal build works, look for a component that declares an RTE API itself '
+              'or uses its name without calling it; a debug build supports direct calls only', flush=True)
+        raise
 
 
 def replay_command(executable, dataset):
