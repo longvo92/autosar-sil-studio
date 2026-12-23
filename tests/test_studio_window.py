@@ -166,8 +166,11 @@ class WindowCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
+        import pyqtgraph
         from studio.app import apply_style
 
+        # pyqtgraph drops mouse moves that follow each other within 10 ms, as those of a test on a fast computer do.
+        pyqtgraph.setConfigOption('mouseRateLimit', -1)
         cls.application = QApplication.instance() or QApplication(['tests'])
         apply_style(cls.application)
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
