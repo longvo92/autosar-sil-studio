@@ -31,6 +31,8 @@ NOTE_MIXED = 'mixed order: the value used depends on the runnable'
 NOTE_SERVED = 'order not known: reader or writer also ran as a server'
 # The most readers that are named in the line of readers.
 NAMED_READERS = 6
+# How the list of inputs and an open section share the height.
+LIST_SHARE, OPEN_SHARE = 1000, 2000
 
 
 def once(groups):
@@ -183,7 +185,7 @@ class Inspector(QWidget):
         row.addWidget(self.note, 1)
         layout.addLayout(row)
         layout.addWidget(rule)
-        layout.addWidget(self.list, 1000)
+        layout.addWidget(self.list, LIST_SHARE)
         layout.addWidget(self.read_by)
         layout.addWidget(self.values_section)
         layout.addWidget(self.tick_section)
@@ -277,11 +279,16 @@ class Inspector(QWidget):
         return [name for name, section in ((VALUES, self.values_section), (TICK, self.tick_section)) if section.open]
 
     def set_open_sections(self, names):
-        self.values_section.set_open(VALUES in names)
-        self.tick_section.set_open(TICK in names)
+        """Open the first of the named sections; an earlier version stored both."""
+        first = next((name for name in (VALUES, TICK) if name in names), None)
+        self.values_section.set_open(first == VALUES)
+        self.tick_section.set_open(first == TICK)
 
     def _opened(self, section):
-        self.layout_parts.setStretchFactor(section, 1 if section.open else 0)
+        if section.open:
+            # Two open sections leave each table only a few lines.
+            (self.tick_section if section is self.values_section else self.values_section).set_open(False)
+        self.layout_parts.setStretchFactor(section, OPEN_SHARE if section.open else 0)
         self._refresh_section(section)
 
     def _refresh_section(self, section):

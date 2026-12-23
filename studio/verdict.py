@@ -3,6 +3,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 
+from sil_scenarios import group_assumptions
 from studio.icons import pixmap
 
 
@@ -88,7 +89,7 @@ class VerdictBar(QFrame):
         self.show_state('NO PROJECT')
 
     def show_state(self, state, scenario='', sentence='', action=None, assumptions=None, tip=None):
-        """action is (text, tooltip) of the button for the next step, assumptions their number and tip what the
+        """action is (text, tooltip) of the button for the next step, assumptions their lines and tip what the
         tooltip of the sentence holds beyond the sentence."""
         self.state = state
         background, foreground, name = STYLES[state]
@@ -104,8 +105,16 @@ class VerdictBar(QFrame):
         self.set_action(action)
         self.assumptions_button.setVisible(assumptions is not None)
         if assumptions is not None:
-            self.assumptions_button.setText(f'{assumptions} assumption{"" if assumptions == 1 else "s"}')
-            self.assumptions_button.setToolTip('What this verdict assumes and the scenario did not set')
+            groups = group_assumptions(assumptions)
+            text = f'{len(assumptions)} assumption{"" if len(assumptions) == 1 else "s"}'
+            # The one that most often makes a verdict worthless.
+            silent = sum(len(lines) for group, _, lines in groups if group == 'no data')
+            if silent:
+                text += f', {silent} without data'
+            self.assumptions_button.setText(text)
+            self.assumptions_button.setToolTip('\n'.join([
+                'What this verdict assumes and the scenario did not set',
+                *(f'{len(lines)}  {title}' for _, title, lines in groups)]))
 
     def set_action(self, action):
         self.action_button.setVisible(action is not None)

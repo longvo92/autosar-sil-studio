@@ -24,7 +24,7 @@ from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, b
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
                             home_folder, is_log_scenario, lanes, milliseconds, newest_log_inputs, open_vscode,
                             project_folder, project_id, project_title, read_project, replace_file, run_arguments,
-                            run_phase, settings_summary, stored, texts, tick_number, time_range, valid_log_inputs,
+                            run_phase, scenario_problems, settings_summary, stored, texts, tick_number, time_range, valid_log_inputs,
                             viewable, writable_folder)
 from studio.signals import SignalList
 from studio.start import ReadyPage, StartPage
@@ -1021,13 +1021,21 @@ class MainWindow(QMainWindow):
         line = lines[0].split(' [')[0] if lines else None
         locations = [] if problem else error_locations(lines) or error_locations([headline])
         location = locations[0] if locations else None
+        found = None if problem or location else scenario_problems(self.output.toPlainText())
         if location is not None:
             # A relative path of a message means the project folder.
             file = find_file(location.file, self.project.parent)
             location = replace(location, file=str(file)) if file else None
         note = f'The run of {scenario.name} did not produce a result.'
         tip = None
-        if location is None:
+        if found:
+            headline = found[0]
+            self.error = headline
+            if is_log_scenario(scenario):
+                step = 'Edit log scenario...', 'Replace a wrong log, DBC or definitions file', self.edit_log_scenario
+            else:
+                step = 'Open scenario', f'Open {scenario}', lambda: self.open_scenario(scenario)
+        elif location is None:
             step = ('Show log', 'Go to the message in the output', lambda: self.show_log(line))
             if headline.endswith(TOOLS_ADVICE):
                 headline = headline.removesuffix(TOOLS_ADVICE).strip()
@@ -1041,7 +1049,7 @@ class MainWindow(QMainWindow):
             note += ' The output below stands at the line of the error.'
         self._set_state('ERROR', scenario.name, headline, step, tip=tip)
         self._show_screen(self.ready)
-        self.ready.show_error(note, self.output.toPlainText(), line)
+        self.ready.show_error(note, self.output.toPlainText(), line, found[1] if found else ())
         self.tabs.setCurrentWidget(self.output)
         if line is not None:
             self.output.show_line(line)
@@ -1049,6 +1057,7 @@ class MainWindow(QMainWindow):
     def show_log(self, line=None):
         """Bring the output into view, at a line of it if one is given."""
         if self.center.currentWidget() is self.ready:
+            self.ready.show_output()
             log = self.ready.log
         else:
             self.open_details('log')
@@ -1071,6 +1080,12 @@ class MainWindow(QMainWindow):
                 self.open_path(viewable(file))
         except OSError as exc:
             self.message(f'Cannot open {file}: {exc}')
+
+    def open_scenario(self, path):
+        try:
+            self.open_path(viewable(path))
+        except OSError as exc:
+            self.message(f'Cannot open {path}: {exc}')
 
     def open_path(self, path):
         """Hand a folder, or a file that can only be shown, to the program that Windows assigned to it."""
@@ -1260,7 +1275,7 @@ class MainWindow(QMainWindow):
         if self.outdated:
             self._set_state('OUTDATED', name, f'This {run.verdict} result is of an earlier state: '
                             f'{"; ".join(self.outdated)}. Press F5 to run again.', self._run_again(),
-                            len(run.assumptions))
+                            run.assumptions)
             return
         offered = self._offered_baseline(run)
         sentence, tip = self.sentence(run, offered), None
@@ -1270,7 +1285,7 @@ class MainWindow(QMainWindow):
                 sentence = 'Nothing was compared in this run.'
             sentence = f'Baseline saved in {self._folder_name(saved.parent)}. {sentence}'
             tip = f'{saved}\n{sentence}'
-        self._set_state(run.verdict, name, sentence, self._next_step(run, offered), len(run.assumptions), tip)
+        self._set_state(run.verdict, name, sentence, self._next_step(run, offered), run.assumptions, tip)
 
     def _refresh_verdict(self):
         """Offer what fits now, after the choice of Compare with changed."""
@@ -1538,7 +1553,7 @@ class MainWindow(QMainWindow):
 
         if self.project is None:
             return
-        dialog = LogScenarioDialog(self.project, self, log, self._log_inputs())
+        dialog = LogScenarioDialog(self.project, self, log, self._log_inputs(), cflags=self.run_settings.cflags)
         if dialog.exec() and dialog.created:
             self._keep_log_inputs(dialog)
             self.add_scenario(dialog.created)
@@ -1547,7 +1562,7 @@ class MainWindow(QMainWindow):
         from studio.dialogs import LogScenarioDialog
 
         try:
-            dialog = LogScenarioDialog(self.project, self, scenario=self.scenario())
+            dialog = LogScenarioDialog(self.project, self, scenario=self.scenario(), cflags=self.run_settings.cflags)
         except ValueError as exc:
             self.message(str(exc))
             return

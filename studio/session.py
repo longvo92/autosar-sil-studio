@@ -101,6 +101,11 @@ class RunSettings:
         return result
 
 
+def check_arguments(project, scenario, report, cflags=()):
+    """The arguments that let the command line report how a log scenario sets the inputs."""
+    return [project, '--scenario', scenario, '--check-log', report, *(f'--cflag={flag}' for flag in cflags)]
+
+
 def run_arguments(project, scenario, result, settings, *, baseline=None, save_baseline=None):
     """The arguments of one run of the command line."""
     folder = project_folder(project)
@@ -293,6 +298,44 @@ def error_summary(output):
         return f'The engine stopped unexpectedly: {last}', [last]
     last = next((line for line in reversed(lines) if line), 'The command ended without output')
     return last.removeprefix('FAIL '), [last]
+
+
+SCENARIO_PROBLEM = re.compile(r'(?:^FAIL |: )(?:Unknown field (?P<field>.+)|(?P<fields>[0-9]+) unknown fields'
+                              r'|(?P<count>[0-9]+) problems found in the log scenario'
+                              r'|Missing service response: (?P<responses>.+)|(?P<input>Input \S+: .+))$')
+
+
+def scenario_problems(output):
+    """What a failed run found wrong with its scenario: (headline, [(name, problem, similar names)]), or None if it
+    failed for another reason."""
+    lines = output.splitlines()
+    for position, line in enumerate(lines):
+        found = SCENARIO_PROBLEM.search(line) if line.startswith('FAIL ') else None
+        if found is None:
+            continue
+        details = []
+        for text in lines[position + 1:]:
+            if not text.startswith('  '):
+                break
+            details.append(text.strip())
+        if found['responses']:
+            rows = [(name, 'service response is missing', '') for name in found['responses'].split(', ')]
+            return f'{len(rows)} service response{"s are" if len(rows) > 1 else " is"} missing in the scenario', rows
+        if found['field'] or found['fields']:
+            rows = []
+            for text in [found['field']] if found['field'] else details:
+                name, _, similar = text.partition(' (similar: ')
+                rows.append((name, 'no such column in this project', similar.removesuffix(')')))
+            return (f'{len(rows)} columns of the scenario do not fit this project' if len(rows) != 1
+                    else f'The column {rows[0][0]} does not fit this project'), rows
+        rows = []
+        for text in [found['input']] if found['input'] else details:
+            named = re.match(r'(?:Input (\S+):|Service (\S+)) (.+)$', text)
+            name, problem = (named[1] or named[2], named[3]) if named else ('', text)
+            problem, _, similar = problem.partition('; similar inputs: ')
+            rows.append((name, problem, similar))
+        return f'{len(rows)} problem{"s" if len(rows) != 1 else ""} in the log scenario', rows
+    return None
 
 
 @dataclass(frozen=True)

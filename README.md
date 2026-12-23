@@ -31,7 +31,7 @@ For a PC without Python, `python scripts/build_studio.py` builds `dist/AswSilStu
 ## Use the Studio
 
 1. Drop the codegen root on the window: the folder with the composition ARXML and the `*_autosar_rtw` folders. Check the proposed order of the runnables, because it matters.
-2. Choose a scenario, or drop a BLF log. The DBC and definitions files of the last log are used again; **Edit log scenario** replaces a wrong one.
+2. Choose a scenario, or drop a BLF log. The DBC and definitions files of the last log are used again; **Edit log scenario** replaces a wrong one. **Check inputs** shows where every input of a log gets its values.
 3. **Run** (F5). After a FAIL the first wrong signal is selected, with the component that wrote it and what that component read.
 4. Click a wrong input to follow it to its writer.
 5. **Debug here** (F9), then F5 in VS Code: the program stops at the statement that writes the signal. Needs VS Code with the Microsoft C/C++ extension.

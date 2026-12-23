@@ -2,12 +2,13 @@
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QToolButton, QVBoxLayout, QWidget)
 
 from studio.icons import icon
 from studio.panels import OutputPanel
 from studio.session import project_title
+from studio.values import fill, table
 from studio.verdict import ElidedLabel
 
 
@@ -242,6 +243,23 @@ class ReadyPage(QWidget):
             row.addWidget(button)
         row.addStretch(1)
         layout.addWidget(self.choices)
+        # What is wrong with the scenario; the output that says the same is closed then.
+        self.problems = table(('Name', 'Problem', 'Similar names'), stretch=1)
+        layout.addWidget(self.problems, 20)
+        self.problem_actions = QWidget()
+        row = QHBoxLayout(self.problem_actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.copy_button = QPushButton('Copy list')
+        self.copy_button.setToolTip('Copy the table, for example into a spreadsheet or a message')
+        self.copy_button.clicked.connect(self.copy_problems)
+        self.output_button = QPushButton('Show output')
+        self.output_button.setCheckable(True)
+        self.output_button.toggled.connect(self._show_output)
+        for button in (self.copy_button, self.output_button):
+            button.setAutoDefault(False)
+            row.addWidget(button)
+        row.addStretch(1)
+        layout.addWidget(self.problem_actions)
         self.log_title = QLabel('Output of the engine and the compiler')
         layout.addWidget(self.log_title)
         self.log = OutputPanel()
@@ -289,17 +307,49 @@ class ReadyPage(QWidget):
     def show_stopped(self):
         self._show('The run was stopped before it ended.')
 
-    def show_error(self, note, output, line=None):
+    def show_error(self, note, output, line=None, problems=()):
         """note says what failed, without the message itself; output is all that was printed, line the one of it to
-        scroll to."""
+        scroll to. problems are (name, problem, similar names) of the scenario, shown in place of the output."""
         self._show(note)
         self._layout_for_log(True)
+        self.problems.setRowCount(len(problems))
+        for row, texts in enumerate(problems):
+            for column, text in enumerate(texts):
+                fill(self.problems, row, column, text, tooltip=text.replace(', ', '\n') if column == 2 else None)
+        header = self.problems.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self.problems.resizeColumnsToContents()
+        for column, limit in ((0, 380), (1, 520)):
+            self.problems.setColumnWidth(column, min(self.problems.columnWidth(column), limit))
+        # The room goes to the similar names, whose first one is the most likely, if there are any.
+        header.setSectionResizeMode(2 if any(similar for _, _, similar in problems) else 1,
+                                    QHeaderView.ResizeMode.Stretch)
+        for widget in (self.problems, self.problem_actions):
+            widget.setVisible(bool(problems))
+        self.output_button.setChecked(False)
+        self._show_output(not problems)
         self.log.setPlainText(output)
         if line is not None:
             # The log has its height only after both layouts have run.
             self.layout().activate()
             self.layout_column.activate()
             self.log.show_line(line)
+
+    def copy_problems(self):
+        rows = [[self.problems.item(row, column).text() for column in range(3)]
+                for row in range(self.problems.rowCount())]
+        QApplication.clipboard().setText('\n'.join('\t'.join(row) for row in [['Name', 'Problem', 'Similar names'],
+                                                                              *rows]))
+
+    def show_output(self):
+        """Open the output if the problems stand in its place."""
+        if not self.log.isVisible():
+            self.output_button.setChecked(True)
+
+    def _show_output(self, shown):
+        self.output_button.setText('Hide output' if shown else 'Show output')
+        for widget in (self.log_title, self.log):
+            widget.setVisible(shown)
 
     def _show(self, note):
         self.note.setText(note)
@@ -311,6 +361,8 @@ class ReadyPage(QWidget):
         """The log takes the free height; without it the column stands in the middle."""
         self.log_title.setVisible(shown)
         self.log.setVisible(shown)
+        for widget in (self.problems, self.problem_actions):
+            widget.hide()
         self.box.setMaximumWidth(ERROR_WIDTH if shown else READY_WIDTH)
         self.layout_column.setStretch(0, 0 if shown else 2)
         self.layout_column.setStretch(self.layout_column.count() - 1, 0 if shown else 3)

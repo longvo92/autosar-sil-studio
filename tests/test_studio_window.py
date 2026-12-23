@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 HAVE_QT = all(importlib.util.find_spec(name) for name in ('PySide6', 'pyqtgraph', 'numpy'))
+HAVE_LOGS = all(importlib.util.find_spec(name) for name in ('can', 'cantools'))
 TICKS = 40
 
 if HAVE_QT:
@@ -245,14 +246,18 @@ class TestVerdicts(WindowCase):
 
         inspector = window.inspector
         inspector.values_section.set_open(True)
-        inspector.tick_section.set_open(True)
         window.scope.set_cursor(12)
         table = inspector.values.table
         self.assertEqual(table.item(0, 0).text(), 'Out_Value')
         self.assertEqual((table.item(1, RAW).text(), table.item(1, PHYSICAL).text()), ('13', '1.3'))
         self.assertEqual((inspector.value.text(), inspector.details.text()),
                          ('1.3', 'raw 13     expected 1.3'))
+        # One open section at a time leaves its tables room.
+        inspector.tick_section.set_open(True)
+        self.assertEqual(inspector.open_sections(), ['tick'])
         self.assertEqual([inspector.ticks.runnables.item(row, 2).text() for row in range(2)], ['Step', 'Run'])
+        inspector.values_section.set_open(True)
+        self.assertEqual(inspector.open_sections(), ['values'])
         self.assertIn('A: 120 ms (tick 12)', window.scope.readout.text())
         lane, = window.scope.lanes
         self.assertEqual(lane.curves[-1][2].max(), 4.0)
@@ -1687,11 +1692,35 @@ class TestVerdictActions(WindowCase):
         window.open_location(Location(str(project.parent / 'gone.c'), 1, None, 'error'))
         self.assertIn('is not there any more', self.messages.pop())
 
-        # An error that names no file and line.
+        # Columns that do not fit are a table; the output that says the same is closed.
         source.write_text(good, encoding='utf-8')
-        (project.parent / 'bad.csv').write_text('time_ms,set.Nothing\n0,1\n', encoding='utf-8')
+        bad = project.parent / 'bad.csv'
+        bad.write_text('time_ms,set.Nothing,set.Value_In\n0,1,2\n', encoding='utf-8')
         self.run_scenario(window, 'bad.csv')
         self.assert_state(window, 'ERROR')
+        self.assertEqual(window.verdict.sentence.full, '2 columns of the scenario do not fit this project')
+        table = window.ready.problems
+        self.assertEqual([table.item(row, 0).text() for row in range(table.rowCount())],
+                         ['set.Nothing', 'set.Value_In'])
+        self.assertIn('set.In_Value', table.item(1, 2).text())
+        self.assertTrue(table.isVisible())
+        self.assertFalse(window.ready.log.isVisible())
+        window.ready.copy_button.click()
+        self.assertEqual(self.application.clipboard().text().splitlines()[1].split('\t')[0], 'set.Nothing')
+        window.ready.output_button.click()
+        self.assertTrue(window.ready.log.isVisible())
+        self.assertIn('2 unknown fields', window.ready.log.toPlainText())
+        shown.clear()
+        self.assertEqual(window.verdict.action_button.text(), 'Open scenario')
+        self.click(window)
+        self.assertEqual(shown, [bad])
+
+        # An error that names no file and line. The open output of the last error does not matter.
+        bad.write_text('time_ms,set.In_Value\n', encoding='utf-8')
+        self.run_scenario(window, 'bad.csv')
+        self.assert_state(window, 'ERROR')
+        self.assertFalse(window.ready.problems.isVisible())
+        self.assertTrue(window.ready.log.isVisible())
         self.assertEqual(window.verdict.action_button.text(), 'Show log')
         window.activateWindow()
         self.click(window)
@@ -2293,6 +2322,65 @@ class TestNewLog(WindowCase):
                          ['newer.json', 'old.json', 'project.json'])
 
 
+@unittest.skipUnless(HAVE_LOGS, 'Optional python-can and cantools packages are unavailable')
+class TestCheckInputs(WindowCase):
+    """Check inputs of the log dialog, with the engine and the example of the repository."""
+
+    def test_the_table_follows_the_entered_files(self):
+        from studio.dialogs import LogScenarioDialog
+
+        folder = self.root / 'mapping ä'
+        shutil.copytree(ROOT / 'examples' / 'mapping', folder)
+        window = self.window()
+        window.open_project(folder / 'project.json')
+        dialog = LogScenarioDialog(folder / 'project.json', window, scenario=folder / 'drive.json')
+        dialog.message = self.messages.append
+        self.addCleanup(dialog.close)
+        dialog.show()
+        settle()
+        before = sorted(path.name for path in folder.iterdir())
+        table = dialog.check_table
+
+        def check():
+            dialog.check_button.click()
+            self.assertFalse(dialog.check_button.isEnabled())
+            wait(dialog.checked)
+            return [(table.item(row, 0).text(), table.item(row, 1).text()) for row in range(table.rowCount())]
+
+        dialog.definitions.setText(str(folder / 'mapping.csv'))
+        rows = check()
+        self.assertTrue(table.isVisible())
+        self.assertIn(('OK', 'RP_Vehicle_Speed'), rows)
+        self.assertEqual({word for word, _ in rows}, {'OK', 'Constant'}, rows)
+        self.assertNotIn('cannot run', dialog.check_status.text())
+
+        # Another file: what was shown is not about it.
+        text = (folder / 'mapping.csv').read_text(encoding='utf-8')
+        (folder / 'wrong.csv').write_text(text.replace('VehSpd', 'NoSuchSignal'), encoding='utf-8')
+        dialog.definitions.setText(str(folder / 'wrong.csv'))
+        self.assertFalse(table.isVisible())
+        self.assertEqual(dialog.check_status.text(), '')
+        rows = check()
+        self.assertEqual(rows[0], ('Problem', 'RP_Vehicle_Speed'))
+        self.assertIn('NoSuchSignal', table.item(0, 4).text())
+        self.assertIn('This scenario cannot run', dialog.check_status.text())
+
+        # A project that cannot be read is said, not shown as an empty table; closing ends a running check.
+        project = folder / 'project.json'
+        good = project.read_text(encoding='utf-8')
+        project.write_text('{', encoding='utf-8')
+        check()
+        self.assertFalse(table.isVisible())
+        self.assertIn('cannot be checked', dialog.check_status.text())
+        project.write_text(good, encoding='utf-8')
+        dialog.check_button.click()
+        self.assertTrue(dialog.engine.running)
+        dialog.reject()
+        self.assertFalse(dialog.engine.running)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), sorted([*before, 'wrong.csv']))
+        self.assertEqual(self.messages, [])
+
+
 class TestSignalListAndDetails(WindowCase):
     """The signal list, the preview lane and the bottom area, with hand-made results."""
 
@@ -2333,6 +2421,45 @@ class TestSignalListAndDetails(WindowCase):
         preview = window.scope.preview
         return [[key.partition(':')[2] + ('*' if key == preview else '') for key in lane]
                 for lane in window.scope.lane_keys()]
+
+    def test_a_long_list_starts_closed_except_for_differences(self):
+        from PySide6.QtCore import Qt
+
+        window = self.shown('long list')
+        tree = window.signals.tree
+        tops = [tree.topLevelItem(index) for index in range(tree.topLevelItemCount())]
+        self.assertTrue(all(top.isExpanded() for top in tops), 'A short list is open')
+
+        with patch('studio.signals.LONG_LIST', 2):
+            window = self.shown('long list 2')
+            signals, tree = window.signals, window.signals.tree
+            for index in range(tree.topLevelItemCount()):
+                top = tree.topLevelItem(index)
+                keys = [key for key, item in signals.items.items() if top in (item.parent(), item.parent().parent())]
+                current = window.inspector.column.key if window.inspector.column else None
+                different = any(not signals.items[key].icon(0).isNull() for key in keys)
+                self.assertEqual(top.isExpanded(), different or current in keys, top.text(0))
+            closed = next(tree.topLevelItem(index) for index in range(tree.topLevelItemCount())
+                          if not tree.topLevelItem(index).isExpanded())
+            # A search opens what it finds and closes it again.
+            name = next(item.data(0, Qt.ItemDataRole.UserRole + 2) for item in signals.items.values()
+                        if closed in (item.parent(), item.parent().parent()))
+            signals.search.setText(name)
+            self.assertTrue(closed.isExpanded())
+            signals.search.setText('')
+            self.assertFalse(closed.isExpanded())
+
+    def test_assumptions_stand_in_groups(self):
+        window = self.shown('groups')
+        run = window.run_data
+        run.assumptions = [f'operation S{index} answers status=0' for index in range(30)] + ['input A held at 0']
+        window.assumptions.set_run(run)
+        tree = window.assumptions.list
+        self.assertEqual([(tree.topLevelItem(index).text(0), tree.topLevelItem(index).isExpanded())
+                          for index in range(tree.topLevelItemCount())],
+                         [('Inputs without data (1)', True), ('Operations answered by a stub (30)', False)])
+        window._show_verdict()
+        self.assertEqual(window.verdict.assumptions_button.text(), '31 assumptions, 1 without data')
 
     def test_every_signal_once_under_its_writer(self):
         window = self.shown('list once')
@@ -2652,6 +2779,21 @@ class TestSignalListAndDetails(WindowCase):
 
 
 class TestDialogs(WindowCase):
+    def drag(self, table, row, before):
+        """Let the table handle the drop of its line in front of another one, or below the last."""
+        from unittest.mock import Mock
+        from PySide6.QtCore import QPointF, Qt
+
+        table.selectRow(row)
+        last = before == table.rowCount()
+        area = table.visualItemRect(table.item(before - last, 1))
+        point = QPointF(area.center().x(), area.bottom() - 1 if last else area.top() + 1)
+        event = Mock()
+        event.source.return_value = table
+        event.position.return_value = point
+        table.dropEvent(event)
+        event.setDropAction.assert_called_once_with(Qt.DropAction.IgnoreAction)
+
     def test_new_project_from_codegen_folders(self):
         from studio.dialogs import NewProjectDialog
 
@@ -2674,8 +2816,19 @@ class TestDialogs(WindowCase):
         self.assertIn(f'Project written: {target}', dialog.answers.text())
         self.assertEqual(dialog.action.text(), 'Use this order')
         order = [(entry['instance'], entry['event']) for entry in dialog.entries]
-        # Init events stay before periodic ones.
+        # Init events stay before periodic ones, also when a line is dragged.
         self.assertFalse(dialog.can_move(1, 1))
+        for row, before in ((0, 4), (3, 1), (5, 0), (1, 6)):
+            dialog.schedule.dropped.emit(row, before)
+            self.assertEqual([(entry['instance'], entry['event']) for entry in dialog.entries], order)
+            self.assertEqual(dialog.warning.text(), 'Init events run before all periodic events.')
+        self.drag(dialog.schedule, 5, 2)
+        dragged = [(entry['instance'], entry['event']) for entry in dialog.entries]
+        self.assertEqual(dragged, [*order[:2], order[5], *order[2:5]])
+        self.assertEqual((dialog.schedule.rowCount(), dialog.schedule.currentRow()), (6, 2))
+        # Down again: a line that is dropped below the last one becomes the last one.
+        self.drag(dialog.schedule, 2, 6)
+        self.assertEqual([(entry['instance'], entry['event']) for entry in dialog.entries], order)
         dialog.schedule.selectRow(2)
         dialog.move(1)
         dialog.action.click()

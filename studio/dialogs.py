@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 from studio.icons import icon
 from studio.runner import EngineProcess
 from studio.session import (DOCUMENTS_VARIABLE, PROJECTS_FOLDER, RunSettings, error_locations, error_summary,
-                            find_file, inside, log_inputs, propose_project, propose_scenario_name, replace_file)
+                            check_arguments, find_file, inside, log_inputs, propose_project, propose_scenario_name, replace_file)
 from studio.values import fill, table
 from studio.verdict import ElidedLabel
 
@@ -33,6 +33,35 @@ def documents_folder():
         return Path(chosen)
     found = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
     return Path(found) if found else Path.home() / 'Documents'
+
+
+class OrderTable(QTableWidget):
+    """Lines that can be dragged to another place; the table only reports it, its owner changes the order."""
+
+    # The dragged row and the row before which it was dropped.
+    dropped = Signal(int, int)
+
+    def __init__(self, *arguments):
+        super().__init__(*arguments)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDragDropOverwriteMode(False)
+
+    def target_row(self, position):
+        """The row before which a drop at a position puts a line."""
+        index = self.indexAt(position)
+        if not index.isValid():
+            return self.rowCount()
+        area = self.visualRect(index)
+        return index.row() + (position.y() > area.center().y())
+
+    def dropEvent(self, event):
+        if event.source() is not self:
+            event.ignore()
+            return
+        # Not a move for Qt, which would remove the line that it was told to move.
+        event.setDropAction(Qt.DropAction.IgnoreAction)
+        event.accept()
+        self.dropped.emit(self.currentRow(), self.target_row(event.position().toPoint()))
 
 
 def quiet_button(text):
@@ -193,7 +222,9 @@ class NewProjectDialog(Dialog):
         font.setBold(True)
         self.count_label.setFont(font)
         layout.addWidget(self.count_label)
-        self.schedule = table(('Order', 'Component', 'Event', 'ms', 'Why'), stretch=1)
+        self.schedule = table(('Order', 'Component', 'Event', 'ms', 'Why'), stretch=1, kind=OrderTable)
+        self.schedule.setToolTip('Drag a line to another place, or use Move up and Move down')
+        self.schedule.dropped.connect(self.drop)
         self.schedule.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.schedule.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.schedule.setTabKeyNavigation(False)
@@ -681,6 +712,19 @@ class NewProjectDialog(Dialog):
         self.entries[row], self.entries[row + delta] = self.entries[row + delta], self.entries[row]
         self._fill_schedule(row + delta)
 
+    def drop(self, row, before):
+        """Move a line in front of another one; init events stay ahead of the periodic ones."""
+        if not 0 <= row < len(self.entries):
+            return
+        target = before - (before > row)
+        initial = self.entries[row]['period_ms'] is None
+        others = [entry['period_ms'] is None for position, entry in enumerate(self.entries) if position != row]
+        if not (all(others[:target]) if initial else not any(others[target:])):
+            self.warning.setText('Init events run before all periodic events.')
+            return
+        self.entries.insert(target, self.entries.pop(row))
+        self._fill_schedule(target)
+
     def _save_order(self):
         order = {(entry['instance'], entry['event']): position for position, entry in enumerate(self.entries)}
         try:
@@ -699,13 +743,19 @@ class NewProjectDialog(Dialog):
         self.accept()
 
 
+# How --check-log names what sets an input: (state, shown word, background), what needs a look first.
+CHECK_STATES = (('problem', 'Problem', '#fbe0dc'), ('empty', 'No data', '#fdefc3'), ('unset', 'Not set', '#fdefc3'),
+                ('remark', 'Note', None), ('constant', 'Constant', None), ('ok', 'OK', None))
+
+
 class LogScenarioDialog(Dialog):
     """Write the JSON of a log scenario next to the project. What an earlier one used is taken over and summed up in
     one line; Change shows everything."""
 
-    WIDTH = 720
+    WIDTH, CHECK_WIDTH = 720, 1000
+    checked = Signal()
 
-    def __init__(self, project, parent=None, log=None, inputs=None, scenario=None):
+    def __init__(self, project, parent=None, log=None, inputs=None, scenario=None, cflags=()):
         """With scenario, the path of a log scenario, that file is changed; ValueError if it is none."""
         super().__init__(parent)
         self.setWindowTitle('Edit log scenario' if scenario else 'New log scenario')
@@ -714,6 +764,8 @@ class LogScenarioDialog(Dialog):
         # Relative names in the file start here.
         self.folder = self.scenario.parent if scenario else self.project.parent
         self.created, self._suggested, self._focused = None, '', False
+        self.engine, self.cflags, self._check_folder = EngineProcess(self), list(cflags), None
+        self.engine.finished.connect(self._show_check)
         # The files that were taken over; one that is missing has to be replaced first.
         self._remembered = set()
         self.log, self.definitions, self.name = QLineEdit(), QLineEdit(), QLineEdit()
@@ -734,6 +786,8 @@ class LogScenarioDialog(Dialog):
         if self.scenario is not None:
             self._load()
         self._set_full(not inputs)
+        for edit in (self.log, self.start, self.duration):
+            edit.textChanged.connect(lambda _: self._forget_check())
 
     def _load(self):
         """Show what the scenario file holds."""
@@ -834,8 +888,24 @@ class LogScenarioDialog(Dialog):
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setAutoDefault(False)
         buttons.accepted.connect(self.create)
         buttons.rejected.connect(self.reject)
+        self.check_button = quiet_button('Check inputs')
+        self.check_button.setToolTip('Read the log and show where every input of the composition gets its values; '
+                                     'nothing is built or written')
+        self.check_button.clicked.connect(self.check_inputs)
+        self.check_status = QLabel()
+        self.check_status.setWordWrap(True)
+        check_row = QHBoxLayout()
+        check_row.addWidget(self.check_button)
+        check_row.addWidget(self.check_status, 1)
+        self.check_table = table(('Result', 'Input', 'Value from', 'Frames', 'Details'), stretch=4)
+        self.check_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.check_table.setTabKeyNavigation(False)
+        self.check_table.setMinimumHeight(200)
+        self.check_table.hide()
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addLayout(check_row)
+        layout.addWidget(self.check_table, 1)
         layout.addWidget(note)
         layout.addWidget(buttons)
 
@@ -856,7 +926,90 @@ class LogScenarioDialog(Dialog):
 
     def _fit(self):
         self.layout().activate()
-        self.resize(self.WIDTH, self.sizeHint().height())
+        width = self.WIDTH if self.check_table.isHidden() else self.CHECK_WIDTH
+        self.resize(width, self.sizeHint().height())
+
+    def done(self, result):
+        self._stop_check()
+        super().done(result)
+
+    # -- how the log sets the inputs ----------------------------------------------------
+
+    def check_inputs(self):
+        """Let the engine read the log with the files as they are entered here."""
+        if self.engine.running:
+            return
+        try:
+            spec = self.description(lambda file: str((self.folder / file).resolve()))
+        except ValueError as exc:
+            self.message(str(exc))
+            return
+        self._forget_check()
+        self._check_folder = tempfile.TemporaryDirectory(prefix='asw-sil-check-', ignore_cleanup_errors=True)
+        folder = Path(self._check_folder.name)
+        (folder / 'check.json').write_text(json.dumps(spec), encoding='utf-8')
+        self.check_button.setEnabled(False)
+        self.check_status.setText('Reading the project and the log...')
+        self.engine.start(check_arguments(self.project, folder / 'check.json', folder / 'report.json', self.cflags))
+
+    def _stop_check(self):
+        if self.engine.running:
+            self.engine.blockSignals(True)
+            self.engine.stop()
+            self.engine.process and self.engine.process.waitForFinished(10000)
+            self.engine.blockSignals(False)
+        if self._check_folder is not None:
+            self._check_folder.cleanup()
+            self._check_folder = None
+
+    def _forget_check(self):
+        """The shown check is about other files than those that are entered now."""
+        self._stop_check()
+        self.check_status.clear()
+        self.check_button.setEnabled(not self._missing_files())
+        if not self.check_table.isHidden():
+            self.check_table.hide()
+            self._fit()
+
+    def _show_check(self, _code, _stopped):
+        report = None
+        try:
+            report = json.loads((Path(self._check_folder.name) / 'report.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            # The project itself cannot be read, so there is no report.
+            self.check_status.setText(f'The inputs cannot be checked: {error_summary(self.engine.output_text())[0]}')
+        self._stop_check()
+        self.check_button.setEnabled(True)
+        if report is not None:
+            self._fill_check(report)
+        self._fit()
+        self.checked.emit()
+
+    def _fill_check(self, report):
+        order = [state for state, _, _ in CHECK_STATES]
+        rows = [{'state': 'problem', 'name': '', 'source': '', 'frames': None, 'text': text.strip()}
+                for text in report['problems']]
+        rows += sorted(report['inputs'], key=lambda entry: order.index(entry['state']))
+        counts = {state: sum(row['state'] == state for row in rows) for state in order}
+        self.check_table.setRowCount(len(rows))
+        for row, entry in enumerate(rows):
+            _, word, color = CHECK_STATES[order.index(entry['state'])]
+            frames = '' if entry['frames'] is None else str(entry['frames'])
+            for column, text in enumerate((word, entry['name'], entry['source'], frames, entry['text'])):
+                fill(self.check_table, row, column, text, color=QColor(color) if color and column == 0 else None,
+                     align_right=column == 3)
+        header = self.check_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.check_table.resizeColumnsToContents()
+        for column in (1, 2):
+            self.check_table.setColumnWidth(column, min(self.check_table.columnWidth(column), 280))
+        self.check_table.show()
+        parts = [f'{counts[state]} {text}' for state, text in (
+            ('problem', 'with a problem'), ('empty', 'without data'), ('unset', 'not set'), ('remark', 'with a note'),
+            ('constant', 'constant'), ('ok', 'OK')) if counts[state]]
+        self.check_status.setText(('This scenario cannot run. ' if counts['problem'] else '')
+                                  + (', '.join(parts) or 'The composition has no input') + '.')
 
     def _change(self):
         self._set_full(True)
@@ -936,6 +1089,7 @@ class LogScenarioDialog(Dialog):
         self.create_button.setEnabled(not missing)
         if 'missing' in getattr(self, 'rows', {}):
             self.form.setRowVisible(self.rows['missing'], bool(missing))
+            self._forget_check()
         self._show_summary()
         self._fit()
 
@@ -972,11 +1126,11 @@ class LogScenarioDialog(Dialog):
         return {'dbc': [[full(file), channel] for file, channel in self._dbc_rows()],
                 'signals': full(self.definitions.text().strip()), 'warmup': self.warmup.text().strip()}
 
-    def description(self):
-        """The content of the scenario file."""
-        dbc = []
+    def description(self, name=None):
+        """The content of the scenario file; name turns the path of a file into its entry."""
+        name, dbc = name or self._relative, []
         for file, channel in self._dbc_rows():
-            file = self._relative(file)
+            file = name(file)
             if not channel:
                 dbc.append(file)
             elif channel.isascii() and channel.isdigit() and int(channel) > 0:
@@ -985,8 +1139,8 @@ class LogScenarioDialog(Dialog):
                 raise ValueError(f'The channel "{channel}" is not a number from 1 on.')
         if not (self.log.text().strip() and self.definitions.text().strip() and dbc):
             raise ValueError('A log scenario needs the log, at least one DBC file and the signal definitions.')
-        result = {'log': self._relative(self.log.text().strip()), 'dbc': dbc,
-                  'signals': self._relative(self.definitions.text().strip())}
+        result = {'log': name(self.log.text().strip()), 'dbc': dbc,
+                  'signals': name(self.definitions.text().strip())}
         for key, edit in (('start_ms', self.start), ('duration_ms', self.duration), ('warmup_ms', self.warmup)):
             if edit.text().strip():
                 result[key] = int(edit.text())
@@ -1069,7 +1223,8 @@ HELP = """
 the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
 <p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log, and
-<b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. Then <b>Run</b>.</p>
+<b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
+where every input gets its values, before anything is built. Then <b>Run</b>.</p>
 <h2>3. Read the verdict</h2>
 <table cellpadding="2">
 <tr><td>PASS</td><td>All expected values match.</td></tr>
