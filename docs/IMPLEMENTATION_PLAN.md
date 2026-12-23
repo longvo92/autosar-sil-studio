@@ -82,7 +82,9 @@ Implemented: the result file (`--save-result`) with IRVs, expected values, the b
 
 Open: the completion condition. No person other than the implementation has used the application, so nothing is known about whether a colleague finds a seeded fault without help.
 
-Results, on Windows with CMake and MSVC 19.44, Python 3.14, PySide6 6.11.3 and pyqtgraph 0.14.0, rendered without a screen:
+The window was redesigned after M8 so that every step names the next one. Steps counted by `tests/test_studio_flow.py`, before and after: new project to first plot 6 and 3, next CAN log with the same DBC files 7 and 3, FAIL to the C statement 3 and 2, comparison with an earlier release 4 and 3. The owner tried the first part of it. Counts do not show that the window is understood; the completion condition is still open.
+
+Results of the first version, on Windows with CMake and MSVC 19.44, Python 3.14, PySide6 6.11.3 and pyqtgraph 0.14.0, rendered without a screen:
 
 - 50 SWCs of `scripts/scale_check.py` over 30,000 ticks: a result of 26 MB with 503 columns is read in 0.14 s and shown in 0.2 s; 20 lanes added one by one in 2 s; with 20 lanes a redraw takes about 60 ms after moving the cursor, 75 ms after zooming and 120 ms after panning. Times are of one run on one PC.
 - `SilSample`: PASS with the delivered scenario. A seeded fault, the hysteresis of `SilControl_Slow` 2 K instead of 5 K, is not detected by that scenario, which cools from 108 to 104 degrees C. With 106 instead of 108 degrees C it is FAIL at 3410 ms in `P_Status_DE_OverTemp`, written by `SilControl_SWC`.
