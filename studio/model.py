@@ -431,6 +431,16 @@ class Run:
         columns = self.marked_columns(kind)
         return (int(self.marked_ticks(columns[0], kind)[0]), columns[0]) if columns else None
 
+    def differences(self):
+        """(tick, column, kind) once per column with a mismatch or a change, in the order of their first tick."""
+        found = {}
+        for kind in (MISMATCH, CHANGE):
+            for column in self.marked_columns(kind):
+                tick = int(self.marked_ticks(column, kind)[0])
+                if column not in found or tick < found[column][0]:
+                    found[column] = tick, column, kind
+        return sorted(found.values(), key=lambda item: item[0])
+
     def next(self, kind, after, column=None):
         """(tick, column) of the first mismatch or change after a tick, of one column or of any."""
         best = None

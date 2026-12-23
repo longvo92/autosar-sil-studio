@@ -417,6 +417,89 @@ class TestSession(unittest.TestCase):
         self.assertIn('--policy', arguments)
         self.assertEqual(settings.warmup_ms, '200')
 
+    def test_file_and_line_of_a_message(self):
+        from studio.session import source_location
+
+        folder = 'C:\\Program Files (x86)\\my dự án (2)\\'
+        cases = [
+            (f'{folder}ctrl.c(352,17): error C2065: \'x\': undeclared identifier [C:\\w\\a.vcxproj]',
+             (f'{folder}ctrl.c', 352, 17, "error C2065: 'x': undeclared identifier")),
+            (f'{folder}Rte_Type.h(12): fatal error C1083: cannot open',
+             (f'{folder}Rte_Type.h', 12, None, 'fatal error C1083: cannot open')),
+            ('  12>D:\\a b\\x.c(3): error C2143: missing', ('D:\\a b\\x.c', 3, None, 'error C2143: missing')),
+            ('D:/work/ä/ctrl.c:8:5: error: expected', ('D:/work/ä/ctrl.c', 8, 5, 'error: expected')),
+            ('/home/me/ctrl.c:8: fatal error: no file', ('/home/me/ctrl.c', 8, None, 'fatal error: no file')),
+            (f'FAIL {folder}types.arxml:41: Unsupported category (/Types/T)',
+             (f'{folder}types.arxml', 41, None, 'Unsupported category (/Types/T)')),
+            ('  C:\\s\\ctrl.c:3: Unresolved include "Missing.h"',
+             ('C:\\s\\ctrl.c', 3, None, 'Unresolved include "Missing.h"')),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                found = source_location([text])
+                self.assertEqual((found.file, found.line, found.column, found.message), expected)
+        first = source_location(['nothing here', cases[0][0], cases[1][0]])
+        self.assertEqual(first.short, "ctrl.c line 352: error C2065: 'x': undeclared identifier")
+        self.assertEqual(first.place, f'{folder}ctrl.c:352:17')
+        for text in ('LINK : fatal error LNK1104: cannot open file', 'x.obj : error LNK2019: unresolved',
+                     'FAIL Missing baseline C:\\b\\a.silbase', f'{folder}ctrl.c(5,1): warning C4100: unused',
+                     'C:\\tool.exe(3): error X: no source', 'ctrl.c:3:1: warning: unused'):
+            self.assertIsNone(source_location([text]), text)
+
+    def test_a_path_with_letters_that_the_build_lost(self):
+        from studio.session import find_file
+
+        folder = self.root / 'th\u1eed nghi\u1ec7m \u00e4'
+        folder.mkdir()
+        source = folder / 'ctrl.c'
+        source.write_text('', encoding='utf-8')
+        # What MSBuild wrote for it with the code page 437.
+        lost = str(source).replace('\u1eed', '?').replace('\u1ec7', '?').replace('\u00e4', '\ufffd')
+        self.assertEqual(find_file(lost, self.root), source)
+        self.assertEqual(find_file(str(source), self.root), source)
+        self.assertEqual(find_file('th? nghi?m \ufffd/ctrl.c', self.root), source)
+        self.assertIsNone(find_file('th? nghi?m \ufffd/other.c', self.root))
+        # Two names that fit: none is guessed.
+        (self.root / 'th\u1ee5 nghi\u1ec7m \u00e4').mkdir()
+        self.assertIsNone(find_file(lost, self.root))
+
+    def test_only_files_that_cannot_run_are_opened(self):
+        from studio.session import viewable
+
+        for name in ('a.c', 'a.H', 'a.arxml', 'a.json', 'a.csv'):
+            self.assertEqual(viewable(self.root / name), self.root / name)
+        for name in ('a.exe', 'a.bat', 'a.cmd', 'a.py', 'a.ps1', 'a.lnk', 'a.c.exe', 'a'):
+            self.assertEqual(viewable(self.root / name), self.root, name)
+
+    def test_folders_with_a_baseline(self):
+        from studio.session import baseline_file, default_baseline_folder, find_baselines, writable_folder
+
+        project = self.root / 'project.json'
+        base = default_baseline_folder(project)
+        self.assertEqual(base, self.root / 'baselines')
+        self.assertEqual(find_baselines(project, 'drive.csv'), [])
+
+        def store(folder, name='drive'):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f'{name}.silbase').write_bytes(b'')
+
+        store(base)
+        self.assertEqual(find_baselines(project, self.root / 'drive.csv'), [base])
+        for folder in (base / 'b', base / 'a', base / 'a' / 'deep', self.root / 'used'):
+            store(folder)
+        store(base / 'other', 'other')
+        used = [str(self.root / 'used'), str(base), str(self.root / 'gone')]
+        self.assertEqual(find_baselines(project, 'drive.json', used),
+                         [base, base / 'a', base / 'b', self.root / 'used'])
+        self.assertEqual(find_baselines(project, 'other.csv', used), [base / 'other'])
+        baseline_file(base, 'drive.csv').unlink()
+        self.assertNotIn(base, find_baselines(project, 'drive.csv', used))
+
+        self.assertTrue(writable_folder(self.root / 'new' / 'folder'))
+        self.assertEqual(list((self.root / 'new' / 'folder').iterdir()), [])
+        (self.root / 'a file').write_text('', encoding='utf-8')
+        self.assertFalse(writable_folder(self.root / 'a file'))
+
     def test_phase_of_a_run(self):
         from studio.session import elapsed_text, run_phase
 

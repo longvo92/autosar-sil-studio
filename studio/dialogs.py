@@ -452,6 +452,10 @@ correct: the baseline may hold the same fault.</td></tr>
 </table>
 <p>A PASS or UNCHANGED on the PC says nothing about timing, the target compiler, the operating system or the
 hardware of the ECU.</p>
+<h2>Comparing a new release with the old one</h2>
+<p><b>Save as baseline</b> (Ctrl+B) runs again and records the outputs, in the folder <code>baselines</code> next to the
+project. A baseline is never replaced, and a failed run is not recorded. After a change of the code, choose the folder
+under <b>Compare with</b> (Ctrl+M). UNCHANGED says that the outputs are equal, not that they are correct.</p>
 <h2>What an assumption is</h2>
 <p>Something that the run had to fill in because the scenario did not set it: an input held at its initial value,
 a service answered by a default, a signal limited to the range of its type. The verdict holds only with these
@@ -459,7 +463,7 @@ assumptions. Their number is in the verdict bar; a click lists them.</p>
 <h2>How to find a fault</h2>
 <ol>
 <li>Run the scenario (F5). After a FAIL or CHANGED the first wrong signal is selected and the cursor is on its
-first wrong tick; <b>Go to first mismatch</b> (or first change) returns there.</li>
+first wrong tick. <b>Next difference</b> (F4) walks through all signals that differ.</li>
 <li>The <b>inspector</b> on the right shows that signal, the component that writes it, and the inputs and own
 variables of that component now and one tick before.</li>
 <li>If the inputs are right and the output is wrong, the fault is in that component. If an input is already wrong,
@@ -488,9 +492,9 @@ of the CSV export, which holds one row per tick.</p>
 <tr><td>Ctrl+O / Ctrl+N</td><td>Open a project / new project</td></tr>
 <tr><td>Ctrl+L</td><td>New log scenario</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
-<tr><td>Ctrl+B / Ctrl+M</td><td>Save a baseline / compare with a baseline</td></tr>
+<tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / choose what runs are compared with</td></tr>
 <tr><td>F9</td><td>Debug here: stop in VS Code at the signal of the inspector and the cursor</td></tr>
-<tr><td>F4</td><td>Next mismatch or change after the cursor</td></tr>
+<tr><td>F4</td><td>Next signal with a mismatch or change</td></tr>
 <tr><td>Left, Right</td><td>Move the cursor one tick (with Shift: ten ticks)</td></tr>
 <tr><td>F / C</td><td>Fit the whole run / the range between the cursors</td></tr>
 <tr><td>Z / B</td><td>Zoom box / second cursor (Ctrl+click sets it)</td></tr>

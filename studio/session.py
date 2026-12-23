@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from sil_debug_code import WORKSPACE
 
@@ -29,6 +30,16 @@ BUILD_STARTED = re.compile(r'^(-- |Build cache miss |MSBuild version )', re.MULT
 REPLAY_STARTED = re.compile(r'^(Build cache hit |Assumptions for )|sil_demo\.vcxproj -> '
                             r'|Linking C executable \S*sil_demo', re.MULTILINE)
 MAX_RECENT = 10
+BASELINE_SUFFIX = '.silbase'
+# Where baselines go next to a project, unless the user chooses another folder.
+BASELINE_FOLDER = 'baselines'
+# Files that the program which Windows assigned to them only shows; anything else might be run by it.
+VIEWABLE = ('.c', '.h', '.arxml', '.json', '.csv')
+# A message of MSVC, and one of GCC, Clang or the ARXML reader, that names a source or ARXML file and a line.
+MSVC_LOCATION = re.compile(r'^\s*(?:\d+>)?(?P<file>.+?\.(?:c|h|arxml))\((?P<line>\d+)(?:,(?P<column>\d+))?(?:-\d+)?\)'
+                           r'\s*:\s*(?P<message>(?:fatal )?error\b.*)$', re.IGNORECASE)
+COLON_LOCATION = re.compile(r'^\s*(?:FAIL )?(?P<file>(?:[A-Za-z]:)?[^:]+\.(?:c|h|arxml)):(?P<line>\d+):'
+                            r'(?:(?P<column>\d+):)?\s*(?!\d+:|warning\b|note\b)(?P<message>\S.*)$', re.IGNORECASE)
 ARXML_PROBLEM = re.compile(r'\.arxml:[0-9]+: ')
 
 
@@ -123,11 +134,11 @@ def find_vscode():
     return next((place / 'Code.exe' for place in places if (place / 'Code.exe').is_file()), None)
 
 
-def open_vscode(program, workspace):
-    """Open a workspace, in its window if it is already open."""
+def open_vscode(program, *arguments):
+    """Start VS Code with a workspace, which is shown in its window if it is already open, or with -g and a place."""
     # Set inside a terminal of VS Code, this would make the program run as plain Node.js.
     environment = {name: value for name, value in os.environ.items() if name.upper() != 'ELECTRON_RUN_AS_NODE'}
-    subprocess.Popen([str(program), str(workspace)], env=environment, stdin=subprocess.DEVNULL,
+    subprocess.Popen([str(program), *map(str, arguments)], env=environment, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -275,6 +286,112 @@ def error_summary(output):
         return f'The engine stopped unexpectedly: {last}', [last]
     last = next((line for line in reversed(lines) if line), 'The command ended without output')
     return last.removeprefix('FAIL '), [last]
+
+
+@dataclass(frozen=True)
+class Location:
+    """Where a message points to."""
+
+    file: str
+    line: int
+    column: int | None
+    message: str
+
+    @property
+    def place(self):
+        """FILE:LINE:COLUMN, as VS Code takes it."""
+        return f'{self.file}:{self.line}' + (f':{self.column}' if self.column else '')
+
+    @property
+    def short(self):
+        """The file without its folder, which the message is read with."""
+        name = re.split(r'[\\/]', self.file)[-1]
+        return f'{name} line {self.line}: {self.message}'
+
+
+def source_location(lines):
+    """The first of the lines that names a source or ARXML file and a line, as a Location, or None."""
+    for line in lines:
+        line = re.sub(r' \[[^\[\]]*\.vcxproj\]$', '', line.rstrip())
+        found = MSVC_LOCATION.match(line) or COLON_LOCATION.match(line)
+        if found:
+            column = found['column']
+            return Location(found['file'].strip(), int(found['line']), int(column) if column else None,
+                            found['message'].strip())
+    return None
+
+
+def error_locations(lines):
+    """The different places that the lines name, in their order."""
+    found = (source_location([line]) for line in lines)
+    return list(dict.fromkeys(location for location in found if location is not None))
+
+
+# What a build tool puts for a letter that its code page lacks, and what stands for a byte that cannot be read.
+UNREADABLE = ('?', '\ufffd')
+
+
+def find_file(path, base):
+    """The file that the path of a message means, or None. MSBuild writes in the code page of the console; every
+    letter that got lost there is taken for any one character, as long as only one name fits."""
+    file = Path(base) / path
+    if not any(mark in str(path) for mark in UNREADABLE):
+        return file if file.is_file() else None
+    found = Path(file.parts[0])
+    for part in file.parts[1:]:
+        if not any(mark in part for mark in UNREADABLE):
+            found /= part
+            continue
+        pattern = re.compile(''.join('.' if letter in UNREADABLE else re.escape(letter) for letter in part),
+                             re.IGNORECASE)
+        try:
+            matches = [entry for entry in found.iterdir() if pattern.fullmatch(entry.name)]
+        except OSError:
+            return None
+        if len(matches) != 1:
+            return None
+        found = matches[0]
+    return found if found.is_file() else None
+
+
+def viewable(path):
+    """What to hand to the program that Windows assigned: the file if opening it cannot run it, else its folder."""
+    path = Path(path)
+    return path if path.suffix.lower() in VIEWABLE else path.parent
+
+
+def default_baseline_folder(project):
+    return Path(project).parent / BASELINE_FOLDER
+
+
+def baseline_file(folder, scenario):
+    """The file that the command line writes and reads for a scenario."""
+    return Path(folder) / f'{Path(scenario).stem}{BASELINE_SUFFIX}'
+
+
+def find_baselines(project, scenario, used=()):
+    """The folders that hold a baseline of a scenario: the folder next to the project, its own subfolders, and the
+    folders used before. No tree is walked deeper than that."""
+    base = default_baseline_folder(project)
+    folders = [base]
+    if base.is_dir():
+        try:
+            folders += sorted(path for path in base.iterdir() if path.is_dir())
+        except OSError as exc:
+            raise ValueError(f'Cannot read {base}: {exc}') from exc
+    folders += [Path(folder) for folder in used]
+    unique = {os.path.normcase(os.path.abspath(folder)): Path(os.path.abspath(folder)) for folder in folders}
+    return [folder for folder in unique.values() if baseline_file(folder, scenario).is_file()]
+
+
+def writable_folder(folder):
+    """Create a folder if it is missing and say whether a file can be written into it."""
+    try:
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
 
 
 class InputWatch:

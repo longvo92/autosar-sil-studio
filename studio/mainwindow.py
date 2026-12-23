@@ -1,11 +1,12 @@
 """The main window. It runs the command line, reads the result file and shows it; it judges nothing itself."""
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import time
 
-from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QMainWindow, QMenu, QMessageBox,
                                QSizePolicy, QStackedWidget, QTabWidget, QToolBar, QToolButton, QWidget)
 
@@ -17,22 +18,25 @@ from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, MismatchPanel, OutputPanel
 from studio.runner import EngineProcess
 from studio.scope import Scope
-from studio.session import (InputWatch, RunSettings, add_recent, debug_arguments, debug_workspace, drop_kind,
-                            elapsed_text, error_summary, export_csv, find_scenarios, find_vscode, home_folder,
-                            open_vscode, project_folder, project_id, project_title, read_project, run_arguments,
-                            run_phase)
+from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, debug_arguments,
+                            debug_workspace, default_baseline_folder, drop_kind, elapsed_text, error_locations,
+                            error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
+                            home_folder, open_vscode, project_folder, project_id, project_title, read_project,
+                            run_arguments, run_phase, viewable, writable_folder)
 from studio.signals import SignalList
 from studio.start import ReadyPage, StartPage
 from studio.verdict import VerdictBar
 
 
-BASELINE_SUFFIX = '.silbase'
 DEFAULT_LANES, MARKED_LANES = 4, 6
 # The entries of the scenario list that are not a scenario, and the item data that tells them apart.
 NEW_LOG, BROWSE = 'New from CAN log...  (Ctrl+L)', 'Browse for a scenario file...'
 CHOICE_ROLE = Qt.ItemDataRole.UserRole + 1
 DROPS = 'a project file (JSON), a codegen folder, a CAN log (BLF) or a scenario (CSV or JSON)'
 BUSY = 'a run is active; stop it with Shift+F5'
+RECORDS = 'Run again and record the outputs as the baseline of this scenario'
+# The width of a folder name in the text of the Compare with button.
+FOLDER_WIDTH = 130
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
 
@@ -99,6 +103,12 @@ class MainWindow(QMainWindow):
         self.run_context, self.pending = None, None
         self.outdated = []
         self.error = None
+        # Whether runs compare with a baseline, the folder of it, and the folders that were used in this project.
+        self.comparing, self.baseline_folders = False, []
+        # What the button of the verdict bar does.
+        self._step = None
+        # The signals that differ in the shown result, and the one of them that was shown last.
+        self._differences, self._position = [], 0
 
         self.engine = EngineProcess(self)
         self.engine.output.connect(self._output)
@@ -127,12 +137,11 @@ class MainWindow(QMainWindow):
 
     # -- construction -----------------------------------------------------------------
 
-    def _action(self, text, name, tip, shortcut, slot, checkable=False):
+    def _action(self, text, name, tip, shortcut, slot):
         action = QAction(icon(name), text, self)
         self._tips[action] = f'{tip} ({shortcut})'
         action.setToolTip(self._tips[action])
         action.setShortcut(QKeySequence(shortcut))
-        action.setCheckable(checkable)
         action.triggered.connect(slot)
         self.addAction(action)
         return action
@@ -149,10 +158,9 @@ class MainWindow(QMainWindow):
         self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop())
         # No button of its own: the inspector has one next to what it stops at.
         self.act_debug = self._action('Debug here', 'debug', 'Stop in VS Code', 'F9', lambda: self.debug_here())
-        self.act_save = self._action('Save baseline', 'save', 'Run and record the outputs as a baseline', 'Ctrl+B',
-                                     lambda: self.save_baseline())
-        self.act_compare = self._action('Compare', 'compare', 'Compare runs with a baseline', 'Ctrl+M',
-                                        self._toggle_compare, checkable=True)
+        self.act_save = self._action('Save as baseline', 'save', RECORDS, 'Ctrl+B', lambda: self.save_baseline())
+        self.act_compare = self._action('Compare with', 'compare', 'Choose what runs are compared with', 'Ctrl+M',
+                                        lambda: self.open_compare_menu())
         self.act_csv = self._action('Export CSV...', 'export', 'Export the signals of the scope', 'Ctrl+E',
                                     lambda: self.export_csv())
         self.act_png = self._action('Export picture...', 'export', 'Export the scope as a picture', 'Ctrl+Shift+E',
@@ -162,8 +170,8 @@ class MainWindow(QMainWindow):
                                          lambda: self.edit_settings())
         self.act_help = self._action('Help', 'help', 'How to read the verdict and find a fault', 'F1',
                                      lambda: self.show_help())
-        self.act_next = self._action('Next mismatch or change', 'mismatch', 'Go to the next mismatch or change', 'F4',
-                                     lambda: self.go_to_next())
+        self.act_next = self._action('Next difference', 'mismatch', 'Show the next signal that differs', 'F4',
+                                     lambda: self.next_difference())
 
     def _tool_button(self):
         button = QToolButton()
@@ -213,8 +221,9 @@ class MainWindow(QMainWindow):
         self.run_button.setMinimumWidth(64)
         bar.addWidget(self.run_button)
         bar.addSeparator()
-        for action in (self.act_save, self.act_compare):
-            bar.addAction(action)
+        self.compare_button, self.compare_menu = self._menu_button('Compare with: nothing', 'compare', '')
+        self.compare_menu.aboutToShow.connect(self._fill_compare_menu)
+        bar.addWidget(self.compare_button)
         space = QWidget()
         space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bar.addWidget(space)
@@ -234,7 +243,7 @@ class MainWindow(QMainWindow):
         verdict_bar.toggleViewAction().setEnabled(False)
         verdict_bar.setStyleSheet('QToolBar { padding: 0; spacing: 0; border: 0; }')
         self.verdict = VerdictBar()
-        self.verdict.go_to_first.connect(self.go_to_first)
+        self.verdict.acted.connect(lambda: self._step and self._step())
         self.verdict.show_assumptions.connect(lambda: self.tabs.setCurrentWidget(self.assumptions))
         verdict_bar.addWidget(self.verdict)
         self.addToolBar(verdict_bar)
@@ -278,7 +287,7 @@ class MainWindow(QMainWindow):
         self.start = StartPage(self.act_open, self.act_new)
         self.start.opened.connect(self.open_project)
         self.start.removed.connect(self._remove_recent)
-        self.ready = ReadyPage()
+        self.ready = ReadyPage(self.compare_menu)
         self.ready.pressed.connect(lambda: (self.act_stop if self.engine.running else self.act_run).trigger())
         self.ready.new_log.connect(self.act_log.trigger)
         self.ready.browse.connect(self.browse_scenario)
@@ -339,24 +348,66 @@ class MainWindow(QMainWindow):
         self.verdict_toolbar.setVisible(self.project is not None
                                         and (self._result_shown or self.verdict.state != 'NOT RUN'))
 
-    def _set_state(self, *arguments):
-        self.verdict.show_state(*arguments)
+    def _set_state(self, state, scenario, sentence, step=None, assumptions=None, tip=None):
+        """step is (text, tooltip, what it does) of the button that offers the next action."""
+        self._step = step[2] if step else None
+        self.verdict.show_state(state, scenario, sentence, step and step[:2], assumptions, tip)
         self._show_bar()
 
+    def _folder_name(self, folder):
+        """A baseline folder as the user knows it: from the project folder if it is below, otherwise in full."""
+        try:
+            relative = Path(folder).resolve().relative_to(self.project.parent)
+        except ValueError:
+            return str(Path(folder))
+        return str(relative) if relative.parts else 'the project folder'
+
+    def _short_folder_name(self, folder):
+        """For a button: a folder outside the project is named by its last two parts; the tooltip has the path."""
+        name = self._folder_name(folder)
+        if not Path(name).is_absolute():
+            return name
+        return f'\u2026{os.sep}{os.sep.join(Path(name).parts[-2:])}'
+
+    def _baseline_is_missing(self):
+        """The comparison is on and its folder has nothing for the selected scenario."""
+        return bool(self.comparing and self.scenario() is not None
+                    and not baseline_file(self.baseline_folder, self.scenario()).is_file())
+
+    def _show_comparison(self):
+        """The choice of Compare with, as the text of its button in the toolbar."""
+        name = 'nothing'
+        if self.comparing and self.project is not None:
+            name = self.compare_button.fontMetrics().elidedText(
+                self._short_folder_name(self.baseline_folder), Qt.TextElideMode.ElideMiddle, FOLDER_WIDTH)
+            if self._baseline_is_missing():
+                name += ' (no baseline)'
+        self.compare_button.setText(f'Compare with: {name} \u25be')
+
     def _comparison_text(self):
-        if self.act_compare.isChecked():
-            return f'with the baseline in {self.baseline_folder}'
-        return 'no baseline'
+        if not self.comparing:
+            return 'nothing'
+        missing = '  (no baseline of this scenario there)' if self._baseline_is_missing() else ''
+        return self._folder_name(self.baseline_folder) + missing
 
     def _update_ready(self):
         if self.project is None:
             return
-        self.ready.show_project(self.project, self.scenario(), self._comparison_text())
+        self.ready.show_project(self.project, self.scenario(), self._comparison_text(),
+                                self.compare_button.isEnabled(), self.compare_button.toolTip())
         running = self.engine.running
         self.ready.show_action(self.act_stop if running else self.act_run,
                                'Stop  (Shift+F5)' if running else 'Run  (F5)')
 
     # -- messages ---------------------------------------------------------------------
+
+    def confirm(self, text, accept):
+        """A question with one way on, named by accept, and Cancel."""
+        box = QMessageBox(QMessageBox.Icon.Question, APP_NAME, text, parent=self)
+        button = box.addButton(accept, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is button
 
     def message(self, text, title=APP_NAME):
         """A message that the user has to acknowledge."""
@@ -459,7 +510,10 @@ class MainWindow(QMainWindow):
 
         self.run_settings = RunSettings(value('warmup'), value('policy'), loaded('cflags', []))
         self.baseline_folder = value('baseline')
-        self.act_compare.setChecked(value('compare') == 'yes' and bool(self.baseline_folder))
+        self.comparing = value('compare') == 'yes' and bool(self.baseline_folder)
+        self.baseline_folders = [folder for folder in loaded('baseline_folders', []) if isinstance(folder, str)]
+        if self.baseline_folder:
+            self._remember_folder(self.baseline_folder)
         self.extra_scenarios = loaded('extra_scenarios', [])
         self.view_state = {'lanes': loaded('lanes', None), 'range': loaded('range', None),
                            'cursor': loaded('cursor', 0)}
@@ -468,7 +522,6 @@ class MainWindow(QMainWindow):
         layout = self.settings.value(self._key('result_layout'))
         if isinstance(layout, QByteArray):
             self._layout = layout
-        self._compare_tip()
         self.fill_scenarios(value('scenario'))
 
     def _save_state(self):
@@ -477,7 +530,8 @@ class MainWindow(QMainWindow):
         self._keep_view()
         values = {'warmup': self.run_settings.warmup_ms, 'policy': self.run_settings.policy,
                   'cflags': json.dumps(self.run_settings.cflags), 'baseline': self.baseline_folder,
-                  'compare': 'yes' if self.act_compare.isChecked() else 'no',
+                  'compare': 'yes' if self.comparing else 'no',
+                  'baseline_folders': json.dumps(self.baseline_folders),
                   'extra_scenarios': json.dumps(self.extra_scenarios), 'lanes': json.dumps(self.view_state['lanes']),
                   'range': json.dumps(self.view_state['range']), 'cursor': json.dumps(self.view_state['cursor']),
                   'units': 'physical' if self.scope.physical else 'raw',
@@ -640,6 +694,10 @@ class MainWindow(QMainWindow):
             self._available(action, closed or busy)
         for action in (self.act_run, self.act_save):
             self._available(action, closed or busy or no_scenario)
+        self.compare_button.setEnabled(not (closed or busy))
+        self._show_comparison()
+        where = f'\nBaseline folder: {self.baseline_folder}' if self.comparing and project else ''
+        self.compare_button.setToolTip(self.act_compare.toolTip() + where)
         self._available(self.act_stop, None if running else 'no run is active')
         action, other = (self.act_stop, self.act_run) if running else (self.act_run, self.act_stop)
         # A button that holds a second action would offer it in a menu.
@@ -651,7 +709,7 @@ class MainWindow(QMainWindow):
         empty = no_result or (None if self.scope.shown_columns() else 'no signal is in the scope')
         for action in (self.act_csv, self.act_png):
             self._available(action, empty)
-        self._available(self.act_next, no_result)
+        self._available(self.act_next, no_result or (None if self._differences else 'nothing differs'))
         blocked = busy or ('the result is outdated; press F5 to run again first' if self.outdated else None)
         self.inspector.set_blocked(blocked)
         name, text = self.inspector.debug_target()
@@ -666,8 +724,14 @@ class MainWindow(QMainWindow):
     def run(self, save_baseline=None):
         if self.engine.running or self.project is None or self.scenario() is None:
             return False
-        self._save_state()
         scenario = self.scenario()
+        if save_baseline is None and self._baseline_is_missing():
+            # Said before the run, which could only end with an error.
+            if not self.confirm(f'{self._folder_name(self.baseline_folder)} holds no baseline of {scenario.name}, so '
+                                'this run cannot be compared with it.', 'Compare with nothing and run'):
+                return False
+            self.compare_with(None)
+        self._save_state()
         folder = project_folder(self.project)
         # Two windows may show the same project.
         result = folder / f'result-{os.getpid()}.silrun'
@@ -678,13 +742,15 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.message(f'Cannot prepare the run in {folder}: {exc}')
             return False
-        baseline = self.baseline_folder if self.act_compare.isChecked() else None
+        baseline = self.baseline_folder if self.comparing and not save_baseline else None
         arguments = run_arguments(self.project, scenario, result, self.run_settings, baseline=baseline,
                                   save_baseline=save_baseline)
         self.output.clear()
         self.output.append_output('> sil.py ' + ' '.join(f'"{a}"' if ' ' in str(a) else str(a) for a in arguments)
                                   + '\n')
         self.pending = {'scenario': scenario, 'result': result, 'settings': self._settings_key()}
+        if save_baseline:
+            self.pending['save'] = baseline_file(save_baseline, scenario)
         self.error = None
         self._phase, self._started = run_phase(''), time.monotonic()
         self.engine.start(arguments)
@@ -768,7 +834,8 @@ class MainWindow(QMainWindow):
             if self.run_data is None:
                 self._show_idle()
                 self.ready.show_stopped()
-                self._set_state('STOPPED', pending['scenario'].name, 'The run was stopped before it ended.')
+                self._set_state('STOPPED', pending['scenario'].name, 'The run was stopped before it ended.',
+                                self._run_again())
             else:
                 self.outdated = ['the last run was stopped']
                 self._show_verdict()
@@ -793,7 +860,11 @@ class MainWindow(QMainWindow):
             if run is None:
                 self._show_error(pending['scenario'], problem)
             else:
+                if 'save' in pending and pending['save'].is_file():
+                    pending['saved'] = pending['save']
                 self.show_run(run, pending)
+                if 'save' in pending and run.verdict == 'FAIL' and 'saved' not in pending:
+                    self.message('No baseline was saved, because the run failed: it would hold the fault.')
         self._enable()
         self.run_finished.emit()
 
@@ -803,13 +874,64 @@ class MainWindow(QMainWindow):
         self.run_data, self.watch, self.run_context, self.outdated = None, None, None, []
         self.error = headline
         self._clear_views()
-        self._set_state('ERROR', scenario.name, headline)
-        self._show_screen(self.ready)
         line = lines[0].split(' [')[0] if lines else None
-        self.ready.show_error(scenario.name, headline, self.output.toPlainText(), line)
+        locations = [] if problem else error_locations(lines) or error_locations([headline])
+        location = locations[0] if locations else None
+        if location is not None:
+            # A relative path of a message means the project folder.
+            file = find_file(location.file, self.project.parent)
+            location = replace(location, file=str(file)) if file else None
+        note = f'The run of {scenario.name} did not produce a result.'
+        tip = None
+        if location is None:
+            step = ('Show log', 'Go to the message in the output', lambda: self.show_log(line))
+            if headline.endswith(TOOLS_ADVICE):
+                headline = headline.removesuffix(TOOLS_ADVICE).strip()
+                note += f' {TOOLS_ADVICE}'
+        else:
+            headline, tip = location.short, f'{location.place}\n{location.message}'
+            if len(locations) > 1:
+                headline = f'{len(locations)} errors, first: {headline}'
+            step = ('Open file', f'Open {location.file} at line {location.line}',
+                    lambda: self.open_location(location))
+            note += ' The output below stands at the line of the error.'
+        self._set_state('ERROR', scenario.name, headline, step, tip=tip)
+        self._show_screen(self.ready)
+        self.ready.show_error(note, self.output.toPlainText(), line)
         self.tabs.setCurrentWidget(self.output)
         if line is not None:
             self.output.show_line(line)
+
+    def show_log(self, line=None):
+        """Bring the output into view, at a line of it if one is given."""
+        if self.center.currentWidget() is self.ready:
+            log = self.ready.log
+        else:
+            self.tabs.setCurrentWidget(self.output)
+            log = self.output
+        if line is not None:
+            log.show_line(line)
+        log.setFocus()
+
+    def open_location(self, location):
+        """Show a file of a message in VS Code at its line, otherwise with the program that Windows assigned."""
+        file = Path(location.file)
+        if not file.is_file():
+            self.message(f'{file} is not there any more.')
+            return
+        program = find_vscode()
+        try:
+            if program is not None:
+                open_vscode(program, '-g', location.place)
+            else:
+                self.open_path(viewable(file))
+        except OSError as exc:
+            self.message(f'Cannot open {file}: {exc}')
+
+    def open_path(self, path):
+        """Hand a folder, or a file that can only be shown, to the program that Windows assigned to it."""
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            raise OSError(f'no program is assigned to {path}')
 
     def _clear_views(self):
         self.scope.blockSignals(True)
@@ -817,6 +939,7 @@ class MainWindow(QMainWindow):
         self.scope.blockSignals(False)
         self.signals.set_run(None)
         self.inspector.set_run(None)
+        self._differences = []
         self.mismatches.set_run(None)
         self.assumptions.set_run(None)
         self.connections.set_run(None)
@@ -833,7 +956,7 @@ class MainWindow(QMainWindow):
         else:
             self.verdict.show_state('NOT RUN', scenario.name, 'Press Run (F5) to build and replay the scenario.')
         self._show_screen(self.ready)
-        self.ready.show_project(self.project, scenario, self._comparison_text())
+        self._update_ready()
         self.ready.show_idle(scenario)
 
     # -- showing a result --------------------------------------------------------------
@@ -864,6 +987,7 @@ class MainWindow(QMainWindow):
         previous = self.inspector.target[1] if self.inspector.column is not None else None
         self.inspector.set_run(None)
         self._keep_view()
+        self._differences, self._position = run.differences(), 0
         self.run_data, self.error = run, None
         self.run_context = context
         self.watch = InputWatch(self.project, run.metadata['inputs'])
@@ -895,8 +1019,8 @@ class MainWindow(QMainWindow):
         self.check_outdated()
         self._show_verdict()
 
-    def sentence(self, run):
-        """One sentence that explains the verdict."""
+    def sentence(self, run, offered=None):
+        """One sentence that explains the verdict; offered is a folder with a baseline that was not used."""
         verdict = run.verdict
         baseline = run.baseline_info or {}
         result = baseline.get('result', {})
@@ -937,21 +1061,73 @@ class MainWindow(QMainWindow):
             return text + '.'
         if run.warmup_ms >= run.duration_ms:
             return 'Nothing was compared: the warm-up covers the whole run.'
-        return 'Nothing was compared: the scenario has no expected values and no baseline was used.'
+        if run.baseline_info:
+            return 'Nothing was compared: the baseline holds no output that this run has as well.'
+        if offered:
+            return 'Nothing was compared: the scenario has no expected values and no baseline was used.'
+        return 'Nothing was compared: the scenario has no expected values, and there is no baseline of it yet.'
+
+    def _run_again(self):
+        return 'Run again', 'Build if needed and run the scenario (F5)', lambda: self.run()
+
+    def _difference_text(self):
+        return f'Next difference ({self._position + 1} of {len(self._differences)})', \
+            'Show the next signal that differs (F4)'
+
+    def _next_step(self, run, offered):
+        """(text, tooltip, what it does) of the button that a current result offers, or None."""
+        if run.verdict in ('FAIL', 'CHANGED'):
+            if self._differences:
+                return (*self._difference_text(), self.next_difference)
+            # Signals that were added or removed have no tick to go to.
+        if run.verdict in ('FAIL', 'ERROR'):
+            line = 'ERROR' if run.verdict == 'ERROR' else None
+            return 'Show log', 'Show the output of the engine', lambda: self.show_log(line)
+        if run.verdict != 'NOT CHECKED':
+            return None
+        if run.warmup_ms >= run.duration_ms:
+            if not self.run_settings.warmup_ms:
+                return None
+            return 'Run settings...', 'The warm-up is one of them (Ctrl+,)', lambda: self.edit_settings()
+        if offered:
+            return (f'Compare with {self._short_folder_name(offered)}',
+                    f'Run again and compare with the baseline in {offered}', lambda: self.compare_with(offered))
+        return 'Save as baseline', f'{RECORDS} (Ctrl+B)', lambda: self.save_baseline()
+
+    def _offered_baseline(self, run):
+        """A folder with a baseline of the shown scenario that the run did not compare with, or None."""
+        if run.verdict != 'NOT CHECKED' or run.baseline_info:
+            return None
+        try:
+            found = find_baselines(self.project, self.run_context['scenario'], self.baseline_folders)
+        except ValueError as exc:
+            self.output.append_output(f'\nERROR: {exc}\n')
+            return None
+        chosen = Path(self.baseline_folder).resolve() if self.baseline_folder else None
+        return chosen if chosen in found else found[0] if found else None
 
     def _show_verdict(self):
         run = self.run_data
-        go = None
-        if run.first(MISMATCH):
-            go = 'Go to first mismatch'
-        elif run.first(CHANGE):
-            go = 'Go to first change'
         name = self.run_context['scenario'].name
         if self.outdated:
             self._set_state('OUTDATED', name, f'This {run.verdict} result is of an earlier state: '
-                            f'{"; ".join(self.outdated)}. Press F5 to run again.', go, len(run.assumptions))
-        else:
-            self._set_state(run.verdict, name, self.sentence(run), go, len(run.assumptions))
+                            f'{"; ".join(self.outdated)}. Press F5 to run again.', self._run_again(),
+                            len(run.assumptions))
+            return
+        offered = self._offered_baseline(run)
+        sentence, tip = self.sentence(run, offered), None
+        saved = self.run_context.get('saved')
+        if saved is not None:
+            if run.verdict == 'NOT CHECKED':
+                sentence = 'Nothing was compared in this run.'
+            sentence = f'Baseline saved in {self._folder_name(saved.parent)}. {sentence}'
+            tip = f'{saved}\n{sentence}'
+        self._set_state(run.verdict, name, sentence, self._next_step(run, offered), len(run.assumptions), tip)
+
+    def _refresh_verdict(self):
+        """Offer what fits now, after the choice of Compare with changed."""
+        if self.run_data is not None and not self.engine.running:
+            self._show_verdict()
 
     def check_outdated(self):
         """Mark the result as outdated after its project, sources, scenario or settings changed."""
@@ -1007,7 +1183,18 @@ class MainWindow(QMainWindow):
         else:
             self.connections.show_component(name)
         self.connections.set_travel(self.inspector.can_travel(-1), self.inspector.can_travel(1))
+        self._follow_position()
         self._enable()
+
+    def _follow_position(self):
+        """The position of the button is that of the shown signal, or of the difference that was shown last."""
+        column = self.inspector.column
+        position = next((index for index, (_, other, _) in enumerate(self._differences) if other is column), None)
+        if position is None:
+            return
+        self._position = position
+        if self.verdict.state in ('FAIL', 'CHANGED'):
+            self.verdict.set_action(self._difference_text())
 
     def _keep_sections(self, names):
         self.settings.setValue('studio/open_sections', json.dumps(names))
@@ -1034,62 +1221,118 @@ class MainWindow(QMainWindow):
         self._bring(key, tick)
         self._show_connections(key)
 
-    def go_to_first(self):
-        if self.run_data is None:
+    def next_difference(self):
+        """Bring the next of the differing signals into view, after the last one the first again."""
+        if self.run_data is None or not self._differences:
             return
-        for kind in (MISMATCH, CHANGE):
-            first = self.run_data.first(kind)
-            if first:
-                self.open_mark(first[1].key, kind, first[0])
-                return
-
-    def go_to_next(self):
-        if self.run_data is None:
-            return
-        found = [(hit, kind) for kind in (MISMATCH, CHANGE)
-                 for hit in [self.run_data.next(kind, self.scope.cursor)] if hit]
-        if found:
-            (tick, column), kind = min(found, key=lambda item: item[0][0])
-            self.open_mark(column.key, kind, tick)
+        self._position = (self._position + 1) % len(self._differences)
+        tick, column, _ = self._differences[self._position]
+        self._bring(column.key, tick)
+        self._follow_position()
 
     # -- baselines --------------------------------------------------------------------
 
-    def _compare_tip(self):
-        where = f'\nBaseline folder: {self.baseline_folder}' if self.act_compare.isChecked() else ''
-        self._tips[self.act_compare] = f'Compare runs with a baseline (Ctrl+M){where}'
-        self.act_compare.setToolTip(self._tips[self.act_compare])
+    def open_compare_menu(self):
+        if self.compare_button.isEnabled():
+            self.compare_menu.popup(self.compare_button.mapToGlobal(self.compare_button.rect().bottomLeft()))
 
-    def _toggle_compare(self, checked):
-        if checked:
-            folder = self.ask_folder('Folder with the baseline to compare with',
-                                     self.baseline_folder or str(self.project.parent))
-            if folder:
-                self.baseline_folder = folder
-                self.act_compare.setChecked(True)
-                self._compare_tip()
-                self.run()
-            else:
-                self.act_compare.setChecked(False)
-        self._compare_tip()
+    def _fill_compare_menu(self):
+        menu = self.compare_menu
+        menu.clear()
+        scenario = self.scenario()
+
+        def choice(text, chosen, tip, folder):
+            entry = menu.addAction(text.replace('&', '&&'))
+            entry.setCheckable(True)
+            entry.setChecked(chosen)
+            entry.setToolTip(tip)
+            entry.setData(folder)
+            entry.triggered.connect(lambda _=False: self.compare_with(folder))
+
+        choice('Nothing', not self.comparing, 'Only the expected values of the scenario are judged', None)
+        found, problem = [], None
+        if scenario is not None:
+            try:
+                found = find_baselines(self.project, scenario, self.baseline_folders)
+            except ValueError as exc:
+                problem = str(exc)
+        chosen = Path(self.baseline_folder).resolve() if self.comparing else None
+        for folder in found:
+            name = menu.fontMetrics().elidedText(self._folder_name(folder), Qt.TextElideMode.ElideMiddle, 420)
+            choice(name, folder == chosen, str(folder), str(folder))
+        if problem:
+            menu.addAction(problem).setEnabled(False)
+        other = menu.addAction('Other folder...')
+        other.setEnabled(scenario is not None)
+        other.setToolTip('Choose a folder that holds a baseline' if scenario
+                         else 'Not available: the project has no scenario.')
+        other.triggered.connect(lambda _=False: self.choose_baseline())
+        menu.addSeparator()
+        menu.addAction(self.act_save)
+
+    def _remember_folder(self, folder):
+        key = os.path.normcase(os.path.abspath(folder))
+        self.baseline_folders = [str(folder), *(other for other in self.baseline_folders
+                                                if os.path.normcase(os.path.abspath(other)) != key)]
+
+    def compare_with(self, folder):
+        """Compare runs with the baseline in a folder and run with that choice, or with nothing for None."""
+        if self.engine.running or self.project is None:
+            return False
+        self.comparing = folder is not None
+        if folder is not None:
+            self.baseline_folder = str(folder)
+            self._remember_folder(folder)
         self._save_state()
         self._enable()
+        if folder is None:
+            self._refresh_verdict()
+            return True
+        return self.run()
 
-    def save_baseline(self):
+    def choose_baseline(self):
         if self.project is None or self.scenario() is None:
             return False
-        folder = self.ask_folder('Folder for the new baseline', self.baseline_folder or str(self.project.parent))
+        folder = self.ask_folder('Folder with the baseline to compare with',
+                                 self.baseline_folder or str(self.project.parent))
         if not folder:
             return False
-        target = Path(folder) / f'{self.scenario().stem}{BASELINE_SUFFIX}'
-        if target.exists():
-            self.message(f'{target.name} already exists in that folder. A baseline is never replaced; choose an empty '
-                         'folder for a new one.')
+        if not baseline_file(folder, self.scenario()).is_file():
+            self.message(f'{folder} holds no baseline of {self.scenario().name}.')
             return False
-        self.baseline_folder = folder
+        return self.compare_with(folder)
+
+    def save_baseline(self):
+        """Run again and record the outputs as the baseline of the scenario, next to the project if possible."""
+        if self.engine.running or self.project is None or self.scenario() is None:
+            return False
+        scenario = self.scenario()
+        self.check_outdated()
+        if (self.run_data is not None and not self.outdated and self.run_data.verdict == 'FAIL'
+                and self.run_context['scenario'] == scenario):
+            self.message(f'No baseline was saved: the expected values of {scenario.name} fail, and the engine records '
+                         'no baseline of a failed run, which would hold the fault. Correct the code or the scenario '
+                         'and run again first.')
+            return False
+        folder = default_baseline_folder(self.project)
+        while True:
+            if baseline_file(folder, scenario).exists():
+                why = f'{baseline_file(folder, scenario).name} is there already and is never replaced'
+            elif not writable_folder(folder):
+                why = f'nothing can be written to {folder}'
+            else:
+                break
+            chosen = self.ask_folder(f'Choose another folder for the baseline: {why}',
+                                     str(folder if folder.is_dir() else self.project.parent))
+            if not chosen:
+                return False
+            folder = Path(chosen)
+        self.baseline_folder = str(folder)
         # Saving compares with nothing; the folder is offered for the next comparison.
-        self.act_compare.setChecked(False)
-        self._compare_tip()
-        return self.run(save_baseline=folder)
+        self.comparing = False
+        self._remember_folder(folder)
+        self._enable()
+        return self.run(save_baseline=str(folder))
 
     # -- export -----------------------------------------------------------------------
 

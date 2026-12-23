@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -238,7 +239,7 @@ class TestVerdicts(WindowCase):
         self.run_scenario(window)
         self.assert_state(window, 'PASS')
         self.assertIn('All 1 expected signals match', window.verdict.sentence.full)
-        self.assertFalse(window.verdict.go_button.isVisible())
+        self.assertFalse(window.verdict.action_button.isVisible())
         self.assertIs(window.center.currentWidget(), window.scope)
         # The judged signal is plotted first and its box is checked in the list.
         self.assertEqual(window.scope.lane_keys(), [['signal:Out_Value']])
@@ -296,7 +297,11 @@ class TestVerdicts(WindowCase):
         window.open_project(project)
         self.run_scenario(window, 'wrong.csv')
         self.assert_state(window, 'FAIL')
-        self.assertEqual(window.verdict.go_button.text(), 'Go to first mismatch')
+        self.assertEqual(window.verdict.action_button.text(), 'Next difference (1 of 1)')
+        # The name of the scenario has its own room in the bar.
+        name, sentence = window.verdict.scenario, window.verdict.sentence
+        self.assertGreaterEqual(name.width(), name.fontMetrics().horizontalAdvance('wrong.csv'))
+        self.assertLess(name.geometry().right(), sentence.geometry().left())
         self.assertEqual(window.verdict.sentence.full,
                          'At 250 ms Out_Value is 2.6, expected 99.9; written by ctrl.')
         self.assertEqual(window.mismatches.table.rowCount(), 1)
@@ -306,9 +311,11 @@ class TestVerdicts(WindowCase):
         window.signals.marked_only.setChecked(False)
 
         window.scope.remove_column('signal:Out_Value')
-        QTest.mouseClick(window.verdict.go_button, Qt.MouseButton.LeftButton)
+        window.scope.set_cursor(3)
+        QTest.mouseClick(window.verdict.action_button, Qt.MouseButton.LeftButton)
         self.assertEqual((window.scope.cursor, window.scope.lane_of('signal:Out_Value')), (25, 0))
-        self.assertIs(window.tabs.currentWidget(), window.connections)
+        self.assertEqual(window.inspector.target, ('column', 'signal:Out_Value'))
+        self.assertEqual(window.verdict.action_button.text(), 'Next difference (1 of 1)')
         self.assertEqual(window.connections.center_title, 'ctrl')
         window.inspector.values_section.set_open(True)
         self.assertEqual(window.inspector.values.table.item(1, EXPECTED).text(), '99.9')
@@ -330,6 +337,7 @@ class TestVerdicts(WindowCase):
         window.check_outdated()
         self.assert_state(window, 'OUTDATED')
         self.assertIn('This FAIL result is of an earlier state: ctrl.c changed', window.verdict.sentence.full)
+        self.assertEqual(window.verdict.action_button.text(), 'Run again')
         source.write_text(text)
         window.check_outdated()
         self.assert_state(window, 'FAIL')
@@ -354,32 +362,36 @@ class TestVerdicts(WindowCase):
         self.assert_state(window, 'NOT CHECKED')
         self.assertIn('Nothing was compared', window.verdict.sentence.full)
 
-        baseline = project.parent / 'base line'
-        baseline.mkdir()
-        window.ask_folder = lambda *_: str(baseline)
+        # The baseline goes next to the project without a question.
+        baseline = project.parent / 'baselines'
+        window.ask_folder = lambda *_: self.fail('No folder has to be chosen')
         self.assertTrue(window.save_baseline())
         wait(window.run_finished)
         self.assertTrue((baseline / 'open.silbase').is_file())
         stored = (baseline / 'open.silbase').read_bytes()
+        # A baseline is never replaced: another folder is asked for, and without one nothing runs.
+        asked = []
+        window.ask_folder = lambda title, start: asked.append((title, start)) or ''
         self.assertFalse(window.save_baseline())
-        self.assertIn('never replaced', self.messages[-1])
+        self.assertIn('never replaced', asked[-1][0])
+        self.assertEqual(asked[-1][1], str(baseline))
         self.assertEqual((baseline / 'open.silbase').read_bytes(), stored)
 
-        window.act_compare.trigger()
+        self.assertTrue(window.compare_with(baseline))
         wait(window.run_finished)
         settle()
         self.assert_state(window, 'UNCHANGED')
         self.assertIn('does not prove that they are correct', window.verdict.sentence.full)
+        self.assertFalse(window.verdict.action_button.isVisible())
 
         source = project.parent / 'ctrl.c'
         source.write_text(source.read_text().replace('value + 1', 'value + 3'))
         self.run_scenario(window)
         self.assert_state(window, 'CHANGED')
-        self.assertEqual(window.verdict.go_button.text(), 'Go to first change')
+        self.assertEqual(window.verdict.action_button.text(), 'Next difference (1 of 2)')
         self.assertIn('At 0 ms Out_Value is 0.3, in the baseline 0.1', window.verdict.sentence.full)
         self.assertEqual((window.scope.cursor, window.inspector.target), (0, ('column', 'signal:Out_Value')))
         self.assertEqual(window.inspector.mark.text(), 'Differs from baseline')
-        window.go_to_first()
         self.assertEqual(window.connections.center_title, 'ctrl')
         lane = window.scope.lanes[window.scope.lane_of('signal:Out_Value')]
         self.assertIn('baseline', [role for role, *_ in lane.curves])
@@ -388,11 +400,12 @@ class TestVerdicts(WindowCase):
         source.write_text(source.read_text().replace('++runs;', '++runs; missing_name = 1;'))
         self.run_scenario(window)
         self.assert_state(window, 'ERROR')
-        self.assertIn('ctrl.c', window.verdict.sentence.full)
-        self.assertRegex(window.verdict.sentence.full, r'ctrl\.c[(:]\d+')
-        self.assertIn('missing_name', window.verdict.sentence.full)
+        self.assertRegex(window.verdict.sentence.full, r'^ctrl\.c line \d+: error .*missing_name')
+        self.assertNotIn(str(project.parent), window.verdict.sentence.full)
+        self.assertIn(str(source), window.verdict.sentence.toolTip())
+        # The message stands once: in the bar and in the log, not once more on the ready page.
+        self.assertNotIn('missing_name', window.ready.note.text())
         self.assertNotIn('Traceback', window.ready.note.text() + window.verdict.sentence.full)
-        self.assertIn('missing_name', window.ready.note.text())
         self.assertIs(window.center.currentWidget(), window.ready)
         self.assertTrue(window.ready.log.isVisible())
         self.assertIn('missing_name', window.ready.log.toPlainText())
@@ -404,7 +417,7 @@ class TestVerdicts(WindowCase):
                          or window.bottom_dock.isVisible())
         self.assertIsNone(window.run_data)
         self.assertEqual(window.scope.lane_keys(), [])
-        self.assertIsNone(window.verdict.go_button.isVisible() or None)
+        self.assertEqual(window.verdict.action_button.text(), 'Open file')
 
     def test_the_result_of_another_scenario_is_refused(self):
         project = write_project(self.root / 'other')
@@ -598,6 +611,7 @@ class TestVerdicts(WindowCase):
         QTest.mouseClick(window.run_button, Qt.MouseButton.LeftButton)
         wait(window.run_finished, 60)
         self.assert_state(window, 'STOPPED')
+        self.assertEqual(window.verdict.action_button.text(), 'Run again')
         self.assertTrue(window.act_run.isEnabled())
         self.assertIs(window.run_button.defaultAction(), window.act_run)
         self.assertIs(window.center.currentWidget(), window.ready)
@@ -905,7 +919,9 @@ class TestScreens(WindowCase):
         self.assertIs(window.center.currentWidget(), window.ready)
         self.assert_docks(window, False)
         self.assertFalse(window.verdict_toolbar.isVisible())
-        self.assertEqual((window.ready.scenario.full, window.ready.comparison.full), ('good.csv', 'no baseline'))
+        self.assertEqual((window.ready.scenario.full, window.ready.compare_button.text()),
+                         ('good.csv', 'nothing  \u25be'))
+        self.assertIs(window.ready.compare_button.menu(), window.compare_menu)
         self.assertNotIn('Not available', window.act_run.toolTip())
 
         QTest.mouseClick(window.ready.button, Qt.MouseButton.LeftButton)
@@ -1546,6 +1562,306 @@ class TestInspector(WindowCase):
             'value + 1', 'value + (runs > 10u ? 3 : 1)'), encoding='utf-8')
         self.run_scenario(window)
         assert_at(10)
+
+
+def several_differences(project):
+    """Change ctrl.c so that three outputs differ from a baseline: two at once and one later."""
+    source = project.parent / 'ctrl.c'
+    text = source.read_text(encoding='utf-8')
+    source.write_text(text.replace('value + 1', 'value + 3').replace('value > 20u', 'value > 30u'), encoding='utf-8')
+
+
+class TestVerdictActions(WindowCase):
+    """The button of every verdict, Compare with and the baselines."""
+
+    def opened(self, name):
+        project = write_project(self.root / name)
+        window = self.window()
+        window.open_project(project)
+        return window, project
+
+    def finish(self, window):
+        wait(window.run_finished)
+        settle()
+        return window.verdict.state
+
+    def click(self, window):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        self.assertTrue(window.verdict.action_button.isVisible())
+        QTest.mouseClick(window.verdict.action_button, Qt.MouseButton.LeftButton)
+
+    def entries(self, window):
+        """(text, checked) of the entries of the Compare with menu."""
+        window.compare_menu.aboutToShow.emit()
+        return [(entry.text(), entry.isChecked()) for entry in window.compare_menu.actions() if not entry.isSeparator()]
+
+    def test_from_not_checked_to_the_differences_of_a_new_release(self):
+        window, project = self.opened('release')
+        button = window.verdict.action_button
+        self.run_scenario(window)
+        self.assert_state(window, 'PASS')
+        self.assertFalse(button.isVisible())
+        self.run_scenario(window, 'open.csv')
+        self.assert_state(window, 'NOT CHECKED')
+        self.assertIn('there is no baseline of it yet', window.verdict.sentence.full)
+        self.assertEqual(button.text(), 'Save as baseline')
+
+        window.ask_folder = lambda *_: self.fail('No folder has to be chosen')
+        self.click(window)
+        self.finish(window)
+        stored = project.parent / 'baselines' / 'open.silbase'
+        self.assertTrue(stored.is_file())
+        self.assertTrue(window.verdict.sentence.full.startswith('Baseline saved in baselines. '))
+        self.assertIn(str(stored), window.verdict.sentence.toolTip())
+        # Saving leaves the comparison off; the saved folder is offered now.
+        self.assertEqual((window.comparing, window.compare_button.text()), (False, 'Compare with: nothing \u25be'))
+        self.assertEqual(button.text(), 'Compare with baselines')
+        self.click(window)
+        self.finish(window)
+        self.assert_state(window, 'UNCHANGED')
+        self.assertFalse(button.isVisible())
+        self.assertEqual(window.compare_button.text(), 'Compare with: baselines \u25be')
+
+        several_differences(project)
+        window.check_outdated()
+        self.assert_state(window, 'OUTDATED')
+        self.assertEqual(button.text(), 'Run again')
+        self.click(window)
+        self.finish(window)
+        self.assert_state(window, 'CHANGED')
+        walk = [('Out_Value', 0, '1 of 3'), ('Out_Twice', 0, '2 of 3'), ('Out_High', 21, '3 of 3'),
+                ('Out_Value', 0, '1 of 3')]
+        for position, (name, tick, text) in enumerate(walk):
+            if position:
+                self.click(window)
+            self.assertEqual((window.inspector.name.full, window.scope.cursor, button.text()),
+                             (name, tick, f'Next difference ({text})'))
+        # F4 does the same as the button.
+        window.act_next.trigger()
+        self.assertEqual((window.inspector.name.full, button.text()), ('Out_Twice', 'Next difference (2 of 3)'))
+        # The position stays with a signal that does not differ and follows one that does.
+        window.select('signal:In_Value')
+        self.assertEqual(button.text(), 'Next difference (2 of 3)')
+        window.select('signal:Out_High')
+        self.assertEqual(button.text(), 'Next difference (3 of 3)')
+
+    def test_open_file_and_show_log(self):
+        from studio.session import Location
+
+        window, project = self.opened('errors')
+        source = project.parent / 'ctrl.c'
+        good = source.read_text(encoding='utf-8')
+        source.write_text(good.replace('++runs;', '++runs; missing_name = 1;'), encoding='utf-8')
+        self.run_scenario(window)
+        self.assert_state(window, 'ERROR')
+        self.assertEqual(window.verdict.action_button.text(), 'Open file')
+        line = 1 + next(index for index, text in enumerate(good.splitlines()) if '++runs;' in text)
+        opened, shown = [], []
+        window.open_path = shown.append
+        with (patch('studio.mainwindow.find_vscode', return_value=Path('Code.exe')),
+              patch('studio.mainwindow.open_vscode', lambda *args: opened.append(args))):
+            self.click(window)
+        (program, option, place), = opened
+        self.assertEqual((program, option), (Path('Code.exe'), '-g'))
+        self.assertRegex(place, rf'^{re.escape(str(source))}:{line}:\d+$')
+
+        # Without VS Code a file is only shown; what Windows might run is never handed to it.
+        other = {name: project.parent / name for name in ('tool.bat', 'tool.exe', 'script.py', 'ctrl.h')}
+        for path in other.values():
+            path.write_text('', encoding='utf-8')
+        with (patch('studio.mainwindow.find_vscode', return_value=None),
+              patch('studio.mainwindow.open_vscode', lambda *_: self.fail('There is no VS Code'))):
+            self.click(window)
+            for path in other.values():
+                window.open_location(Location(str(path), 1, None, 'error'))
+        self.assertEqual(shown, [source, project.parent, project.parent, project.parent, other['ctrl.h']])
+        window.open_location(Location(str(project.parent / 'gone.c'), 1, None, 'error'))
+        self.assertIn('is not there any more', self.messages.pop())
+
+        # An error that names no file and line.
+        source.write_text(good, encoding='utf-8')
+        (project.parent / 'bad.csv').write_text('time_ms,set.Nothing\n0,1\n', encoding='utf-8')
+        self.run_scenario(window, 'bad.csv')
+        self.assert_state(window, 'ERROR')
+        self.assertEqual(window.verdict.action_button.text(), 'Show log')
+        window.activateWindow()
+        self.click(window)
+        self.assertTrue(window.ready.log.hasFocus())
+
+        # A refused comparison is a result: its message is in the output below the scope.
+        window.add_scenario(project.parent / 'good.csv')
+        self.assertTrue(window.save_baseline())
+        self.finish(window)
+        # Another input with its expected value, so that only the comparison is refused.
+        lines = (project.parent / 'good.csv').read_text(encoding='utf-8').replace('100,10,11', '100,11,12')
+        (project.parent / 'good.csv').write_text(lines, encoding='utf-8')
+        self.assertTrue(window.compare_with(project.parent / 'baselines'))
+        self.finish(window)
+        self.assert_state(window, 'ERROR')
+        self.assertIn('Cannot compare with the baseline', window.verdict.sentence.full)
+        self.assertEqual(window.verdict.action_button.text(), 'Show log')
+        window.tabs.setCurrentWidget(window.assumptions)
+        self.click(window)
+        self.assertIs(window.tabs.currentWidget(), window.output)
+
+    def test_several_errors_no_compiler_and_a_warm_up_over_the_whole_run(self):
+        from studio.session import TOOLS_ADVICE
+
+        window, project = self.opened('other states')
+        source = project.parent / 'ctrl.c'
+        window.output.append_output(f'{source}(3,1): error C2065: first\n{source}(4,1): error C2065: second\n')
+        window._show_error(window.scenario())
+        self.assertEqual(window.verdict.sentence.full, '2 errors, first: ctrl.c line 3: error C2065: first')
+        self.assertEqual(window.verdict.action_button.text(), 'Open file')
+
+        # The advice is long: the bar says what is missing, the ready page what to do about it.
+        window.output.clear()
+        window.output.append_output('CMake was not found\n')
+        window._show_error(window.scenario())
+        self.assertEqual(window.verdict.sentence.full, 'No C compiler or CMake was found.')
+        self.assertIn(TOOLS_ADVICE, window.ready.note.text())
+        self.assertEqual(window.verdict.action_button.text(), 'Show log')
+
+        window.run_settings.warmup_ms = '1000'
+        self.run_scenario(window, 'open.csv')
+        self.assert_state(window, 'NOT CHECKED')
+        self.assertIn('the warm-up covers the whole run', window.verdict.sentence.full)
+        self.assertEqual(window.verdict.action_button.text(), 'Run settings...')
+
+    def test_compare_menu_finds_baselines_and_never_replaces_one(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        window, project = self.opened('compare menu')
+        window.activateWindow()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        QTest.keyClick(window, Qt.Key.Key_M, ctrl)
+        self.assertTrue(window.compare_menu.isVisible())
+        window.compare_menu.hide()
+        none = [('Nothing', True), ('Other folder...', False), ('Save as baseline', False)]
+        self.assertEqual(self.entries(window), none)
+
+        QTest.keyClick(window, Qt.Key.Key_B, ctrl)
+        self.assertTrue(window.engine.running, 'Ctrl+B did not record a baseline')
+        self.finish(window)
+        self.assert_state(window, 'PASS')
+        base = project.parent / 'baselines'
+        stored = (base / 'good.silbase').read_bytes()
+        self.assertTrue(window.verdict.sentence.full.startswith('Baseline saved in baselines. All 1 expected'))
+        self.assertEqual([text for text, _ in self.entries(window)],
+                         ['Nothing', 'baselines', 'Other folder...', 'Save as baseline'])
+
+        # Its own subfolders and a folder used before are found, deeper ones are not.
+        for folder in (base / 'v2', base / 'v2' / 'deeper', project.parent / 'old release'):
+            folder.mkdir()
+            (folder / 'good.silbase').write_bytes(stored)
+        window.ask_folder = lambda *_: str(project.parent / 'old release')
+        self.assertTrue(window.choose_baseline())
+        self.finish(window)
+        self.assert_state(window, 'PASS')
+        self.assertIn('same outputs as the baseline', window.verdict.sentence.full)
+        v2 = str(Path('baselines') / 'v2')
+        self.assertEqual(self.entries(window), [('Nothing', False), ('baselines', False), (v2, False),
+                                                ('old release', True), ('Other folder...', False),
+                                                ('Save as baseline', False)])
+        # A baseline that is gone is not offered.
+        (base / 'v2' / 'good.silbase').unlink()
+        self.assertNotIn(v2, [text for text, _ in self.entries(window)])
+        window.ask_folder = lambda *_: str(base / 'v2')
+        self.assertFalse(window.choose_baseline())
+        self.assertIn('holds no baseline of good.csv', self.messages.pop())
+
+        # Another scenario has no baseline there: said before the run, which then does not fail.
+        window.add_scenario(project.parent / 'open.csv')
+        self.assertEqual([text for text, _ in self.entries(window)],
+                         ['Nothing', 'Other folder...', 'Save as baseline'])
+        outside = str(self.root / 'releases' / 'r1')
+        self.assertEqual(window._short_folder_name(outside), str(Path('\u2026') / 'releases' / 'r1'))
+        self.assertEqual(window.compare_button.text(), 'Compare with: old release (no baseline) \u25be')
+        questions = []
+        window.confirm = lambda text, accept: questions.append((text, accept)) and False
+        self.assertFalse(window.run())
+        self.assertFalse(window.engine.running)
+        self.assertIn('holds no baseline of open.csv', questions[0][0])
+        self.assertTrue(window.comparing)
+        window.confirm = lambda *_: True
+        self.assertTrue(window.run())
+        self.finish(window)
+        self.assert_state(window, 'NOT CHECKED')
+        self.assertFalse(window.comparing)
+
+        # The default folder holds the baseline already: another folder is asked for, starting there.
+        window.add_scenario(project.parent / 'good.csv')
+        new = project.parent / 'new release'
+        new.mkdir()
+        answers, asked = [str(project.parent / 'old release'), str(new)], []
+        window.ask_folder = lambda title, start: asked.append((title, start)) or answers.pop(0)
+        self.assertTrue(window.save_baseline())
+        self.finish(window)
+        self.assertEqual([start for _, start in asked], [str(base), str(project.parent / 'old release')])
+        self.assertTrue(all('never replaced' in title for title, _ in asked))
+        self.assertTrue((new / 'good.silbase').is_file())
+        self.assertEqual((base / 'good.silbase').read_bytes(), stored)
+
+    def test_a_failed_run_and_a_folder_that_cannot_be_written(self):
+        window, project = self.opened('not saved')
+        self.run_scenario(window, 'wrong.csv')
+        self.assert_state(window, 'FAIL')
+        # The engine records no baseline of a failed run, so none is started.
+        self.assertFalse(window.save_baseline())
+        self.assertFalse(window.engine.running)
+        self.assertIn('records no baseline of a failed run', self.messages.pop())
+        self.assertFalse((project.parent / 'baselines').exists())
+
+        # A run that fails only now says that nothing was saved.
+        self.run_scenario(window, 'good.csv')
+        window.add_scenario(project.parent / 'wrong.csv')
+        self.assertTrue(window.save_baseline())
+        self.finish(window)
+        self.assert_state(window, 'FAIL')
+        self.assertIn('No baseline was saved', self.messages.pop())
+        self.assertFalse((project.parent / 'baselines' / 'wrong.silbase').exists())
+        self.assertNotIn('Baseline saved', window.verdict.sentence.full)
+
+        # A file stands where the folder would be.
+        (project.parent / 'baselines').rmdir()
+        (project.parent / 'baselines').write_text('', encoding='utf-8')
+        window.add_scenario(project.parent / 'good.csv')
+        asked = []
+        window.ask_folder = lambda title, start: asked.append(title) or str(project.parent / 'elsewhere')
+        self.assertTrue(window.save_baseline())
+        self.finish(window)
+        self.assertIn('nothing can be written', asked[0])
+        self.assertTrue((project.parent / 'elsewhere' / 'good.silbase').is_file())
+
+    def test_settings_of_the_earlier_version(self):
+        from PySide6.QtCore import QSettings
+        from studio.session import project_id
+
+        project = write_project(self.root / 'stored')
+        home = self.root / 'stored home'
+        kept = project.parent / 'my baselines'
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(home)}):
+            window = self.window()
+            window.open_project(project)
+            window.ask_folder = lambda *_: str(kept)
+            (project.parent / 'baselines').write_text('', encoding='utf-8')
+            self.assertTrue(window.save_baseline())
+            self.finish(window)
+            window.close()
+            stored = QSettings(str(home / 'settings.ini'), QSettings.Format.IniFormat)
+            stored.clear()
+            stored.setValue(f'projects/{project_id(project)}/baseline', str(kept))
+            stored.setValue(f'projects/{project_id(project)}/compare', 'yes')
+            stored.sync()
+            window = self.window()
+            window.open_project(project)
+            self.assertEqual((window.comparing, window.compare_button.text()),
+                             (True, 'Compare with: my baselines \u25be'))
+            self.run_scenario(window)
+            self.assertIn('same outputs as the baseline', window.verdict.sentence.full)
 
 
 class TestDialogs(WindowCase):

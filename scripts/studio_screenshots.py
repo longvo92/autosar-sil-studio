@@ -135,7 +135,7 @@ def screen_pictures(window, camera, temp):
     folder.mkdir(parents=True)
     project = folder / 'project.json'
     project.write_text(json.dumps({'components': {}}), encoding='utf-8')
-    window.act_compare.setChecked(False)
+    window.comparing = False
     window.open_project(project)
     camera.window(window, 'ready-no-scenario')
     scenario = folder / 'DoorControl_SWC_LeftFront_WindowLift_AntiPinch_LowVoltage_and_ColdStart_regression.csv'
@@ -262,6 +262,99 @@ def write_log(project, scenario, folder):
     return path
 
 
+def check(window, expected):
+    settle()
+    if window.verdict.state != expected:
+        raise ValueError(f'Expected {expected}, got {window.verdict.state}: {window.verdict.sentence.full}\n'
+                         f'{window.output.toPlainText()[-4000:]}')
+
+
+def act(window, start, expected):
+    """Call start, which runs, and check the verdict of that run."""
+    if not start():
+        raise ValueError('The run did not start')
+    wait(window.run_finished)
+    check(window, expected)
+
+
+def baseline_pictures(window, camera, temp, faulty, exercised, scenario):
+    """From a run that nothing was compared with to the differences of a changed release."""
+    unchecked = without_expected(exercised, temp / 'compare.csv')
+    good = temp / 'good/project.json'
+    window.open_project(good)
+    window.add_scenario(unchecked)
+    run(window, 'NOT CHECKED')
+    camera.window(window, 'not-checked-no-baseline')
+    act(window, window.save_baseline, 'NOT CHECKED')
+    camera.window(window, 'baseline-saved')
+    menu_picture(camera, window, window.compare_menu, window.compare_button, 'menu-compare')
+    run(window, 'NOT CHECKED')
+    camera.window(window, 'not-checked-with-baseline')
+    baselines = good.parent / 'baselines'
+    act(window, lambda: window.compare_with(baselines), 'UNCHANGED')
+    camera.window(window, 'unchanged')
+
+    window.open_project(temp / 'faulty/project.json')
+    window.add_scenario(unchecked)
+    window.ask_folder = lambda *_: str(baselines)
+    act(window, window.choose_baseline, 'CHANGED')
+    camera.window(window, 'changed')
+    menu_picture(camera, window, window.compare_menu, window.compare_button, 'menu-compare-chosen')
+    source = next(faulty.rglob('SilControl_SWC.h'), None) or next(faulty.rglob('*.h'))
+    source.write_bytes(source.read_bytes() + b'\n')
+    window.check_outdated()
+    check(window, 'OUTDATED')
+    camera.window(window, 'outdated')
+    # The comparison stays on for a scenario that has no baseline there.
+    window.open_project(temp / 'faulty/project.json')
+    window.add_scenario(exercised)
+    camera.window(window, 'ready-no-baseline-there')
+    window.compare_with(None)
+    window.open_project(good)
+    window.compare_with(None)
+    window.add_scenario(scenario)
+
+
+def several_pictures(window, camera, temp):
+    """A fault that several signals show, to walk with Next difference."""
+    from scripts.scale_check import write_project
+
+    folder = temp / 'several'
+    folder.mkdir()
+    write_project(folder, 4, 300)
+    seed_fault(folder / 'codegen', 'r02/C02_autosar_rtw/C02.c', '    (void)Rte_Write_Next_Level(level);',
+               '    if ((runs > 120U) && (runs < 160U)) {\n        level++;\n    }\n'
+               '    (void)Rte_Write_Next_Level(level);')
+    window.comparing = False
+    window.open_project(folder / 'project.json')
+    run(window, 'FAIL')
+    camera.window(window, 'fail-several')
+    window.next_difference()
+    camera.window(window, 'fail-several-next')
+
+
+def error_pictures(window, camera, sample, temp, options, scenario):
+    """A compiler error and a damaged ARXML file below long folder names."""
+    long = temp / 'customer projects' / 'DoorAndSeatControl_VariantWithHeatingAndVentilation_2026'
+    for name, expected_text in (('error-build', 'undeclared_name'), ('error-arxml', 'arxml')):
+        root = copy_sample(sample, long / name)
+        if name == 'error-build':
+            seed_fault(root, options.fault_file, options.fault_old, options.fault_old + ' undeclared_name;')
+        project = create_project(long / f'{name} project/project.json', root)
+        if name == 'error-arxml':
+            damaged = max(root.rglob('*.arxml'), key=lambda path: 'composition' in path.name.lower())
+            text = damaged.read_bytes()
+            damaged.write_bytes(text[:len(text) // 2])
+        window.open_project(project)
+        window.add_scenario(scenario)
+        # The log scrolls to the error when it appears, at the size that the window then has.
+        window.resize(*camera.sizes[0])
+        run(window, 'ERROR')
+        if expected_text not in window.verdict.sentence.full.lower():
+            raise ValueError(f'Unexpected error: {window.verdict.sentence.full}')
+        camera.window(window, name)
+
+
 def open_sections(window, value):
     for section in (window.inspector.values_section, window.inspector.tick_section):
         section.set_open(value)
@@ -303,33 +396,15 @@ def sample_pictures(window, camera, sample, temp, options):
     window.add_scenario(exercised)
     run(window, 'FAIL')
     camera.window(window, 'fail-overview')
-    window.go_to_first()
     camera.window(window, 'fail-first-mismatch')
     window.tabs.setCurrentWidget(window.mismatches)
     camera.window(window, 'fail-mismatches')
     inspector_pictures(window, camera, 'inspector')
 
-    unchecked = without_expected(exercised, temp / 'compare.csv')
-    baseline = temp / 'baseline'
-    baseline.mkdir()
-    window.open_project(temp / 'good/project.json')
-    window.add_scenario(unchecked)
-    window.ask_folder = lambda *_: str(baseline)
-    if not window.save_baseline():
-        raise ValueError('No baseline')
-    wait(window.run_finished)
-    window.open_project(temp / 'faulty/project.json')
-    window.add_scenario(unchecked)
-    window.baseline_folder = str(baseline)
-    window.act_compare.setChecked(True)
-    run(window, 'CHANGED')
-    window.go_to_first()
-    camera.window(window, 'changed')
+    baseline_pictures(window, camera, temp, faulty, exercised, scenario)
 
-    window.open_project(temp / 'good/project.json')
     logged = temp / 'log'
     logged.mkdir()
-    window.act_compare.setChecked(False)
     window.add_scenario(write_log(temp / 'good/project.json', scenario, logged))
     run(window, 'NOT CHECKED')
     for column in window.run_data.columns:
@@ -339,14 +414,8 @@ def sample_pictures(window, camera, sample, temp, options):
     window.tabs.setCurrentWidget(window.assumptions)
     camera.window(window, 'assumptions')
 
-    broken = copy_sample(sample, temp / 'broken-code')
-    seed_fault(broken, options.fault_file, options.fault_old, options.fault_old + ' undeclared_name;')
-    window.open_project(create_project(temp / 'broken/project.json', broken))
-    window.add_scenario(scenario)
-    # The log scrolls to the error when it appears, at the size that the window then has.
-    window.resize(*camera.sizes[0])
-    run(window, 'ERROR')
-    camera.window(window, 'error-build')
+    error_pictures(window, camera, sample, temp, options, scenario)
+    several_pictures(window, camera, temp)
     return project
 
 
@@ -400,7 +469,7 @@ def scale_pictures(window, camera, temp, components, ticks):
     folder = temp / 'scale'
     folder.mkdir()
     write_project(folder, components, ticks)
-    window.act_compare.setChecked(False)
+    window.comparing = False
     window.open_project(folder / 'project.json')
     start = time.perf_counter()
     run(window, 'PASS')
@@ -469,10 +538,9 @@ def readme_picture(window, temp, path):
     seed_fault(folder / 'codegen', 'r02/C02_autosar_rtw/C02.c', '    (void)Rte_Write_Next_Level(level);',
                '    if ((runs > 120U) && (runs < 160U)) {\n        level++;\n    }\n'
                '    (void)Rte_Write_Next_Level(level);')
-    window.act_compare.setChecked(False)
+    window.comparing = False
     window.open_project(folder / 'project.json')
     run(window, 'FAIL')
-    window.go_to_first()
     window.resize(1280, 800)
     window._size_docks()
     settle()

@@ -35,6 +35,27 @@ class Steps:
         QTest.mouseClick(button, Qt.MouseButton.LeftButton)
         settle()
 
+    def choose(self, name, button, text):
+        """Open the menu of a button and click its entry text: two steps."""
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtTest import QTest
+
+        menu, chosen = button.menu(), []
+
+        def pick():
+            entry = next((action for action in menu.actions() if action.text() == text), None)
+            if menu.isVisible() and entry is not None:
+                chosen.append(text)
+                QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(entry).center())
+            menu.hide()
+
+        # The click on the button returns only after the menu is closed.
+        QTimer.singleShot(200, pick)
+        self.click(name, button)
+        if not chosen:
+            raise AssertionError(f'The menu has no entry "{text}"')
+        self.names.append(text)
+
     def type(self, name, edit, text):
         from PySide6.QtTest import QTest
 
@@ -175,6 +196,26 @@ class TestJobs(WindowCase):
         self.assertEqual(window.verdict.state, 'NOT CHECKED', window.output.toPlainText()[-3000:])
         self.assertEqual(self.messages, [])
         self.assertEqual(steps.names, ['drop log', 'DBC', 'definitions', 'warm-up', 'OK', 'Run'])
+
+    def test_compare_a_new_release_with_the_old_one(self):
+        project = write_project(self.root / 'job compare')
+        window = self.window()
+        window.open_project(project)
+        self.run_scenario(window, 'open.csv')
+        self.assert_state(window, 'NOT CHECKED')
+        steps = Steps()
+        window.ask_folder = lambda *_: self.fail('No folder has to be chosen')
+        steps.click('Save as baseline', window.verdict.action_button)
+        wait(window.run_finished)
+        # The new release; changing it is no step in the Studio.
+        source = project.parent / 'ctrl.c'
+        source.write_text(source.read_text(encoding='utf-8').replace('value + 1', 'value + 3'), encoding='utf-8')
+        steps.choose('Compare with', window.compare_button, 'baselines')
+        wait(window.run_finished)
+        settle()
+        self.assert_state(window, 'CHANGED')
+        self.assertEqual(self.messages, [])
+        self.assertEqual(steps.names, ['Save as baseline', 'Compare with', 'baselines'])
 
     @unittest.skipUnless(os.name == 'nt', 'Debugging needs Windows')
     def test_from_fail_to_the_c_statement(self):

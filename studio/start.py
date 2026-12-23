@@ -3,7 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
-                               QVBoxLayout, QWidget)
+                               QToolButton, QVBoxLayout, QWidget)
 
 from studio.icons import icon
 from studio.panels import OutputPanel
@@ -170,7 +170,7 @@ class ReadyPage(QWidget):
     new_log = Signal()
     browse = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, compare_menu, parent=None):
         super().__init__(parent)
         self.box, layout = column(self, READY_WIDTH)
         self.layout_column = layout
@@ -188,10 +188,15 @@ class ReadyPage(QWidget):
         grid.setHorizontalSpacing(16)
         grid.setColumnStretch(1, 1)
         self.scenario = heading(ElidedLabel(mode=Qt.TextElideMode.ElideMiddle), 11)
-        self.comparison = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
-        for row, (name, value) in enumerate((('Scenario', self.scenario), ('Comparison', self.comparison))):
+        # The same choice as in the toolbar.
+        self.compare_button = QToolButton()
+        self.compare_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.compare_button.setMenu(compare_menu)
+        self.compare_button.setStyleSheet('QToolButton { padding: 3px 8px; } '
+                                          'QToolButton::menu-indicator { image: none; }')
+        for row, (name, value) in enumerate((('Scenario', self.scenario), ('Compare with', self.compare_button))):
             grid.addWidget(QLabel(name), row, 0)
-            grid.addWidget(value, row, 1)
+            grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignLeft if row else Qt.Alignment())
         layout.addLayout(grid)
         layout.addSpacing(12)
         actions = QHBoxLayout()
@@ -227,12 +232,15 @@ class ReadyPage(QWidget):
         layout.addStretch(3)
         self._layout_for_log(False)
 
-    def show_project(self, project, scenario, comparison):
+    def show_project(self, project, scenario, comparison, enabled, tip):
         self.title.set_text(project_title(project))
         self.folder.set_text(str(project))
         self.scenario.set_text(scenario.name if scenario else 'none')
         self.scenario.setToolTip(str(scenario) if scenario else '')
-        self.comparison.set_text(comparison)
+        text = self.compare_button.fontMetrics().elidedText(comparison, Qt.TextElideMode.ElideMiddle, 520)
+        self.compare_button.setText(f'{text}  \u25be')
+        self.compare_button.setEnabled(enabled)
+        self.compare_button.setToolTip(tip)
 
     def show_action(self, action, text):
         """The button does what the toolbar button does."""
@@ -256,9 +264,10 @@ class ReadyPage(QWidget):
     def show_stopped(self):
         self._show('The run was stopped before it ended.')
 
-    def show_error(self, scenario, headline, output, line=None):
-        """output is all that was printed; line is the one of it to scroll to."""
-        self._show(f'The run of {scenario} did not produce a result.\n\n{headline}')
+    def show_error(self, note, output, line=None):
+        """note says what failed, without the message itself; output is all that was printed, line the one of it to
+        scroll to."""
+        self._show(note)
         self._layout_for_log(True)
         self.log.setPlainText(output)
         if line is not None:
