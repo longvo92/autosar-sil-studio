@@ -2,7 +2,7 @@
 
 <p align="center">Run AUTOSAR Classic application C on a PC, with generated RTE functions and a deterministic schedule. No MATLAB, no commercial RTE.</p>
 
-<p align="center"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue"></p>
+<p align="center"><a href="https://github.com/longvo92/autosar-sil-studio/actions/workflows/test.yml"><img alt="CI" src="https://github.com/longvo92/autosar-sil-studio/actions/workflows/test.yml/badge.svg"></a> <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue"> <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green"></a></p>
 
 <p align="center"><a href="#install">Install</a> · <a href="#use-the-studio">Studio</a> · <a href="#command-line">Command line</a> · <a href="docs/TECHNICAL_DECISIONS.md">Contracts</a></p>
 
@@ -69,3 +69,7 @@ A log scenario is a JSON file next to the log:
 The tool compiles and runs the C sources of a project: open only projects you trust. Keep original ASW read-only, and company files, logs and credentials out of public repositories.
 
 More: [product vision](docs/PRODUCT_VISION.md), [scope](docs/PROJECT_CONTEXT.md), [contracts](docs/TECHNICAL_DECISIONS.md), [roadmap](docs/IMPLEMENTATION_PLAN.md). Run the tests with `python -m unittest discover -s tests -v`.
+
+## License
+
+[MIT](LICENSE)
