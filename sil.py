@@ -10,12 +10,12 @@ import xml.etree.ElementTree as ET
 
 from sil_build import (WINDOWS, build_workspace, generate_workspace, initialize_workspace, load_executable,
                        load_generation, replay_fields, workspace_lock)
-from sil_codegen import generate, generate_legacy, load_manifest, prepare_project
+from sil_codegen import generate_legacy, load_manifest
 from sil_composition import generate_composition
 from sil_contract import check, number
 from sil_project import create_project, list_compositions
 from sil_replay import JunitReport, Outcome, exit_code, replay_workspace
-from sil_scenarios import assumption_lines, dataset_name, prepare_replay, scenario_paths, write_dataset
+from sil_scenarios import assumption_lines, dataset_name, prepare_replay, scenario_paths
 from sil_sources import explicit_paths
 
 

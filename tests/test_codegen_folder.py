@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from sil import generate, load_manifest
+from sil_codegen import generate, load_manifest
 from sil_arxml import ArxmlError
 from sil_build import direct_commands, generate_workspace, input_hash, source_directory
 
