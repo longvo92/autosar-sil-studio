@@ -3,12 +3,15 @@ import csv
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from uuid import uuid4
 
 from sil_debug_code import WORKSPACE
 
@@ -24,6 +27,24 @@ NO_COMPILER = ('CMake was not found', 'CMAKE_C_COMPILER not set', 'No CMAKE_C_CO
 BUILD_ERROR = re.compile(r'(\b(fatal )?error [A-Z]+[0-9]+\b|:[0-9]+(:[0-9]+)?: (fatal )?error:|\bLINK : fatal error)')
 # What the columns of a CSV scenario start with.
 SCENARIO_FIELDS = ('set.', 'expect.', 'status.', 'out.')
+# Lines of the engine output that show how far a run is; CMake and MSBuild print them.
+BUILD_STARTED = re.compile(r'^(-- |Build cache miss |MSBuild version )', re.MULTILINE)
+REPLAY_STARTED = re.compile(r'^(Build cache hit |Assumptions for )|sil_demo\.vcxproj -> '
+                            r'|Linking C executable \S*sil_demo', re.MULTILINE)
+MAX_RECENT = 10
+# Where new projects are proposed, below the Documents folder; the variable replaces that folder.
+PROJECTS_FOLDER = 'ASW SIL'
+DOCUMENTS_VARIABLE = 'ASW_SIL_STUDIO_DOCUMENTS'
+BASELINE_SUFFIX = '.silbase'
+# Where baselines go next to a project, unless the user chooses another folder.
+BASELINE_FOLDER = 'baselines'
+# Files that the program which Windows assigned to them only shows; anything else might be run by it.
+VIEWABLE = ('.c', '.h', '.arxml', '.json', '.csv')
+# A message of MSVC, and one of GCC, Clang or the ARXML reader, that names a source or ARXML file and a line.
+MSVC_LOCATION = re.compile(r'^\s*(?:\d+>)?(?P<file>.+?\.(?:c|h|arxml))\((?P<line>\d+)(?:,(?P<column>\d+))?(?:-\d+)?\)'
+                           r'\s*:\s*(?P<message>(?:fatal )?error\b.*)$', re.IGNORECASE)
+COLON_LOCATION = re.compile(r'^\s*(?:FAIL )?(?P<file>(?:[A-Za-z]:)?[^:]+\.(?:c|h|arxml)):(?P<line>\d+):'
+                            r'(?:(?P<column>\d+):)?\s*(?!\d+:|warning\b|note\b)(?P<message>\S.*)$', re.IGNORECASE)
 ARXML_PROBLEM = re.compile(r'\.arxml:[0-9]+: ')
 
 
@@ -118,12 +139,79 @@ def find_vscode():
     return next((place / 'Code.exe' for place in places if (place / 'Code.exe').is_file()), None)
 
 
-def open_vscode(program, workspace):
-    """Open a workspace, in its window if it is already open."""
+def open_vscode(program, *arguments):
+    """Start VS Code with a workspace, which is shown in its window if it is already open, or with -g and a place."""
     # Set inside a terminal of VS Code, this would make the program run as plain Node.js.
     environment = {name: value for name, value in os.environ.items() if name.upper() != 'ELECTRON_RUN_AS_NODE'}
-    subprocess.Popen([str(program), str(workspace)], env=environment, stdin=subprocess.DEVNULL,
+    subprocess.Popen([str(program), *map(str, arguments)], env=environment, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_phase(output):
+    """'generate', 'build' or 'replay' for the engine output of a run so far, None if it does not tell."""
+    if REPLAY_STARTED.search(output):
+        return 'replay'
+    if BUILD_STARTED.search(output):
+        return 'build'
+    # The command line starts with the generation, which prints nothing.
+    return None if output.strip() else 'generate'
+
+
+def elapsed_text(seconds):
+    return f'{int(seconds) // 60}:{int(seconds) % 60:02}'
+
+
+def add_recent(paths, path):
+    """The recent projects with path first, at most ten and none of them twice."""
+    def key(item):
+        return os.path.normcase(os.path.abspath(item))
+
+    return [str(path), *(item for item in paths if key(item) != key(path))][:MAX_RECENT]
+
+
+def project_title(path):
+    """The short name of a project; project.json says nothing, its folder does."""
+    path = Path(path)
+    return path.parent.name if path.name.lower() == 'project.json' else path.name
+
+
+def is_project_data(data):
+    return isinstance(data, dict) and bool({'components', 'arxml', 'cells'} & data.keys())
+
+
+def is_scenario_data(data):
+    return isinstance(data, dict) and ('log' in data or 'blf' in data)
+
+
+def is_scenario_header(header):
+    # The export of the scope also starts with time_ms.
+    return bool(header) and header[0] == 'time_ms' and all(name.startswith(SCENARIO_FIELDS) for name in header[1:])
+
+
+def csv_header(path):
+    with path.open(encoding='utf-8-sig', newline='') as stream:
+        return next(csv.reader(stream), [])
+
+
+def drop_kind(path):
+    """What a dropped path is: 'folder', 'project', 'scenario', 'log' or None. An unreadable file is an error."""
+    path = Path(path)
+    if path.is_dir():
+        return 'folder'
+    suffix = path.suffix.lower()
+    try:
+        if not path.is_file():
+            raise OSError('there is no such file')
+        if suffix == '.blf':
+            return 'log'
+        if suffix == '.json':
+            data = json.loads(path.read_text(encoding='utf-8-sig'))
+            return 'project' if is_project_data(data) else 'scenario' if is_scenario_data(data) else None
+        if suffix == '.csv':
+            return 'scenario' if is_scenario_header(csv_header(path)) else None
+    except (OSError, ValueError, csv.Error) as exc:
+        raise ValueError(f'Cannot read {path}: {exc}') from exc
+    return None
 
 
 def read_project(path):
@@ -132,7 +220,7 @@ def read_project(path):
         data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise ValueError(f'Cannot read the project {path}: {exc}') from exc
-    if not isinstance(data, dict) or not ({'components', 'arxml', 'cells'} & data.keys()):
+    if not is_project_data(data):
         raise ValueError(f'{path} is not a project file')
     return data
 
@@ -149,16 +237,11 @@ def is_scenario(path):
     """Whether a file in a project or codegen folder looks like a scenario."""
     try:
         if path.suffix.lower() == '.csv':
-            with path.open(encoding='utf-8-sig', newline='') as stream:
-                header = next(csv.reader(stream), [])
-            # The export of the scope also starts with time_ms.
-            return (bool(header) and header[0] == 'time_ms'
-                    and all(name.startswith(SCENARIO_FIELDS) for name in header[1:]))
+            return is_scenario_header(csv_header(path))
         if path.suffix.lower() == '.json':
             if path.stat().st_size > 100_000:
                 return False
-            data = json.loads(path.read_text(encoding='utf-8-sig'))
-            return isinstance(data, dict) and ('log' in data or 'blf' in data)
+            return is_scenario_data(json.loads(path.read_text(encoding='utf-8-sig')))
     except (OSError, ValueError, csv.Error):
         return False
     return False
@@ -210,6 +293,184 @@ def error_summary(output):
     return last.removeprefix('FAIL '), [last]
 
 
+@dataclass(frozen=True)
+class Location:
+    """Where a message points to."""
+
+    file: str
+    line: int
+    column: int | None
+    message: str
+
+    @property
+    def place(self):
+        """FILE:LINE:COLUMN, as VS Code takes it."""
+        return f'{self.file}:{self.line}' + (f':{self.column}' if self.column else '')
+
+    @property
+    def short(self):
+        """The file without its folder, which the message is read with."""
+        name = re.split(r'[\\/]', self.file)[-1]
+        return f'{name} line {self.line}: {self.message}'
+
+
+def source_location(lines):
+    """The first of the lines that names a source or ARXML file and a line, as a Location, or None."""
+    for line in lines:
+        line = re.sub(r' \[[^\[\]]*\.vcxproj\]$', '', line.rstrip())
+        found = MSVC_LOCATION.match(line) or COLON_LOCATION.match(line)
+        if found:
+            column = found['column']
+            return Location(found['file'].strip(), int(found['line']), int(column) if column else None,
+                            found['message'].strip())
+    return None
+
+
+def error_locations(lines):
+    """The different places that the lines name, in their order."""
+    found = (source_location([line]) for line in lines)
+    return list(dict.fromkeys(location for location in found if location is not None))
+
+
+# What a build tool puts for a letter that its code page lacks, and what stands for a byte that cannot be read.
+UNREADABLE = ('?', '\ufffd')
+
+
+def find_file(path, base):
+    """The file that the path of a message means, or None. MSBuild writes in the code page of the console; every
+    letter that got lost there is taken for any one character, as long as only one name fits."""
+    file = Path(base) / path
+    if not any(mark in str(path) for mark in UNREADABLE):
+        return file if file.is_file() else None
+    found = Path(file.parts[0])
+    for part in file.parts[1:]:
+        if not any(mark in part for mark in UNREADABLE):
+            found /= part
+            continue
+        pattern = re.compile(''.join('.' if letter in UNREADABLE else re.escape(letter) for letter in part),
+                             re.IGNORECASE)
+        try:
+            matches = [entry for entry in found.iterdir() if pattern.fullmatch(entry.name)]
+        except OSError:
+            return None
+        if len(matches) != 1:
+            return None
+        found = matches[0]
+    return found if found.is_file() else None
+
+
+def viewable(path):
+    """What to hand to the program that Windows assigned: the file if opening it cannot run it, else its folder."""
+    path = Path(path)
+    return path if path.suffix.lower() in VIEWABLE else path.parent
+
+
+def default_baseline_folder(project):
+    return Path(project).parent / BASELINE_FOLDER
+
+
+def baseline_file(folder, scenario):
+    """The file that the command line writes and reads for a scenario."""
+    return Path(folder) / f'{Path(scenario).stem}{BASELINE_SUFFIX}'
+
+
+def find_baselines(project, scenario, used=()):
+    """The folders that hold a baseline of a scenario: the folder next to the project, its own subfolders, and the
+    folders used before. No tree is walked deeper than that."""
+    base = default_baseline_folder(project)
+    folders = [base]
+    if base.is_dir():
+        try:
+            folders += sorted(path for path in base.iterdir() if path.is_dir())
+        except OSError as exc:
+            raise ValueError(f'Cannot read {base}: {exc}') from exc
+    folders += [Path(folder) for folder in used]
+    unique = {os.path.normcase(os.path.abspath(folder)): Path(os.path.abspath(folder)) for folder in folders}
+    return [folder for folder in unique.values() if baseline_file(folder, scenario).is_file()]
+
+
+def writable_folder(folder):
+    """Create a folder if it is missing and say whether a file can be written into it."""
+    try:
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except OSError:
+        return False
+
+
+def inside(path, folder):
+    """Whether a path is a folder or lies below it."""
+    return Path(path).resolve().is_relative_to(Path(folder).resolve())
+
+
+def propose_project(documents, composition):
+    """Documents/ASW SIL/<composition>/project.json, or <composition> 2 and so on where that folder exists. The folder
+    does not exist yet, so that the one who creates it knows that it is its own."""
+    name = re.sub(r'[<>:"/\\|?*]', '_', composition.rstrip('/').rpartition('/')[2])
+    base = Path(documents) / PROJECTS_FOLDER
+    number = 1
+    while True:
+        folder = base / (name if number == 1 else f'{name} {number}')
+        # A dangling link is in the way too, although it does not exist.
+        if not os.path.lexists(folder):
+            return folder / 'project.json'
+        number += 1
+
+
+def propose_scenario_name(folder, stem):
+    """The name of the log, made unique among the files next to the project."""
+    name, number = stem, 1
+    while (Path(folder) / f'{name}.json').exists():
+        number += 1
+        name = f'{stem} {number}'
+    return name
+
+
+def valid_log_inputs(value):
+    """Whether a stored value has the form that log_inputs returns."""
+    return (isinstance(value, dict) and set(value) == {'dbc', 'signals', 'warmup'}
+            and isinstance(value['signals'], str) and isinstance(value['warmup'], str)
+            and isinstance(value['dbc'], list) and bool(value['dbc'])
+            and all(isinstance(entry, list) and len(entry) == 2 and all(isinstance(part, str) for part in entry)
+                    for entry in value['dbc']))
+
+
+def log_inputs(scenario):
+    """What a later log scenario can take over from one: {'dbc': [[path, channel]], 'signals': path, 'warmup': text}
+    with full paths, read as the command line reads them: relative to the scenario file. None for another file."""
+    scenario = Path(scenario)
+
+    def full(name):
+        return str((scenario.parent / name).resolve())
+
+    try:
+        data = json.loads(scenario.read_text(encoding='utf-8-sig'))
+        if not isinstance(data, dict) or 'log' not in data:
+            return None
+        entries = [entry if isinstance(entry, dict) else {'file': entry} for entry in data['dbc']]
+        result = {'dbc': [[full(entry['file']), str(entry.get('channel', ''))] for entry in entries],
+                  'signals': full(data['signals']), 'warmup': str(data.get('warmup_ms', ''))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return result if valid_log_inputs(result) else None
+
+
+def newest_log_inputs(scenarios):
+    """The inputs of the log scenario that was written last, or None if there is none."""
+    def written(path):
+        try:
+            return Path(path).stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    for path in sorted(scenarios, key=written, reverse=True):
+        found = log_inputs(path) if Path(path).suffix.lower() == '.json' else None
+        if found:
+            return found
+    return None
+
+
 class InputWatch:
     """Tell whether the files that a result was made from are still the same."""
 
@@ -232,6 +493,61 @@ class InputWatch:
             except OSError:
                 result.append(path)
         return result
+
+
+def replace_file(path, write):
+    """Let write(temporary) produce a file next to path and put it in the place of path only when it is complete."""
+    path = Path(path)
+    temporary = path.parent / f'.{uuid4().hex}{path.suffix}'
+    try:
+        write(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def settings_summary(settings, log_scenario=False):
+    """The run settings that change what is built or judged, in words; empty while all are at their defaults."""
+    parts = []
+    # A log scenario takes its warm-up from its own file.
+    if settings.warmup_ms and not log_scenario:
+        parts.append(f'warm-up {settings.warmup_ms} ms')
+    if settings.cflags:
+        parts.append(f'{len(settings.cflags)} compiler argument{"" if len(settings.cflags) == 1 else "s"}')
+    if settings.policy:
+        parts.append(f'policy {Path(settings.policy).name}')
+    return ', '.join(parts)
+
+
+def texts(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def lanes(value):
+    return value is None or isinstance(value, list) and all(texts(lane) for lane in value)
+
+
+def time_range(value):
+    return value is None or (isinstance(value, list) and len(value) == 2
+                             and all(type(item) in (int, float) and math.isfinite(item) for item in value)
+                             and value[0] < value[1])
+
+
+def tick_number(value):
+    return type(value) is int and value >= 0
+
+
+def milliseconds(value):
+    return isinstance(value, str) and (not value or value.isascii() and value.isdigit())
+
+
+def stored(text, default, valid):
+    """A value that was stored as JSON, or the default if there is none or it does not have the expected shape."""
+    try:
+        value = json.loads(text) if text else default
+    except (TypeError, ValueError):
+        return default
+    return value if valid(value) else default
 
 
 def export_csv(run, columns, path, physical=True):

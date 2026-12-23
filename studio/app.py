@@ -77,6 +77,7 @@ def main(arguments=None):
     window = MainWindow()
     if smoke:
         window.message = lambda text, *_: print(text)
+        window.confirm = lambda text, *_: print(text) or False
     opened = bool(arguments) and window.open_project(Path(arguments[0]))
     window.show()
     verdicts = []

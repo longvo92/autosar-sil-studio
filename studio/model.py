@@ -13,8 +13,8 @@ DTYPES = {'uint8': '<u1', 'boolean': '<u1', 'sint8': '<i1', 'uint16': '<u2', 'si
           'sint32': '<i4', 'float32': '<f4', 'float64': '<f8'}
 BOOLEAN_TEXTS = {0: 'FALSE', 1: 'TRUE'}
 MISMATCH, CHANGE = 'mismatch', 'change'
-# The groups of a component in the signal list, in this order.
-INPUTS, OUTPUTS, IRVS, CALLS = 'Inputs', 'Outputs', 'IRVs', 'Calls'
+# The groups of the signal list: what the scenario sets, and below a component its variables and calls.
+INPUTS_OF_SCENARIO, IRVS, CALLS, STUBS = 'Scenario inputs', 'IRVs', 'Calls', 'Stub responses'
 
 
 @dataclass(eq=False)
@@ -431,6 +431,16 @@ class Run:
         columns = self.marked_columns(kind)
         return (int(self.marked_ticks(columns[0], kind)[0]), columns[0]) if columns else None
 
+    def differences(self):
+        """(tick, column, kind) once per column with a mismatch or a change, in the order of their first tick."""
+        found = {}
+        for kind in (MISMATCH, CHANGE):
+            for column in self.marked_columns(kind):
+                tick = int(self.marked_ticks(column, kind)[0])
+                if column not in found or tick < found[column][0]:
+                    found[column] = tick, column, kind
+        return sorted(found.values(), key=lambda item: item[0])
+
     def next(self, kind, after, column=None):
         """(tick, column) of the first mismatch or change after a tick, of one column or of any."""
         best = None
@@ -453,6 +463,13 @@ class Run:
             if due:
                 result.append((event['instance'], event['name'], period))
         return result
+
+    def served(self, tick):
+        """The components whose server functions were called in a tick. These run when called, which the schedule
+        does not show."""
+        return {service['server'] for service in self.composition['services'] if service['server'] and any(
+            self.values(self.by_key[column_key('call', f'count.{client["endpoint"]}')])[tick]
+            for client in service['clients'])}
 
     def calls(self, tick):
         """The last call of every client operation that was called in a tick."""
@@ -532,21 +549,22 @@ class Run:
     # -- the signal list --------------------------------------------------------------
 
     def tree(self):
-        """[(group title, [(subgroup title, [column, ...]), ...]), ...] for the signal list."""
-        result = []
+        """[(group title, [(subgroup title, [column, ...]), ...]), ...] for the signal list: every column once. What
+        the scenario sets comes first, then what each component writes; a subgroup without a title belongs to the
+        group itself."""
+        def present(*groups):
+            return [(title, columns) for title, columns in groups if columns]
+
+        def of(kind, instance):
+            return [column for column in self.columns if column.kind == kind and column.writer == instance]
+
+        signals = [self.by_key[column_key('signal', name)] for signal in self.composition['signals']
+                   for name in signal['columns']]
+        result = [(INPUTS_OF_SCENARIO, present(
+            ('', [column for column in signals if column.writer is None]),
+            (STUBS, [column for column in self.columns if column.kind == 'stub'])))]
         for instance in self.composition['components']:
-            groups = {INPUTS: [], OUTPUTS: [], IRVS: [], CALLS: []}
-            for signal in self.composition['signals']:
-                columns = [self.by_key[column_key('signal', name)] for name in signal['columns']]
-                if instance in signal['readers']:
-                    groups[INPUTS].extend(columns)
-                if signal['writer'] == instance:
-                    groups[OUTPUTS].extend(columns)
-            groups[IRVS] = [column for column in self.columns if column.kind == 'irv' and column.writer == instance]
-            groups[CALLS] = [column for column in self.columns if column.kind == 'call' and column.writer == instance]
-            result.append((instance, [(title, columns) for title, columns in groups.items() if columns]))
-        for title, kind in (('Stub responses', 'stub'), ('Logged only', 'logged')):
-            columns = [column for column in self.columns if column.kind == kind]
-            if columns:
-                result.append((title, [('', columns)]))
-        return result
+            result.append((instance, present(('', [column for column in signals if column.writer == instance]),
+                                             (IRVS, of('irv', instance)), (CALLS, of('call', instance)))))
+        result.append(('Logged only', present(('', [column for column in self.columns if column.kind == 'logged']))))
+        return [(title, groups) for title, groups in result if groups]

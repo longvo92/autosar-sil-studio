@@ -61,7 +61,8 @@ class Camera:
     def window(self, window, name):
         for width, height in self.sizes:
             window.resize(width, height)
-            window._size_docks()
+            if window.center.currentWidget() is window.scope:
+                window._size_docks()
             settle()
             window.scope.fit() if window.run_data and name.endswith('overview') else None
             settle()
@@ -83,6 +84,77 @@ def run(window, expected, **options):
     if window.verdict.state != expected:
         raise ValueError(f'Expected {expected}, got {window.verdict.state}: {window.verdict.sentence.full}\n'
                          f'{window.output.toPlainText()[-4000:]}')
+
+
+def running_picture(window, camera, expected):
+    """Run the selected scenario and take a picture while the program is built."""
+    ended = []
+
+    def note():
+        ended.append(True)
+
+    def wait_for(condition):
+        limit = time.monotonic() + 600
+        while not (condition() or ended):
+            if time.monotonic() > limit:
+                raise TimeoutError('The run did not end in time')
+            settle()
+            time.sleep(0.05)
+
+    window.run_finished.connect(note)
+    if not window.run():
+        raise ValueError('The run did not start')
+    wait_for(lambda: 'Building' in window.ready.progress.text())
+    if ended:
+        raise ValueError('The run ended before its picture was taken')
+    camera.window(window, 'running')
+    wait_for(lambda: False)
+    window.run_finished.disconnect(note)
+    settle()
+    if window.verdict.state != expected:
+        raise ValueError(f'Expected {expected}, got {window.verdict.state}: {window.verdict.sentence.full}')
+
+
+def menu_picture(camera, window, menu, button, name):
+    window.resize(*camera.sizes[0])
+    settle()
+    menu.popup(button.mapToGlobal(button.rect().bottomLeft()))
+    settle()
+    camera.save(menu, name)
+    menu.hide()
+
+
+def screen_pictures(window, camera, temp):
+    """The ready screen with long names and without a scenario, the menus and the start with recent projects."""
+    from studio.app import dispose
+    from studio.mainwindow import MainWindow
+
+    # Long names, as AUTOSAR systems have them.
+    name = 'DoorAndSeatControlComposition_VariantWithHeatingAndVentilation_Release_2026_12'
+    folder = temp / 'customer projects' / name
+    folder.mkdir(parents=True)
+    project = folder / 'project.json'
+    project.write_text(json.dumps({'components': {}}), encoding='utf-8')
+    window.comparing = False
+    window.open_project(project)
+    camera.window(window, 'ready-no-scenario')
+    scenario = folder / 'DoorControl_SWC_LeftFront_WindowLift_AntiPinch_LowVoltage_and_ColdStart_regression.csv'
+    scenario.write_text('time_ms\n0\n', encoding='utf-8')
+    window.add_scenario(scenario)
+    camera.window(window, 'ready-long-names')
+    gone = temp / 'removed project' / 'project.json'
+    gone.parent.mkdir()
+    gone.write_text(json.dumps({'components': {}}), encoding='utf-8')
+    window.open_project(gone)
+    window.open_project(project)
+    gone.unlink()
+    window.project_menu.aboutToShow.emit()
+    menu_picture(camera, window, window.project_menu, window.project_button, 'menu-project')
+    menu_picture(camera, window, window.more_button.menu(), window.more_button, 'menu-more')
+    again = MainWindow()
+    again.show()
+    camera.window(again, 'start-recent')
+    dispose(again)
 
 
 def copy_sample(sample, folder):
@@ -190,14 +262,148 @@ def write_log(project, scenario, folder):
     return path
 
 
+def check(window, expected):
+    settle()
+    if window.verdict.state != expected:
+        raise ValueError(f'Expected {expected}, got {window.verdict.state}: {window.verdict.sentence.full}\n'
+                         f'{window.output.toPlainText()[-4000:]}')
+
+
+def act(window, start, expected):
+    """Call start, which runs, and check the verdict of that run."""
+    if not start():
+        raise ValueError('The run did not start')
+    wait(window.run_finished)
+    check(window, expected)
+
+
+def baseline_pictures(window, camera, temp, faulty, exercised, scenario):
+    """From a run that nothing was compared with to the differences of a changed release."""
+    unchecked = without_expected(exercised, temp / 'compare.csv')
+    good = temp / 'good/project.json'
+    window.open_project(good)
+    window.add_scenario(unchecked)
+    run(window, 'NOT CHECKED')
+    camera.window(window, 'not-checked-no-baseline')
+    act(window, window.save_baseline, 'NOT CHECKED')
+    camera.window(window, 'baseline-saved')
+    menu_picture(camera, window, window.compare_menu, window.compare_button, 'menu-compare')
+    run(window, 'NOT CHECKED')
+    camera.window(window, 'not-checked-with-baseline')
+    baselines = good.parent / 'baselines'
+    act(window, lambda: window.compare_with(baselines), 'UNCHANGED')
+    camera.window(window, 'unchanged')
+
+    window.open_project(temp / 'faulty/project.json')
+    window.add_scenario(unchecked)
+    window.ask_folder = lambda *_: str(baselines)
+    act(window, window.choose_baseline, 'CHANGED')
+    camera.window(window, 'changed')
+    menu_picture(camera, window, window.compare_menu, window.compare_button, 'menu-compare-chosen')
+    source = next(faulty.rglob('SilControl_SWC.h'), None) or next(faulty.rglob('*.h'))
+    source.write_bytes(source.read_bytes() + b'\n')
+    window.check_outdated()
+    check(window, 'OUTDATED')
+    camera.window(window, 'outdated')
+    # The comparison stays on for a scenario that has no baseline there.
+    window.open_project(temp / 'faulty/project.json')
+    window.add_scenario(exercised)
+    camera.window(window, 'ready-no-baseline-there')
+    window.compare_with(None)
+    window.open_project(good)
+    window.compare_with(None)
+    window.add_scenario(scenario)
+
+
+def several_pictures(window, camera, temp):
+    """A fault that several signals show, to walk with Next difference."""
+    from scripts.scale_check import write_project
+
+    folder = temp / 'several'
+    folder.mkdir()
+    write_project(folder, 4, 300)
+    seed_fault(folder / 'codegen', 'r02/C02_autosar_rtw/C02.c', '    (void)Rte_Write_Next_Level(level);',
+               '    if ((runs > 120U) && (runs < 160U)) {\n        level++;\n    }\n'
+               '    (void)Rte_Write_Next_Level(level);')
+    window.comparing = False
+    window.open_project(folder / 'project.json')
+    run(window, 'FAIL')
+    camera.window(window, 'fail-several')
+    window.next_difference()
+    camera.window(window, 'fail-several-next')
+
+
+def error_pictures(window, camera, sample, temp, options, scenario):
+    """A compiler error and a damaged ARXML file below long folder names."""
+    long = temp / 'customer projects' / 'DoorAndSeatControl_VariantWithHeatingAndVentilation_2026'
+    for name, expected_text in (('error-build', 'undeclared_name'), ('error-arxml', 'arxml')):
+        root = copy_sample(sample, long / name)
+        if name == 'error-build':
+            seed_fault(root, options.fault_file, options.fault_old, options.fault_old + ' undeclared_name;')
+        project = create_project(long / f'{name} project/project.json', root)
+        if name == 'error-arxml':
+            damaged = max(root.rglob('*.arxml'), key=lambda path: 'composition' in path.name.lower())
+            text = damaged.read_bytes()
+            damaged.write_bytes(text[:len(text) // 2])
+        window.open_project(project)
+        window.add_scenario(scenario)
+        # The log scrolls to the error when it appears, at the size that the window then has.
+        window.resize(*camera.sizes[0])
+        run(window, 'ERROR')
+        if expected_text not in window.verdict.sentence.full.lower():
+            raise ValueError(f'Unexpected error: {window.verdict.sentence.full}')
+        camera.window(window, name)
+
+
+def open_sections(window, value):
+    for section in (window.inspector.values_section, window.inspector.tick_section):
+        section.set_open(value)
+
+
+def list_pictures(window, camera):
+    """The preview lane of a clicked signal, the filters and the search of the signal list."""
+    hidden = next(column for column in window.run_data.columns
+                  if column.kind == 'signal' and column.writer and window.scope.lane_of(column.key) is None)
+    window.follow(hidden.key)
+    camera.window(window, 'signals-preview')
+    for mode in ('different', 'scope'):
+        window.signals.set_mode(mode)
+        camera.window(window, f'signals-{mode}')
+    window.signals.set_mode('all')
+    window.signals.search.setText('sensor temperature')
+    camera.window(window, 'signals-search')
+    window.signals.search.setText('')
+    # The pictures that follow show the scope as it was.
+    window.scope.remove_column(hidden.key)
+
+
+def inspector_pictures(window, camera, prefix):
+    """An external input and a call that are followed from the shown signal, then the open sections."""
+    run, shown = window.run_data, window.inspector.column
+    inputs = run.feeders(shown.writer).get(None)
+    calls = [column for column in run.columns if column.kind == 'call']
+    for name, column in (('external-input', inputs and inputs[0]),
+                         ('call', next((c for c in calls if c.name.startswith('in.')), calls[0] if calls else None))):
+        if column:
+            window.follow(column.key)
+            camera.window(window, f'{prefix}-{name}')
+            window.inspector.travel(-1)
+    open_sections(window, True)
+    camera.window(window, f'{prefix}-sections')
+    window.scope.second_button.setChecked(True)
+    camera.window(window, f'{prefix}-cursor-b')
+    window.scope.second_button.setChecked(False)
+    open_sections(window, False)
+
+
 def sample_pictures(window, camera, sample, temp, options):
     scenario = next(path for path in sorted(sample.glob('*.csv'))
                     if path.open(encoding='utf-8-sig').readline().startswith('time_ms'))
     project = create_project(temp / 'good/project.json', sample)
     window.open_project(project)
     window.add_scenario(scenario)
-    camera.window(window, 'idle')
-    run(window, 'PASS')
+    camera.window(window, 'ready')
+    running_picture(window, camera, 'PASS')
     camera.window(window, 'pass')
 
     faulty = copy_sample(sample, temp / 'faulty-code')
@@ -207,84 +413,163 @@ def sample_pictures(window, camera, sample, temp, options):
     window.add_scenario(exercised)
     run(window, 'FAIL')
     camera.window(window, 'fail-overview')
-    window.go_to_first()
     camera.window(window, 'fail-first-mismatch')
-    window.scope.second_button.setChecked(True)
-    window.tabs.setCurrentWidget(window.mismatches)
-    camera.window(window, 'fail-mismatches')
+    window.open_details('differences')
+    camera.window(window, 'fail-differences')
+    window.close_details()
+    list_pictures(window, camera)
+    inspector_pictures(window, camera, 'inspector')
 
-    unchecked = without_expected(exercised, temp / 'compare.csv')
-    baseline = temp / 'baseline'
-    baseline.mkdir()
-    window.open_project(temp / 'good/project.json')
-    window.add_scenario(unchecked)
-    window.ask_folder = lambda *_: str(baseline)
-    if not window.save_baseline():
-        raise ValueError('No baseline')
-    wait(window.run_finished)
-    window.open_project(temp / 'faulty/project.json')
-    window.add_scenario(unchecked)
-    window.baseline_folder = str(baseline)
-    window.act_compare.setChecked(True)
-    run(window, 'CHANGED')
-    window.go_to_first()
-    camera.window(window, 'changed')
+    baseline_pictures(window, camera, temp, faulty, exercised, scenario)
 
-    window.open_project(temp / 'good/project.json')
     logged = temp / 'log'
     logged.mkdir()
-    window.act_compare.setChecked(False)
     window.add_scenario(write_log(temp / 'good/project.json', scenario, logged))
     run(window, 'NOT CHECKED')
     for column in window.run_data.columns:
         if window.run_data.logged(column) is not None:
             window.scope.add_column(column.key, at_top=True)
     camera.window(window, 'not-checked-log')
-    window.tabs.setCurrentWidget(window.assumptions)
-    camera.window(window, 'assumptions')
+    for name in ('assumptions', 'connections', 'log'):
+        window.open_details(name)
+        camera.window(window, f'details-{name}')
+    window.close_details()
 
-    broken = copy_sample(sample, temp / 'broken-code')
-    seed_fault(broken, options.fault_file, options.fault_old, options.fault_old + ' undeclared_name;')
-    window.open_project(create_project(temp / 'broken/project.json', broken))
-    window.add_scenario(scenario)
-    run(window, 'ERROR')
-    camera.window(window, 'error-build')
-    return project
+    error_pictures(window, camera, sample, temp, options, scenario)
+    several_pictures(window, camera, temp)
 
 
-def dialog_pictures(window, camera, sample, temp, project):
-    from studio.dialogs import HelpDialog, LogScenarioDialog, NewProjectDialog, RunSettingsDialog
-    from studio.session import RunSettings
-
-    dialog = NewProjectDialog(window)
-    dialog.show()
-    settle()
-    if sample:
-        dialog.root.setText(str(sample))
-        dialog.file.setText(str(temp / 'new/project.json'))
-        (temp / 'new').mkdir()
-        dialog.read_compositions()
-        wait(dialog.finished_step)
-        camera.save(dialog, 'dialog-new-project')
-        dialog.action.click()
-        wait(dialog.finished_step)
+def wait_for(condition, seconds=600):
+    limit = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > limit:
+            raise TimeoutError('The dialog did not reach the state for its picture')
         settle()
-        camera.save(dialog, 'dialog-new-project-schedule')
-    else:
-        camera.save(dialog, 'dialog-new-project')
-    dialog.close()
+        time.sleep(0.02)
 
-    if project:
-        dialog = LogScenarioDialog(project, window)
-        dialog.log.setText(str(project.parent / 'drive.blf'))
-        dialog.definitions.setText(str(project.parent / 'signals.xlsx'))
-        dialog.add_dbc(project.parent / 'vehicle.dbc', '1')
-        dialog.add_dbc(project.parent / 'chassis.dbc')
-        dialog.warmup.setText('2000')
+
+def project_dialog_pictures(window, camera, sample, temp):
+    """Every state of New project; the projects go to a Documents folder of this run."""
+    from scripts.scale_check import document, named, write_project
+    from studio.dialogs import NewProjectDialog
+
+    def opened(root=None):
+        dialog = NewProjectDialog(window)
         dialog.show()
         settle()
-        camera.save(dialog, 'dialog-log-scenario')
-        dialog.close()
+        if root is not None:
+            dialog.root.setText(str(root))
+            dialog.read_compositions()
+            settle()
+        return dialog
+
+    def finished(dialog):
+        wait_for(lambda: not dialog.engine.running)
+        settle()
+
+    long = temp / 'customer projects' / 'DoorAndSeatControl_VariantWithHeatingAndVentilation_Release_2026_12'
+    long.mkdir(parents=True, exist_ok=True)
+    write_project(long, 2, 5)
+    synthetic = long / 'codegen'
+    dialog = opened()
+    camera.save(dialog, 'new-project-empty')
+    dialog.close()
+
+    dialog = opened(sample or synthetic)
+    camera.save(dialog, 'new-project-reading')
+    wait_for(lambda: dialog._task == 'create')
+    camera.save(dialog, 'new-project-creating')
+    wait_for(lambda: dialog.pages.currentIndex() == 1)
+    camera.save(dialog, 'new-project-order')
+    last_init = max(row for row, entry in enumerate(dialog.entries) if entry['period_ms'] is None)
+    dialog.schedule.selectRow(last_init)
+    dialog.move(1)
+    camera.save(dialog, 'new-project-order-warning')
+    dialog.close()
+
+    several = copy_sample(synthetic, long / 'codegen two compositions')
+    second = document('Other', [named('COMPOSITION-SW-COMPONENT-TYPE', 'DoorModuleTestBench', '<COMPONENTS/>')])
+    (several / 'arxml' / 'second.arxml').write_text(second, encoding='utf-8')
+    dialog = opened(several)
+    finished(dialog)
+    camera.save(dialog, 'new-project-several')
+    dialog.compositions.setCurrentIndex(1)
+    settle()
+    camera.save(dialog, 'new-project-several-chosen')
+    dialog.close()
+
+    damaged = copy_sample(synthetic, long / 'codegen damaged')
+    path = damaged / 'arxml' / 'composition.arxml'
+    path.write_bytes(path.read_bytes()[:400])
+    dialog = opened(damaged)
+    finished(dialog)
+    camera.save(dialog, 'new-project-error')
+    dialog.close()
+
+    documents = os.environ['ASW_SIL_STUDIO_DOCUMENTS']
+    os.environ['ASW_SIL_STUDIO_DOCUMENTS'] = str(synthetic / 'docs')
+    dialog = opened(synthetic)
+    finished(dialog)
+    camera.save(dialog, 'new-project-inside-root')
+    dialog.close()
+    os.environ['ASW_SIL_STUDIO_DOCUMENTS'] = documents
+
+
+def log_dialog_pictures(window, camera, temp):
+    """Every state of New log, with long paths; no file has to be a real one."""
+    from studio.dialogs import LogScenarioDialog
+
+    folder = temp / 'customer projects' / 'log project with a long name for the variant with seat heating'
+    can = folder / 'measurements and network descriptions'
+    can.mkdir(parents=True)
+    log = can / 'measurement_2026-12-18_night_drive_with_cold_start_and_low_voltage.blf'
+    files = [can / name for name in ('vehicle_powertrain_and_body_network_2026_12.dbc', 'chassis.dbc',
+                                     'signal_definitions_of_the_door_module.xlsx')]
+    for path in (log, *files):
+        path.write_bytes(b'')
+    project = folder / 'project.json'
+    project.write_text(json.dumps({'components': {}}), encoding='utf-8')
+
+    def opened(**options):
+        dialog = LogScenarioDialog(project, window, **options)
+        dialog.show()
+        settle()
+        return dialog
+
+    dialog = opened()
+    camera.save(dialog, 'new-log-first')
+    dialog.log.setText(str(log))
+    dialog.add_dbc(files[0], '1')
+    dialog.add_dbc(files[1])
+    dialog.definitions.setText(str(files[2]))
+    dialog.warmup.setText('2000')
+    settle()
+    camera.save(dialog, 'new-log-first-filled')
+    inputs = dialog.inputs()
+    dialog.close()
+
+    dialog = opened(log=log, inputs=inputs)
+    camera.save(dialog, 'new-log-summary')
+    dialog.more_button.click()
+    settle()
+    camera.save(dialog, 'new-log-summary-more')
+    dialog.close()
+
+    files[0].unlink()
+    dialog = opened(log=log, inputs=inputs)
+    camera.save(dialog, 'new-log-missing')
+    dialog.change_button.click()
+    settle()
+    camera.save(dialog, 'new-log-missing-changed')
+    dialog.close()
+
+
+def dialog_pictures(window, camera, sample, temp):
+    from studio.dialogs import HelpDialog, RunSettingsDialog
+    from studio.session import RunSettings
+
+    project_dialog_pictures(window, camera, sample, temp)
+    log_dialog_pictures(window, camera, temp)
     for dialog, name in ((RunSettingsDialog(RunSettings('200', '', ['/DTEST_MODE=1']), window), 'dialog-settings'),
                          (HelpDialog(window), 'dialog-help')):
         dialog.show()
@@ -302,7 +587,7 @@ def scale_pictures(window, camera, temp, components, ticks):
     folder = temp / 'scale'
     folder.mkdir()
     write_project(folder, components, ticks)
-    window.act_compare.setChecked(False)
+    window.comparing = False
     window.open_project(folder / 'project.json')
     start = time.perf_counter()
     run(window, 'PASS')
@@ -321,6 +606,11 @@ def scale_pictures(window, camera, temp, components, ticks):
     window.grab()
     print(f'scale: show it in the window {time.perf_counter() - start:.2f} s')
     camera.window(window, 'scale-overview')
+    window.select(f'signal:c{components // 2:02}_Next_Level' if components > 2 else 'signal:End_Level')
+    camera.window(window, 'scale-inspector')
+    open_sections(window, True)
+    camera.window(window, 'scale-sections')
+    open_sections(window, False)
 
     for lane in list(window.scope.lane_keys()):
         window.scope.remove_column(lane[0])
@@ -341,16 +631,17 @@ def scale_pictures(window, camera, temp, components, ticks):
             action(step)
             settle()
             window.scope.view.grab()
-            window.value_dock.grab()
+            window.inspector_dock.grab()
             times.append(time.perf_counter() - start)
         times.sort()
         print(f'scale: {label} with 20 lanes, redraw included: median {times[count // 2] * 1000:.0f} ms, '
               f'slowest {times[-1] * 1000:.0f} ms')
     window.scope.fit()
     camera.window(window, 'scale-20-lanes')
-    window.tabs.setCurrentWidget(window.connections)
-    window.connections.show_signal(f'c{components // 2:02}_Next_Level' if components > 2 else 'End_Level')
+    window.follow(f'signal:c{components // 2:02}_Next_Level' if components > 2 else 'signal:End_Level')
+    window.open_details('connections')
     camera.window(window, 'scale-connections')
+    window.close_details()
     window.signals.search.setText('c07')
     camera.window(window, 'scale-search')
     window.signals.search.setText('')
@@ -366,10 +657,9 @@ def readme_picture(window, temp, path):
     seed_fault(folder / 'codegen', 'r02/C02_autosar_rtw/C02.c', '    (void)Rte_Write_Next_Level(level);',
                '    if ((runs > 120U) && (runs < 160U)) {\n        level++;\n    }\n'
                '    (void)Rte_Write_Next_Level(level);')
-    window.act_compare.setChecked(False)
+    window.comparing = False
     window.open_project(folder / 'project.json')
     run(window, 'FAIL')
-    window.go_to_first()
     window.resize(1280, 800)
     window._size_docks()
     settle()
@@ -403,6 +693,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='sil-shot-', ignore_cleanup_errors=True) as folder:
         temp = Path(folder).resolve()
         os.environ['ASW_SIL_STUDIO_HOME'] = str(temp / 'home')
+        # New projects of the pictures do not go to the Documents folder of the user.
+        os.environ['ASW_SIL_STUDIO_DOCUMENTS'] = str(temp / 'Documents')
+        from PySide6.QtGui import QCursor
         from PySide6.QtWidgets import QApplication
         from studio.app import apply_style, dispose
         from studio.mainwindow import MainWindow
@@ -410,6 +703,8 @@ def main():
         application = QApplication.instance() or QApplication(['shots'])
         apply_style(application)
         camera = Camera(options.out.resolve(), sizes)
+        # Offscreen, the pointer would rest on the first button and show it as hovered.
+        QCursor.setPos(700, 700)
         window = MainWindow()
         window.message = lambda text, *_: print('message:', text)
         window.show()
@@ -418,13 +713,13 @@ def main():
             dispose(window)
             return
         camera.window(window, 'start')
-        project = None
         sample = options.sample and options.sample.resolve()
         if sample:
-            project = sample_pictures(window, camera, sample, temp, options)
-        dialog_pictures(window, camera, sample, temp, project)
+            sample_pictures(window, camera, sample, temp, options)
+        dialog_pictures(window, camera, sample, temp)
         if options.components:
             scale_pictures(window, camera, temp, options.components, options.ticks)
+        screen_pictures(window, camera, temp)
         dispose(window)
 
 

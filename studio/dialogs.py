@@ -1,24 +1,45 @@
 """New project, new log scenario, settings of a run and help."""
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import tempfile
+from uuid import uuid4
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIntValidator
+from PySide6.QtCore import QStandardPaths, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QIntValidator
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-                               QPushButton, QStackedWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
+                               QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton,
                                QVBoxLayout, QWidget)
 
+from studio.icons import icon
 from studio.runner import EngineProcess
-from studio.session import RunSettings, error_summary
+from studio.session import (DOCUMENTS_VARIABLE, PROJECTS_FOLDER, RunSettings, error_locations, error_summary,
+                            find_file, inside, propose_project, propose_scenario_name)
 from studio.values import fill, table
+from studio.verdict import ElidedLabel
 
 
 ORDER_NOTE = ('<b>The order matters.</b> In each tick the runnables run from top to bottom: a wrong order delays a '
               'value by one tick or computes with an old one. Lines marked <b>proposal</b> are only a guess of the '
               'tool; check them against your scheduler. Init events always run before periodic ones.')
+
+
+def documents_folder():
+    """The Documents folder of the user, which may be redirected to OneDrive or a network drive."""
+    chosen = os.environ.get(DOCUMENTS_VARIABLE)
+    if chosen:
+        return Path(chosen)
+    found = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+    return Path(found) if found else Path.home() / 'Documents'
+
+
+def quiet_button(text):
+    """A button that Enter does not press, so that Enter stays with the default button."""
+    button = QPushButton(text)
+    button.setAutoDefault(False)
+    return button
 
 
 class Dialog(QDialog):
@@ -45,85 +66,197 @@ class Dialog(QDialog):
         return row
 
 
-class NewProjectDialog(Dialog):
-    """Create a project from a codegen root with --create-project, then check the proposed schedule."""
-
-    finished_step = Signal()
+class Pages(QWidget):
+    """One of several pages. Unlike QStackedWidget it asks for the room of the shown page alone."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._pages, self._current = [], 0
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+    def addWidget(self, page):
+        self.layout().addWidget(page)
+        page.setVisible(not self._pages)
+        self._pages.append(page)
+
+    def currentIndex(self):
+        return self._current
+
+    def setCurrentIndex(self, index):
+        self._current = index
+        for position, page in enumerate(self._pages):
+            page.setVisible(position == index)
+
+
+class NewProjectDialog(Dialog):
+    """Create a project from a codegen root with --create-project, then confirm the order of the runnables."""
+
+    finished_step = Signal()
+    WIDTH, ORDER_SIZE = 760, (960, 560)
+
+    def __init__(self, parent=None, root=None):
+        super().__init__(parent)
         self.setWindowTitle('New project')
-        self.resize(860, 520)
-        self.created = None
-        self.report = None
+        self.created, self.report, self.entries = None, None, []
         self.engine = EngineProcess(self)
         self.engine.finished.connect(self._finished)
-        self._task = None
-        self._temp = None
+        self._task, self._temp, self._read_root, self._focused = None, None, None, False
+        # The file to write: proposed below Documents, or chosen, then possibly into a folder that was there.
+        self.place, self._chosen, self._into_existing = None, False, False
+        # What this dialog has made and may therefore remove: folders, the draft that the command line writes, and the
+        # content of the project file as it was written here.
+        self._made, self._draft, self._written = [], None, None
+        self.path, self._location = None, None
+        # The folders that were made for the written project; they go when it moves to another place.
+        self._own_folders = []
 
-        self.root = QLineEdit()
-        self.root.setPlaceholderText('Folder that holds the composition ARXML and the *_autosar_rtw folders')
-        self.root.editingFinished.connect(self.read_compositions)
-        self.compositions = QComboBox()
-        self.file = QLineEdit()
-        self.file.setPlaceholderText('New project file, for example D:/tests/my_system/project.json')
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        first = QWidget()
-        form = QFormLayout(first)
-        form.addRow('Codegen root', self.path_row(self.root, self._browse_root))
-        form.addRow('Composition', self.compositions)
-        form.addRow('Project file', self.path_row(self.file, self._browse_file))
-        note = QLabel('Nothing is written into the codegen folders. The folder of the project file must exist, and '
-                      'an existing file is never replaced.')
-        note.setWordWrap(True)
-        form.addRow(note)
-        form.addRow(self.status)
-
-        second = QWidget()
-        layout = QVBoxLayout(second)
-        layout.setContentsMargins(0, 0, 0, 0)
-        order_note = QLabel(ORDER_NOTE)
-        order_note.setWordWrap(True)
-        layout.addWidget(order_note)
-        self.schedule = table(('Order', 'Component', 'Event', 'ms', 'Why'), stretch=4)
-        layout.addWidget(self.schedule, 1)
-        buttons = QHBoxLayout()
-        self.up = QPushButton('Move up')
-        self.up.clicked.connect(lambda: self.move(-1))
-        self.down = QPushButton('Move down')
-        self.down.clicked.connect(lambda: self.move(1))
-        for button in (self.up, self.down):
-            button.setAutoDefault(False)
-            buttons.addWidget(button)
-        self.warning = QLabel()
-        self.warning.setStyleSheet('color: #a3201a;')
-        self.warning.setWordWrap(True)
-        buttons.addWidget(self.warning, 1)
-        layout.addLayout(buttons)
-        self.answers = QLabel()
-        self.answers.setWordWrap(True)
-        layout.addWidget(self.answers)
-
-        self.pages = QStackedWidget()
-        self.pages.addWidget(first)
-        self.pages.addWidget(second)
+        self.pages = Pages()
+        self.pages.addWidget(self._first_page())
+        self.pages.addWidget(self._order_page())
         self.buttons = QDialogButtonBox()
         self.action = self.buttons.addButton('Create', QDialogButtonBox.ButtonRole.AcceptRole)
         self.cancel = self.buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         self.action.clicked.connect(self._next)
+        self.action.setDefault(True)
         self.cancel.clicked.connect(self.reject)
-        outer = QVBoxLayout(self)
-        outer.addWidget(self.pages, 1)
-        outer.addWidget(self.buttons)
-        self.entries = []
+        self.cancel.setAutoDefault(False)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.pages, 1)
+        layout.addWidget(self.buttons)
+        self._show_page(0)
+        self._update()
+        if root is not None:
+            self.root.setText(str(root))
+            self.read_compositions()
+
+    def _first_page(self):
+        self.root = QLineEdit()
+        self.root.setPlaceholderText('Folder that holds the composition ARXML and the *_autosar_rtw folders')
+        self.root.editingFinished.connect(self.read_compositions)
+        self.compositions = QComboBox()
+        self.compositions.setPlaceholderText('Choose a composition')
+        self.compositions.currentIndexChanged.connect(lambda _: self._composition_changed())
+        self.place_line = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
+        self.change_button = quiet_button('Change...')
+        self.change_button.clicked.connect(self.choose_place)
+        place = QHBoxLayout()
+        place.addWidget(self.place_line, 1)
+        place.addWidget(self.change_button)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setMaximumHeight(8)
+        self.progress.hide()
+        self.error = QPlainTextEdit()
+        self.error.setReadOnly(True)
+        self.error.setTabChangesFocus(True)
+        self.error.setMinimumHeight(130)
+        self.error.hide()
+        self.open_button = quiet_button('Open file')
+        self.open_button.clicked.connect(self.open_error)
+        self.open_button.hide()
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        form = QFormLayout()
+        form.addRow('Codegen root', self.path_row(self.root, self._browse_root))
+        form.addRow('Composition', self.compositions)
+        form.addRow('Project file', place)
+        layout.addLayout(form)
+        layout.addWidget(self.status)
+        layout.addWidget(self.progress)
+        layout.addWidget(self.error, 1)
+        row = QHBoxLayout()
+        row.addWidget(self.open_button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        note = QLabel('Nothing is written into the codegen folders, and an existing file is never replaced.')
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        return page
+
+    def _order_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        order_note = QLabel(ORDER_NOTE)
+        order_note.setWordWrap(True)
+        layout.addWidget(order_note)
+        self.count_label = QLabel()
+        self.count_label.setWordWrap(True)
+        font = self.count_label.font()
+        font.setBold(True)
+        self.count_label.setFont(font)
+        layout.addWidget(self.count_label)
+        self.schedule = table(('Order', 'Component', 'Event', 'ms', 'Why'), stretch=1)
+        self.schedule.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.schedule.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.schedule.setTabKeyNavigation(False)
+        layout.addWidget(self.schedule, 1)
+        row = QHBoxLayout()
+        self.up = quiet_button('Move up')
+        self.up.clicked.connect(lambda: self.move(-1))
+        self.down = quiet_button('Move down')
+        self.down.clicked.connect(lambda: self.move(1))
+        for button in (self.up, self.down):
+            row.addWidget(button)
+        self.warning = QLabel()
+        self.warning.setStyleSheet('color: #a3201a;')
+        self.warning.setWordWrap(True)
+        row.addWidget(self.warning, 1)
+        layout.addLayout(row)
+        self.answers = QLabel()
+        self.answers.setWordWrap(True)
+        self.answers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row = QHBoxLayout()
+        row.addWidget(self.answers, 1)
+        self.move_button = quiet_button('Change place...')
+        self.move_button.setToolTip('Move the project file to another folder; the order stays as it is here')
+        self.move_button.clicked.connect(self.move_project)
+        row.addWidget(self.move_button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(row)
+        return page
+
+    def _show_page(self, index):
+        """Each page has its own size, so that neither leaves an empty part of the dialog."""
+        self.pages.setCurrentIndex(index)
+        if index:
+            self.resize(*self.ORDER_SIZE)
+        else:
+            self._fit()
+
+    def _fit(self):
+        if self.pages.currentIndex() == 0:
+            self.layout().activate()
+            self.resize(self.WIDTH, self.sizeHint().height())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._focused:
+            self._focused = True
+            self._first_focus()
+
+    def _first_focus(self):
+        """To the first thing that needs an answer."""
+        if self.pages.currentIndex() == 1:
+            self.action.setFocus()
+        elif self.compositions.count() > 1 and self.compositions.currentIndex() < 0:
+            self.compositions.setFocus()
+        elif self.action.isEnabled():
+            self.action.setFocus()
+        else:
+            self.root.setFocus()
 
     def done(self, result):
         if self.engine.running:
-            self.engine.stop()
-            self.engine.process and self.engine.process.waitForFinished(10000)
+            self._stop()
         super().done(result)
+
+    # -- what is asked ----------------------------------------------------------------
 
     def _browse_root(self):
         folder = self.ask_folder('Codegen root', self.root.text())
@@ -131,78 +264,322 @@ class NewProjectDialog(Dialog):
             self.root.setText(folder)
             self.read_compositions()
 
-    def _browse_file(self):
-        start = self.file.text() or str(Path(self.root.text() or '.').parent / 'project.json')
-        path = self.ask_save('New project file', start, 'Project files (*.json)')
-        if path:
-            self.file.setText(path)
+    def _composition(self):
+        return self.compositions.currentText() if self.compositions.currentIndex() >= 0 else ''
 
-    def _start(self, task, arguments):
+    def _composition_changed(self):
+        self._propose()
+        self._update()
+
+    def _propose(self):
+        """The place for the composition, unless the user has chosen one."""
+        if self._chosen:
+            return
+        self.place = None
+        if self._composition():
+            proposal = propose_project(documents_folder(), self._composition())
+            if inside(proposal, self.root.text().strip()):
+                self.status.setText('The Documents folder lies inside the codegen root, where nothing is written. '
+                                    'Choose a place with Change.')
+            else:
+                self.place = proposal
+
+    def _update(self):
+        if self.place is not None:
+            self.place_line.set_text(str(self.place))
+        else:
+            self.place_line.set_text('Choose a place with Change' if self._composition()
+                                     else 'Proposed when the composition is known')
+        idle = not self.engine.running
+        for widget in (self.root, self.compositions):
+            widget.setEnabled(idle)
+        if self.pages.currentIndex() == 0:
+            self.action.setEnabled(idle and bool(self._composition()) and self.place is not None)
+
+    def choose_place(self):
+        """Ask for another place; a running creation is stopped for it and starts again with the answer."""
+        creating = self._task == 'create'
+        if creating:
+            self._stop()
+            self._update()
+        path = self._ask_place(self.place or documents_folder() / PROJECTS_FOLDER / 'project.json')
+        if path is None:
+            if creating:
+                self.status.setText('Stopped; nothing was written. Press Create to write the project.')
+        else:
+            self.place, self._chosen, self._into_existing = path, True, path.parent.is_dir()
+            self.status.clear()
+            self._update()
+            if creating:
+                self.create_project()
+        self._update()
+
+    def _ask_place(self, start):
+        """A new file outside the codegen root, or None after a cancel or a place that cannot be used."""
+        folder = next((parent for parent in start.parents if parent.is_dir()), start.parent)
+        answer = self.ask_save('New project file', str(folder / start.name), 'Project files (*.json)')
+        if not answer:
+            return None
+        path = Path(answer)
+        if path.suffix.lower() != '.json':
+            path = path.with_name(path.name + '.json')
+        root = self.root.text().strip()
+        if root and inside(path, root):
+            self.message('The project cannot be written inside the codegen root, because nothing is written into '
+                         'the codegen folders. Choose a place outside it.')
+        elif path.exists():
+            self.message(f'{path} exists already and is never replaced; choose another name.')
+        else:
+            return path.resolve()
+        return None
+
+    def move_project(self):
+        """Move the project that this dialog has just written; only its root depends on the place."""
+        from sil_project import relative_root
+
+        path = self._ask_place(self.path)
+        if path is None:
+            return
+        try:
+            if not self._unchanged():
+                self.message(f'{self.path} was changed outside this dialog and stays where it is.')
+                return
+            project = json.loads(self.path.read_text(encoding='utf-8'))
+            project['root'] = relative_root(Path(self.root.text().strip()).resolve(), path.parent)
+            written = self._create_file(path, (json.dumps(project, indent=2) + '\n').replace('\n', os.linesep)
+                                        .encode('utf-8'))
+        except (OSError, ValueError) as exc:
+            self.message(f'Cannot write the project to {path}: {exc}')
+            return
+        try:
+            self.path.unlink()
+            for folder in self._own_folders:
+                folder.rmdir()
+        except OSError:
+            # The folder holds something else by now, or the old file is in use; the new project is complete.
+            pass
+        self.path = self.place = self.created = path
+        self._own_folders, self._written = [], written
+        self._show_place()
+
+    def _unchanged(self):
+        """Whether the project file still holds what this dialog wrote."""
+        return self.path.read_bytes() == self._written
+
+    def _create_file(self, path, data):
+        """Write a file that is not there yet, never replacing one; a half written one is removed again."""
+        stream = path.open('xb')
+        try:
+            with stream:
+                stream.write(data)
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
+        return data
+
+    # -- the engine -------------------------------------------------------------------
+
+    def _start(self, task, arguments, status):
         self._task = task
-        self.action.setEnabled(False)
-        self.status.setText('Reading the ARXML...')
+        self._hide_error()
+        self.status.setText(status)
+        self.progress.show()
         self.engine.start(arguments)
+        self._update()
+        self._fit()
+
+    def _stop(self):
+        """End a running engine without reading anything from it, and take back the folders made for it."""
+        task, self._task = self._task, None
+        self.engine.blockSignals(True)
+        self.engine.stop()
+        self.engine.process and self.engine.process.waitForFinished(10000)
+        self.engine.blockSignals(False)
+        self.progress.hide()
+        if task == 'create':
+            self._clean_up()
+        elif task == 'list':
+            self._read_root = None
+
+    def _clean_up(self):
+        if self._temp is not None:
+            self._temp.cleanup()
+            self._temp = None
+        if self._draft is not None:
+            try:
+                self._draft.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._draft = None
+        # The deepest first; a folder that holds something stays.
+        for folder in self._made:
+            try:
+                folder.rmdir()
+            except OSError:
+                break
+        self._made = []
 
     def read_compositions(self):
         root = self.root.text().strip()
-        if not root or self.engine.running or getattr(self, '_read_root', None) == root:
+        if not root or self.engine.running or self._read_root == root:
             return
         self._read_root = root
         self.compositions.clear()
-        self._start('list', ['--list-compositions', '--root', Path(root)])
+        self._start('list', ['--list-compositions', '--root', Path(root)], 'Reading the ARXML...')
 
     def _next(self):
         if self.pages.currentIndex() == 1:
             self._save_order()
+        elif self._read_root != self.root.text().strip():
+            self.read_compositions()
+        else:
+            self.create_project()
+
+    def create_project(self):
+        root, composition = self.root.text().strip(), self._composition()
+        if self.engine.running or not (root and composition and self.place):
             return
-        root, path = self.root.text().strip(), self.file.text().strip()
-        if not root or not path:
-            self.status.setText('Choose the codegen root and the name of the project file.')
+        if inside(self.place, root):
+            self.message('The project cannot be written inside the codegen root. Choose a place outside it.')
             return
-        if self.engine.running:
+        if self.place.exists():
+            if self._chosen:
+                self.message(f'{self.place} exists already and is never replaced; choose another name.')
+                return
+            self._propose()
+        try:
+            if not self._reserve():
+                return
+        except OSError as exc:
+            folder = self.place.parent
+            self._clean_up()
+            self.status.setText(f'Cannot create the folder {folder}: {exc}. Choose a place with Change.')
             return
-        path = Path(path)
-        if path.suffix.lower() != '.json':
-            path = path.with_name(path.name + '.json')
-        self.path = path.resolve()
+        self.path = self.place
+        # The command line writes under a name of this run; the file gets its name once it is complete.
+        self._draft = self.path.parent / f'.new-{uuid4().hex}.json'
         self._temp = tempfile.TemporaryDirectory(prefix='asw-sil-new-')
-        arguments = ['--create-project', self.path, '--root', Path(root), '--report',
-                     Path(self._temp.name) / 'report.json']
-        if self.compositions.currentText():
-            arguments += ['--composition', self.compositions.currentText()]
-        self._start('create', arguments)
+        self._start('create', ['--create-project', self._draft, '--root', Path(root), '--composition', composition,
+                               '--report', Path(self._temp.name) / 'report.json'], 'Creating the project...')
+
+    def _reserve(self):
+        """Make the folder of the place; only what is made here is removed again. A proposed folder has to be new: if
+        someone else has made it meanwhile, the next name is proposed."""
+        while self.place is not None:
+            folder, taken = self.place.parent, False
+            self._made = []
+            for part in [*(parent for parent in reversed(folder.parents) if not parent.exists()), folder]:
+                try:
+                    part.mkdir()
+                    self._made.insert(0, part)
+                except FileExistsError:
+                    taken = part == folder
+            if not taken or (self._chosen and self._into_existing):
+                return True
+            self._clean_up()
+            if self._chosen:
+                self.message(f'The folder {folder} was created meanwhile. Choose the place again with Change.')
+                return False
+            self._propose()
+            self._update()
+        return False
 
     def _finished(self, code, stopped):
         task, self._task = self._task, None
-        self.action.setEnabled(True)
+        self.progress.hide()
         output = self.engine.output_text()
+        if task == 'create':
+            # A message about the project means the file under its own name, not the draft.
+            output = output.replace(self._draft.name, self.path.name)
         if code != 0 or stopped:
-            headline, lines = error_summary(output)
-            self.status.setText('\n'.join([headline, *lines[1:12]]))
             if task == 'list':
                 self._read_root = None
-        elif task == 'list':
-            self.compositions.addItems([line.strip() for line in output.splitlines() if line.startswith('/')])
-            count = self.compositions.count()
-            self.status.setText('' if count == 1 else f'{count} compositions; check which one you want.')
-        else:
-            try:
-                self.report = json.loads((Path(self._temp.name) / 'report.json').read_text(encoding='utf-8'))
-            except (OSError, ValueError) as exc:
-                self.status.setText(f'The project was written, but its report cannot be read: {exc}')
             else:
-                self._show_schedule()
-            self.created = self.path
-        if task == 'create' and self._temp is not None:
-            self._temp.cleanup()
-            self._temp = None
+                self._clean_up()
+            self._show_error(output, 'The ARXML cannot be read.' if task == 'list' else
+                             'The project was not created.')
+        elif task == 'list':
+            self._take(output)
+        else:
+            self._publish()
+        self._update()
+        self._fit()
+        # Only now are the widgets enabled again and able to take the focus.
+        if not self.engine.running:
+            self._first_focus()
         self.finished_step.emit()
+
+    def _publish(self):
+        """Give the finished draft the name of the project, then show its order."""
+        try:
+            self._written = self._create_file(self.path, self._draft.read_bytes())
+        except FileExistsError:
+            self._clean_up()
+            self.status.setText(f'{self.path} was written by someone else meanwhile and is never replaced. Choose a '
+                                'place with Change.')
+            return
+        except OSError as exc:
+            self._clean_up()
+            self.status.setText(f'Cannot write {self.path}: {exc}. Choose a place with Change.')
+            return
+        self._own_folders, self._made = self._made, []
+        try:
+            self.report = json.loads((Path(self._temp.name) / 'report.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            self.status.setText(f'The project was written to {self.path}, but its report cannot be read: {exc}')
+        else:
+            self._show_schedule()
+        self.created = self.path
+        self._clean_up()
+
+    def _take(self, output):
+        """The compositions that were listed; a single one needs no answer, so its project is created at once."""
+        names = [line.strip() for line in output.splitlines() if line.startswith('/')]
+        self.status.clear()
+        self.compositions.blockSignals(True)
+        self.compositions.addItems(names)
+        self.compositions.setCurrentIndex(0 if len(names) == 1 else -1)
+        self.compositions.blockSignals(False)
+        if len(names) > 1:
+            self.status.setText(f'{len(names)} compositions were found. Choose the one to test.')
+        self._composition_changed()
+        if len(names) == 1:
+            self.create_project()
+
+    # -- errors -----------------------------------------------------------------------
+
+    def _show_error(self, output, summary):
+        headline, lines = error_summary(output)
+        self.status.setText(summary)
+        self.error.setPlainText('\n'.join(dict.fromkeys([headline, *lines[:12]])))
+        self.error.show()
+        locations = error_locations(lines) or error_locations([headline])
+        file = find_file(locations[0].file, self.root.text().strip() or '.') if locations else None
+        self._location = replace(locations[0], file=str(file)) if file else None
+        self.open_button.setVisible(self._location is not None and hasattr(self.parent(), 'open_location'))
+
+    def _hide_error(self):
+        self.error.hide()
+        self.open_button.hide()
+        self._location = None
+
+    def open_error(self):
+        self.parent().open_location(self._location)
+
+    # -- the order --------------------------------------------------------------------
 
     def _show_schedule(self):
         self.entries = list(self.report['schedule'])
-        self.pages.setCurrentIndex(1)
-        self.action.setText('Save order and open')
+        self.status.clear()
+        self.action.setText('Use this order')
+        self.action.setEnabled(True)
         self.cancel.setText('Close')
+        self._show_place()
+        self._fill_schedule(None)
+        self._show_page(1)
+        self.action.setFocus()
+
+    def _show_place(self):
         lines = [f'Project written: {self.path}']
         if self.report['responses']:
             lines.append('Answered with status 0, because unconnected and without data: '
@@ -211,21 +588,30 @@ class NewProjectDialog(Dialog):
             lines.append('Still need a response (add "responses" to the project, or out. and status. columns): '
                          + ', '.join(name for name, _ in self.report['missing']))
         self.answers.setText('\n'.join(lines))
-        self._fill_schedule(None)
 
     def _fill_schedule(self, selected):
         self.schedule.setRowCount(len(self.entries))
+        proposals = 0
         for row, entry in enumerate(self.entries):
             proposal = entry['reason'].startswith('proposal')
+            proposals += proposal
             color = QColor('#fdefc3') if proposal else None
             period = 'init' if entry['period_ms'] is None else str(entry['period_ms'])
-            for column, text in enumerate((str(row), entry['instance'], entry['event'], period, entry['reason'])):
-                fill(self.schedule, row, column, text, color=color)
+            why = f'Proposal{entry["reason"].removeprefix("proposal")}' if proposal else entry['reason']
+            for column, text in enumerate((str(row), entry['instance'], entry['event'], period, why)):
+                item = fill(self.schedule, row, column, text, color=color)
+                if column == 4:
+                    item.setIcon(icon('unchecked', '#6e4a00') if proposal else QIcon())
         if selected is not None:
             self.schedule.selectRow(selected)
         else:
             self.schedule.clearSelection()
             self.schedule.setCurrentCell(-1, -1)
+        total = len(self.entries)
+        self.count_label.setText(
+            f'{proposals} of {total} lines {"is" if proposals == 1 else "are"} only a proposal: check '
+            f'{"it" if proposals == 1 else "them"} against your scheduler.' if proposals
+            else f'None of the {total} lines is only a proposal.')
         self.warning.setText('; '.join(self.broken_constraints()))
 
     def broken_constraints(self):
@@ -256,11 +642,15 @@ class NewProjectDialog(Dialog):
     def _save_order(self):
         order = {(entry['instance'], entry['event']): position for position, entry in enumerate(self.entries)}
         try:
+            if not self._unchanged():
+                self.message(f'{self.path} was changed outside this dialog; the order is not written into it.')
+                return
             project = json.loads(self.path.read_text(encoding='utf-8'))
             for entry in project['schedule']:
                 entry['order'] = order[entry['instance'], entry['event']]
             project['schedule'].sort(key=lambda entry: entry['order'])
             self.path.write_text(json.dumps(project, indent=2) + '\n', encoding='utf-8')
+            self._written = self.path.read_bytes()
         except (OSError, ValueError, KeyError) as exc:
             self.message(f'Cannot save the order: {exc}')
             return
@@ -268,33 +658,65 @@ class NewProjectDialog(Dialog):
 
 
 class LogScenarioDialog(Dialog):
-    """Write the JSON of a log scenario next to the project."""
+    """Write the JSON of a log scenario next to the project. What an earlier one used is taken over and summed up in
+    one line; Change shows everything."""
 
-    def __init__(self, project, parent=None):
+    WIDTH = 720
+
+    def __init__(self, project, parent=None, log=None, inputs=None):
         super().__init__(parent)
         self.setWindowTitle('New log scenario')
-        self.resize(760, 460)
         self.project = Path(project)
-        self.created = None
+        self.created, self._suggested, self._focused = None, '', False
+        # The files that were taken over; one that is missing has to be replaced first.
+        self._remembered = set()
         self.log, self.definitions, self.name = QLineEdit(), QLineEdit(), QLineEdit()
+        self.log.setPlaceholderText('The BLF log to replay')
         self.log.textChanged.connect(self._suggest_name)
-        self._suggested = ''
+        self._build()
+        if inputs:
+            for path, channel in inputs['dbc']:
+                self.add_dbc(path, channel)
+            self.definitions.setText(inputs['signals'])
+            self.warmup.setText(inputs['warmup'])
+            self._remembered = {path for path, _ in inputs['dbc']} | {inputs['signals']}
+        self.definitions.textChanged.connect(lambda _: self._check_missing())
+        self.dbc.itemChanged.connect(lambda _: self._check_missing())
+        if log is not None:
+            self.log.setText(str(log))
+        self.full = True
+        self._set_full(not inputs)
+
+    def _build(self):
+        self.summary = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
+        self.change_button = quiet_button('Change...')
+        self.change_button.clicked.connect(self._change)
+        summary = QHBoxLayout()
+        summary.addWidget(self.summary, 1)
+        summary.addWidget(self.change_button)
+        self.missing = QLabel()
+        self.missing.setWordWrap(True)
+        self.missing.setStyleSheet('color: #a3201a; font-weight: 600;')
         self.dbc = QTableWidget(0, 2)
         self.dbc.setHorizontalHeaderLabels(['DBC file', 'Channel (empty: all)'])
         self.dbc.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.dbc.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.dbc.verticalHeader().setVisible(False)
         self.dbc.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        add, remove = QPushButton('Add DBC...'), QPushButton('Remove')
-        for button in (add, remove):
-            button.setAutoDefault(False)
-        add.clicked.connect(self._browse_dbc)
-        remove.clicked.connect(lambda: self.dbc.removeRow(self.dbc.currentRow()))
+        self.dbc.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        # Wrapping would cut a path at its end instead of in the middle.
+        self.dbc.setWordWrap(False)
+        self.dbc.setTabKeyNavigation(False)
+        self.dbc.setMinimumHeight(96)
+        self.dbc.setMaximumHeight(130)
+        self.add_button, self.remove_button = quiet_button('Add DBC...'), quiet_button('Remove')
+        self.add_button.clicked.connect(self._browse_dbc)
+        self.remove_button.clicked.connect(self._remove_dbc)
         dbc_box = QVBoxLayout()
         dbc_box.addWidget(self.dbc)
         row = QHBoxLayout()
-        row.addWidget(add)
-        row.addWidget(remove)
+        row.addWidget(self.add_button)
+        row.addWidget(self.remove_button)
         row.addStretch(1)
         dbc_box.addLayout(row)
         self.start, self.duration, self.warmup = QLineEdit(), QLineEdit(), QLineEdit()
@@ -302,27 +724,90 @@ class LogScenarioDialog(Dialog):
                            (self.warmup, 'no warm-up')):
             edit.setValidator(QIntValidator(0, 2147483647, self))
             edit.setPlaceholderText(hint)
-        form = QFormLayout()
+        self.more_button = QToolButton()
+        self.more_button.setText('More: start and duration')
+        self.more_button.setCheckable(True)
+        self.more_button.setAutoRaise(True)
+        self.more_button.setArrowType(Qt.ArrowType.RightArrow)
+        self.more_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.more_button.toggled.connect(self._show_more)
+
+        self.form = form = QFormLayout()
         form.addRow('CAN log (BLF)', self.path_row(self.log, lambda: self._browse(
             self.log, 'CAN log', 'BLF logs (*.blf)')))
-        form.addRow('DBC files', dbc_box)
-        form.addRow('Signal definitions', self.path_row(self.definitions, lambda: self._browse(
+        rows = {}
+
+        def add(key, label, content):
+            rows[key] = form.rowCount()
+            form.addRow(label, content)
+
+        add('summary', 'Inputs', summary)
+        add('missing', '', self.missing)
+        add('dbc', 'DBC files', dbc_box)
+        add('definitions', 'Signal definitions', self.path_row(self.definitions, lambda: self._browse(
             self.definitions, 'Signal definitions of CAN Toolbox',
             'Definitions (*.xlsx *.csv *.yaml *.yml *.json *.txt)')))
-        form.addRow('Start, ms', self.start)
-        form.addRow('Duration, ms', self.duration)
-        form.addRow('Warm-up, ms', self.warmup)
-        form.addRow('Scenario name', self.name)
+        add('warmup', 'Warm-up, ms', self.warmup)
+        add('name', 'Scenario name', self.name)
+        add('more', '', self.more_button)
+        add('start', 'Start, ms', self.start)
+        add('duration', 'Duration, ms', self.duration)
+        self.rows = rows
         note = QLabel('The scenario file is written next to the project. Logged ECU outputs are shown, never judged: '
                       'without a baseline the run ends as NOT CHECKED.')
         note.setWordWrap(True)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.create_button = buttons.addButton('Create scenario', QDialogButtonBox.ButtonRole.AcceptRole)
+        self.create_button.setDefault(True)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setAutoDefault(False)
         buttons.accepted.connect(self.create)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(note)
         layout.addWidget(buttons)
+
+    def _set_full(self, full):
+        """Everything to be filled in, or one line for what was taken over."""
+        self.full = full
+        self.form.setRowVisible(self.rows['summary'], not full)
+        for row in ('dbc', 'definitions', 'warmup'):
+            self.form.setRowVisible(self.rows[row], full)
+        self._show_more(self.more_button.isChecked())
+        self._check_missing()
+
+    def _show_more(self, shown):
+        self.more_button.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
+        for row in ('start', 'duration'):
+            self.form.setRowVisible(self.rows[row], shown)
+        self._fit()
+
+    def _fit(self):
+        self.layout().activate()
+        self.resize(self.WIDTH, self.sizeHint().height())
+
+    def _change(self):
+        self._set_full(True)
+        self.add_button.setFocus()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._focused:
+            self._focused = True
+            self._first_focus()
+
+    def _first_focus(self):
+        """To the first thing that needs an answer."""
+        if not self.log.text():
+            self.log.setFocus()
+        elif self._missing_files():
+            (self.add_button if self.full else self.change_button).setFocus()
+        elif self.full and not self.dbc.rowCount():
+            self.add_button.setFocus()
+        elif self.full and not self.definitions.text():
+            self.definitions.setFocus()
+        else:
+            self.create_button.setFocus()
 
     def _browse(self, edit, title, filters):
         path = self.ask_file(title, edit.text() or str(self.project.parent), f'{filters};;All files (*)')
@@ -337,13 +822,61 @@ class LogScenarioDialog(Dialog):
     def add_dbc(self, path, channel=''):
         row = self.dbc.rowCount()
         self.dbc.insertRow(row)
-        self.dbc.setItem(row, 0, QTableWidgetItem(str(path)))
+        file = QTableWidgetItem(str(path))
         item = QTableWidgetItem(channel)
         item.setForeground(QBrush(QColor('#191919')))
+        self.dbc.setItem(row, 0, file)
         self.dbc.setItem(row, 1, item)
+        self._check_missing()
+
+    def _remove_dbc(self):
+        self.dbc.removeRow(self.dbc.currentRow())
+        self._check_missing()
+
+    def _dbc_rows(self):
+        """(file, channel) of every filled row of the table."""
+        rows = []
+        for row in range(self.dbc.rowCount()):
+            file, channel = self.dbc.item(row, 0), self.dbc.item(row, 1)
+            if file is not None and channel is not None:
+                rows.append((file.text().strip(), channel.text().strip()))
+        return rows
+
+    def _missing_files(self):
+        """The files that were taken over, are still asked for and are not there."""
+        used = [*(file for file, _ in self._dbc_rows()), self.definitions.text().strip()]
+        return [path for path in used if path in self._remembered and not Path(path).is_file()]
+
+    def _check_missing(self):
+        missing = self._missing_files()
+        self.dbc.blockSignals(True)
+        for row in range(self.dbc.rowCount()):
+            item = self.dbc.item(row, 0)
+            if item is not None:
+                gone = item.text().strip() in missing
+                item.setIcon(icon('unchecked', '#a3201a') if gone else QIcon())
+                item.setToolTip(f'Missing: {item.text()}' if gone else item.text())
+        self.dbc.blockSignals(False)
+        if missing:
+            advice = 'replace it' if self.full else 'replace it with Change'
+            self.missing.setText(f'Missing: {", ".join(Path(path).name for path in missing)}; {advice}.')
+            self.missing.setToolTip('\n'.join(missing))
+        self.create_button.setEnabled(not missing)
+        if 'missing' in getattr(self, 'rows', {}):
+            self.form.setRowVisible(self.rows['missing'], bool(missing))
+        self._show_summary()
+        self._fit()
+
+    def _show_summary(self):
+        rows, definitions = self._dbc_rows(), self.definitions.text().strip()
+        files = ', '.join(Path(file).name + (f' (channel {channel})' if channel else '') for file, channel in rows)
+        warmup = self.warmup.text().strip()
+        self.summary.set_text(f'{files}; {Path(definitions).name}; '
+                              f'{f"warm-up {warmup} ms" if warmup else "no warm-up"}')
+        self.summary.setToolTip('\n'.join([*(file for file, _ in rows), definitions]))
 
     def _suggest_name(self, text):
-        suggestion = Path(text).stem if text else ''
+        suggestion = propose_scenario_name(self.project.parent, Path(text).stem) if text else ''
         if self.name.text() in ('', self._suggested):
             self.name.setText(suggestion)
         self._suggested = suggestion
@@ -357,12 +890,19 @@ class LogScenarioDialog(Dialog):
         except ValueError:
             return path.as_posix()
 
+    def inputs(self):
+        """What a later log scenario of the project takes over, with full paths."""
+        def full(name):
+            return str((self.project.parent / name).resolve())
+
+        return {'dbc': [[full(file), channel] for file, channel in self._dbc_rows()],
+                'signals': full(self.definitions.text().strip()), 'warmup': self.warmup.text().strip()}
+
     def description(self):
         """The content of the scenario file."""
         dbc = []
-        for row in range(self.dbc.rowCount()):
-            file = self._relative(self.dbc.item(row, 0).text().strip())
-            channel = self.dbc.item(row, 1).text().strip()
+        for file, channel in self._dbc_rows():
+            file = self._relative(file)
             if not channel:
                 dbc.append(file)
             elif channel.isascii() and channel.isdigit() and int(channel) > 0:
@@ -381,6 +921,9 @@ class LogScenarioDialog(Dialog):
     def create(self):
         name = self.name.text().strip()
         try:
+            missing = self._missing_files()
+            if missing:
+                raise ValueError(f'Missing: {", ".join(missing)}')
             spec = self.description()
             if not name or Path(name).name != name:
                 raise ValueError('Give the scenario a file name without folders.')
@@ -433,63 +976,56 @@ class RunSettingsDialog(Dialog):
                            [line.strip() for line in self.cflags.toPlainText().splitlines() if line.strip()])
 
 
+# Bold names are those of buttons and entries of the window; a test holds them and the shortcuts against it.
 HELP = """
-<h2>What the verdicts mean</h2>
-<table cellpadding="4">
-<tr><td><b>PASS</b></td><td>The scenario has expected values and all of them match after the warm-up.</td></tr>
-<tr><td><b>UNCHANGED</b></td><td>The outputs are the same as in the baseline. That does not prove that they are
-correct: the baseline may hold the same fault.</td></tr>
-<tr><td><b>FAIL</b></td><td>At least one expected value differs.</td></tr>
-<tr><td><b>CHANGED</b></td><td>Outputs differ from the baseline.</td></tr>
-<tr><td><b>ERROR</b></td><td>No result: a problem of the input files, the build, the run or the comparison.</td></tr>
-<tr><td><b>NOT CHECKED</b></td><td>The run finished, but nothing was compared.</td></tr>
-<tr><td><b>OUTDATED</b></td><td>The project, a source, the scenario or a setting changed after the shown run.</td></tr>
+<h2>1. Open a project</h2>
+<p><b>Open project...</b> or <b>New from codegen folder...</b>, or drop either on the window. For a new project check
+the lines marked as a proposal, then <b>Use this order</b>.</p>
+<h2>2. Run</h2>
+<p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log. Then <b>Run</b>.</p>
+<h2>3. Read the verdict</h2>
+<table cellpadding="2">
+<tr><td>PASS</td><td>All expected values match.</td></tr>
+<tr><td>UNCHANGED</td><td>Same outputs as the baseline, which may hold the same fault.</td></tr>
+<tr><td>FAIL</td><td>An expected value differs.</td></tr>
+<tr><td>CHANGED</td><td>Outputs differ from the baseline.</td></tr>
+<tr><td>NOT CHECKED</td><td>Nothing was compared.</td></tr>
+<tr><td>ERROR</td><td>No result: files, build, run or comparison.</td></tr>
+<tr><td>OUTDATED</td><td>Something changed after the shown run.</td></tr>
 </table>
-<p>A PASS or UNCHANGED on the PC says nothing about timing, the target compiler, the operating system or the
-hardware of the ECU.</p>
-<h2>What an assumption is</h2>
-<p>Something that the run had to fill in because the scenario did not set it: an input held at its initial value,
-a service answered by a default, a signal limited to the range of its type. The verdict holds only with these
-assumptions. Their number is in the verdict bar; a click lists them.</p>
-<h2>How to find a fault</h2>
-<ol>
-<li>Run the scenario (F5).</li>
-<li>Click <b>Go to first mismatch</b> (or first change). The scope shows the signal and puts the cursor on the first
-wrong tick.</li>
-<li>Look at <b>Connections</b>: the component in the middle wrote the signal. Its inputs are on the left, with their
-values at the cursor. A click on a line adds that signal to the scope; a click on a component moves there.</li>
-<li>Compare the inputs at this tick and one tick before (arrow keys). If the inputs are right and the output is
-wrong, the fault is in that component. If an input is already wrong, move to its writer and repeat.</li>
-<li>The runnables of the tick, on the right, show what ran and in which order.</li>
-<li>Click <b>Debug here</b> (F9). VS Code opens; press F5 there. The program stops where the component writes the
-selected signal, at the cursor or the last time before it.</li>
-</ol>
-<h2>Debug here</h2>
-<p>It stops at the signal, inter-runnable variable or call that you selected last, before the value is written. After a
-click on a row of the runnables it stops at the first RTE access of that runnable instead, which shows how a value is
-calculated. In VS Code, F10 goes to the next statement, F5 on; hover over a <code>const volatile</code> parameter to see
-its value. It needs VS Code with the C/C++ extension of Microsoft. Change the code or the model as usual, then run
-again here.</p>
-<h2>Scope</h2>
-<p>Click or drag moves the cursor, a drag elsewhere pans, the wheel zooms at the pointer. Drag a signal from the list
-onto a lane, or the value axis of a lane onto another lane, to show them together. Expected values are the light
-thick line, the baseline is dashed, logged samples are points. Shaded red: mismatch; orange: changed against the
-baseline; hatched: warm-up; a yellow strip at the bottom: the input has no samples there; a purple strip: the value
-is NaN or infinite. Logged samples are not part
-of the CSV export, which holds one row per tick.</p>
+<p>An <i>assumption</i> is something the run filled in because the scenario did not set it, such as an input held at
+its initial value or a default answer of a service. The verdict holds only with these. A result on the PC says nothing
+about timing, the target compiler or the hardware.</p>
+<h2>4. Find a fault</h2>
+<p>After FAIL or CHANGED the first difference is selected; <b>Next difference</b> walks through the others. The
+inspector on the right shows who writes the signal, and what that component reads, at the end of the tick and of the
+tick before. Where the component ran before an input was written, a note below that input says which value it used; it
+also says so where the order does not tell.
+Click a wrong input to follow it; <b>Back</b> returns. If the values the component used are right and its output is
+wrong, look for the fault in that component.</p>
+<p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value
+is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
+<h2>5. Compare a new release</h2>
+<p><b>Save as baseline</b> records the outputs. After a change of the code, choose it under <b>Compare with</b>.</p>
+<h2>Signals and scope</h2>
+<p>A click plots a signal in a preview lane that the next click replaces; its check box keeps it. The list shows
+<b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
+<b>Cursor B</b> measures differences. Thick line: expected; dashed: baseline; points: logged. Red: mismatch; orange:
+changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
+<b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>
-<table cellpadding="3">
-<tr><td>Ctrl+O / Ctrl+N</td><td>Open a project / new project</td></tr>
-<tr><td>Ctrl+L</td><td>New log scenario</td></tr>
+<table cellpadding="2">
+<tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
-<tr><td>Ctrl+B / Ctrl+M</td><td>Save a baseline / compare with a baseline</td></tr>
-<tr><td>F9</td><td>Debug here: stop in VS Code at the selected signal and the cursor</td></tr>
-<tr><td>F4</td><td>Next mismatch or change after the cursor</td></tr>
-<tr><td>Left, Right</td><td>Move the cursor one tick (with Shift: ten ticks)</td></tr>
-<tr><td>F / C</td><td>Fit the whole run / the range between the cursors</td></tr>
-<tr><td>Z / B</td><td>Zoom box / second cursor (Ctrl+click sets it)</td></tr>
-<tr><td>Ctrl+E / Ctrl+Shift+E</td><td>Export CSV / PNG</td></tr>
-<tr><td>Ctrl+,</td><td>Settings of a run</td></tr>
+<tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
+<tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
+<tr><td>Ctrl+F</td><td>Search the signals</td></tr>
+<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>
+<tr><td>Escape</td><td>Close the area below the scope</td></tr>
+<tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>
+<tr><td>F / C / Z / B</td><td>Fit the run / fit the cursors / zoom box / cursor B</td></tr>
+<tr><td>Ctrl+E / Ctrl+Shift+E</td><td>Export CSV / picture</td></tr>
+<tr><td>Ctrl+, / F1</td><td>Run settings / this help</td></tr>
 </table>
 """
 

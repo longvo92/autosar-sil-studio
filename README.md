@@ -12,7 +12,7 @@
 |---|---|
 | Verdict | PASS, FAIL, UNCHANGED, CHANGED or NOT CHECKED, always with the assumptions behind it |
 | Scope | Every RTE signal, with expected, baseline and logged values; one click to the first wrong tick |
-| Connections | Which component wrote a signal, what it read, and who reads it |
+| Inspector | Which component wrote a signal, what it read now and one tick before, and who reads it |
 | Debug here | VS Code stops in the C code where the selected signal is written, at the tick of the cursor |
 | Projects | Created from Embedded Coder folders, with a proposed schedule |
 | Inputs | CSV scenarios, or a BLF log with DBC and a CAN Toolbox definitions file |
@@ -30,13 +30,13 @@ For a PC without Python, `python scripts/build_studio.py` builds `dist/AswSilStu
 
 ## Use the Studio
 
-1. **New project**: choose the codegen root, the folder with the composition ARXML and the `*_autosar_rtw` folders. Check the proposed schedule; the order matters.
-2. Choose a scenario. For a CAN log use **New log**.
-3. **Run** (F5).
-4. **Go to first mismatch** (or change), then look at **Connections**: the component in the middle wrote the signal.
+1. Drop the codegen root on the window: the folder with the composition ARXML and the `*_autosar_rtw` folders. Check the proposed order of the runnables, because it matters.
+2. Choose a scenario, or drop a BLF log. The DBC and definitions files of the last log are used again.
+3. **Run** (F5). After a FAIL the first wrong signal is selected, with the component that wrote it and what that component read.
+4. Click a wrong input to follow it to its writer.
 5. **Debug here** (F9), then F5 in VS Code: the program stops at the statement that writes the signal. Needs VS Code with the Microsoft C/C++ extension.
 
-**Save baseline** and **Compare** show what a new release changes. F1 explains the verdicts and shortcuts.
+**Save as baseline** and **Compare with** show what a new release changes. F1 explains the verdicts and shortcuts.
 
 ## Command line
 

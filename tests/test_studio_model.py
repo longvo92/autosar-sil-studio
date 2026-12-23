@@ -214,16 +214,17 @@ class TestModel(unittest.TestCase):
                          {'sink': ['Torque'], None: ['Mode']})
         self.assertEqual(list(run.consumers(None)), ['ctrl'])
 
-    def test_tree_by_component(self):
+    def test_tree_holds_every_signal_once_under_its_writer(self):
         tree = {title: {group: [item.name for item in columns] for group, columns in groups}
                 for title, groups in self.run_data.tree()}
-        self.assertEqual(tree['ctrl']['Inputs'], ['Speed'])
-        self.assertEqual(tree['ctrl']['Outputs'], ['Torque', 'Mode'])
+        self.assertEqual([title for title, _ in self.run_data.tree()], ['Scenario inputs', 'ctrl', 'Logged only'])
+        self.assertEqual(tree['Scenario inputs'], {'': ['Speed'], 'Stub responses': ['status.report']})
+        self.assertEqual(tree['ctrl'][''], ['Torque', 'Mode'])
         self.assertEqual(tree['ctrl']['IRVs'], ['ctrl.State'])
         self.assertEqual(len(tree['ctrl']['Calls']), 4)
-        self.assertEqual(tree['sink'], {'Inputs': ['Torque']})
-        self.assertEqual(tree['Stub responses'][''], ['status.report'])
-        self.assertEqual(tree['Logged only'][''], ['Ecu_Only'])
+        self.assertEqual(tree['Logged only'], {'': ['Ecu_Only']})
+        keys = [column.key for _, groups in self.run_data.tree() for _, columns in groups for column in columns]
+        self.assertEqual(sorted(keys), sorted(column.key for column in self.run_data.columns))
 
     def test_export_csv(self):
         from studio.session import export_csv
@@ -416,6 +417,214 @@ class TestSession(unittest.TestCase):
         self.assertNotIn('--warmup-ms', arguments)
         self.assertIn('--policy', arguments)
         self.assertEqual(settings.warmup_ms, '200')
+
+    def test_file_and_line_of_a_message(self):
+        from studio.session import source_location
+
+        folder = 'C:\\Program Files (x86)\\my dự án (2)\\'
+        cases = [
+            (f'{folder}ctrl.c(352,17): error C2065: \'x\': undeclared identifier [C:\\w\\a.vcxproj]',
+             (f'{folder}ctrl.c', 352, 17, "error C2065: 'x': undeclared identifier")),
+            (f'{folder}Rte_Type.h(12): fatal error C1083: cannot open',
+             (f'{folder}Rte_Type.h', 12, None, 'fatal error C1083: cannot open')),
+            ('  12>D:\\a b\\x.c(3): error C2143: missing', ('D:\\a b\\x.c', 3, None, 'error C2143: missing')),
+            ('D:/work/ä/ctrl.c:8:5: error: expected', ('D:/work/ä/ctrl.c', 8, 5, 'error: expected')),
+            ('/home/me/ctrl.c:8: fatal error: no file', ('/home/me/ctrl.c', 8, None, 'fatal error: no file')),
+            (f'FAIL {folder}types.arxml:41: Unsupported category (/Types/T)',
+             (f'{folder}types.arxml', 41, None, 'Unsupported category (/Types/T)')),
+            ('  C:\\s\\ctrl.c:3: Unresolved include "Missing.h"',
+             ('C:\\s\\ctrl.c', 3, None, 'Unresolved include "Missing.h"')),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                found = source_location([text])
+                self.assertEqual((found.file, found.line, found.column, found.message), expected)
+        first = source_location(['nothing here', cases[0][0], cases[1][0]])
+        self.assertEqual(first.short, "ctrl.c line 352: error C2065: 'x': undeclared identifier")
+        self.assertEqual(first.place, f'{folder}ctrl.c:352:17')
+        for text in ('LINK : fatal error LNK1104: cannot open file', 'x.obj : error LNK2019: unresolved',
+                     'FAIL Missing baseline C:\\b\\a.silbase', f'{folder}ctrl.c(5,1): warning C4100: unused',
+                     'C:\\tool.exe(3): error X: no source', 'ctrl.c:3:1: warning: unused'):
+            self.assertIsNone(source_location([text]), text)
+
+    def test_a_path_with_letters_that_the_build_lost(self):
+        from studio.session import find_file
+
+        folder = self.root / 'th\u1eed nghi\u1ec7m \u00e4'
+        folder.mkdir()
+        source = folder / 'ctrl.c'
+        source.write_text('', encoding='utf-8')
+        # What MSBuild wrote for it with the code page 437.
+        lost = str(source).replace('\u1eed', '?').replace('\u1ec7', '?').replace('\u00e4', '\ufffd')
+        self.assertEqual(find_file(lost, self.root), source)
+        self.assertEqual(find_file(str(source), self.root), source)
+        self.assertEqual(find_file('th? nghi?m \ufffd/ctrl.c', self.root), source)
+        self.assertIsNone(find_file('th? nghi?m \ufffd/other.c', self.root))
+        # Two names that fit: none is guessed.
+        (self.root / 'th\u1ee5 nghi\u1ec7m \u00e4').mkdir()
+        self.assertIsNone(find_file(lost, self.root))
+
+    def test_only_files_that_cannot_run_are_opened(self):
+        from studio.session import viewable
+
+        for name in ('a.c', 'a.H', 'a.arxml', 'a.json', 'a.csv'):
+            self.assertEqual(viewable(self.root / name), self.root / name)
+        for name in ('a.exe', 'a.bat', 'a.cmd', 'a.py', 'a.ps1', 'a.lnk', 'a.c.exe', 'a'):
+            self.assertEqual(viewable(self.root / name), self.root, name)
+
+    def test_folders_with_a_baseline(self):
+        from studio.session import baseline_file, default_baseline_folder, find_baselines, writable_folder
+
+        project = self.root / 'project.json'
+        base = default_baseline_folder(project)
+        self.assertEqual(base, self.root / 'baselines')
+        self.assertEqual(find_baselines(project, 'drive.csv'), [])
+
+        def store(folder, name='drive'):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f'{name}.silbase').write_bytes(b'')
+
+        store(base)
+        self.assertEqual(find_baselines(project, self.root / 'drive.csv'), [base])
+        for folder in (base / 'b', base / 'a', base / 'a' / 'deep', self.root / 'used'):
+            store(folder)
+        store(base / 'other', 'other')
+        used = [str(self.root / 'used'), str(base), str(self.root / 'gone')]
+        self.assertEqual(find_baselines(project, 'drive.json', used),
+                         [base, base / 'a', base / 'b', self.root / 'used'])
+        self.assertEqual(find_baselines(project, 'other.csv', used), [base / 'other'])
+        baseline_file(base, 'drive.csv').unlink()
+        self.assertNotIn(base, find_baselines(project, 'drive.csv', used))
+
+        self.assertTrue(writable_folder(self.root / 'new' / 'folder'))
+        self.assertEqual(list((self.root / 'new' / 'folder').iterdir()), [])
+        (self.root / 'a file').write_text('', encoding='utf-8')
+        self.assertFalse(writable_folder(self.root / 'a file'))
+
+    def test_a_new_project_gets_a_folder_of_its_own(self):
+        from studio.session import propose_project
+
+        documents = self.root / 'taken'
+        base = documents / 'ASW SIL'
+        # Another window has made the folder and not yet written into it.
+        (base / 'System').mkdir(parents=True)
+        self.assertEqual(propose_project(documents, '/Top/System'), base / 'System 2' / 'project.json')
+
+    def test_place_of_a_new_project(self):
+        from studio.session import inside, propose_project
+
+        documents = self.root / 'T\u00e0i li\u1ec7u'
+        base = documents / 'ASW SIL'
+        self.assertEqual(propose_project(documents, '/Top/System'), base / 'System' / 'project.json')
+        self.assertFalse(documents.exists())
+        for folder in ('System', 'System 2'):
+            (base / folder).mkdir(parents=True)
+            (base / folder / 'project.json').write_text('{}', encoding='utf-8')
+        (base / 'System 3').write_text('a file, not a folder', encoding='utf-8')
+        self.assertEqual(propose_project(documents, '/Top/System'), base / 'System 4' / 'project.json')
+        root = self.root / 'codegen'
+        self.assertTrue(inside(root, root) and inside(root / 'a' / 'b.json', root))
+        self.assertTrue(inside(root / 'x' / '..' / 'b.json', root))
+        self.assertFalse(inside(self.root / 'codegen 2' / 'b.json', root) or inside(self.root, root))
+
+    def test_what_a_log_scenario_leaves_for_the_next_one(self):
+        from studio.session import log_inputs, newest_log_inputs, propose_scenario_name, valid_log_inputs
+
+        folder = self.root / 'sc\u00e9narios'
+        folder.mkdir()
+        path = folder / 'drive.json'
+        # Relative paths mean the folder of the scenario file, as for the command line.
+        path.write_text(json.dumps({'log': 'd.blf', 'dbc': ['../dbc/a.dbc', {'file': 'b.dbc', 'channel': 2}],
+                                    'signals': 'signals.csv', 'warmup_ms': 0, 'start_ms': 5}), encoding='utf-8')
+        found = log_inputs(path)
+        self.assertEqual(found, {'dbc': [[str(self.root / 'dbc' / 'a.dbc'), ''], [str(folder / 'b.dbc'), '2']],
+                                 'signals': str(folder / 'signals.csv'), 'warmup': '0'})
+        self.assertTrue(valid_log_inputs(found))
+        self.assertFalse(valid_log_inputs({**found, 'dbc': []}) or valid_log_inputs(None))
+        for number, text in enumerate(('{', '[1]', '{"log": "a.blf"}', '{"log": "a.blf", "dbc": 3, "signals": "s"}',
+                                       '{"blf": "a.blf"}')):
+            other = folder / f'other {number}.json'
+            other.write_text(text, encoding='utf-8')
+            self.assertIsNone(log_inputs(other), text)
+        later = [folder / 'other 0.json', folder / 'table.csv', folder / 'gone.json', path]
+        self.assertEqual(newest_log_inputs(later), found)
+        self.assertIsNone(newest_log_inputs(later[:3]))
+
+        self.assertEqual(propose_scenario_name(folder, 'night'), 'night')
+        (folder / 'drive 2.json').write_text('{}', encoding='utf-8')
+        self.assertEqual(propose_scenario_name(folder, 'drive'), 'drive 3')
+
+    def test_shortened_names_can_be_told_apart(self):
+        from studio.names import shorten
+
+        sensors = [f'R_DoorLeftFront_WindowPosition_Sensor{index:02}_DE_FilteredRawValue' for index in range(38)]
+        ports = ['P_Sensor_DE_SensorValue', 'P_Sensor_DE_SensorValid', 'P_SensorDrive_DE_Torque',
+                 'P_SensorThermal_DE_Temperature', 'P_SensorThermal_DE_FanDemand', 'P_SensorBattery_DE_Voltage',
+                 'SensorAdapter_P_SensorVehicle_DE_Speed', 'SensorAdapter_P_SensorVehicle_DE_Acceleration']
+        for names in (sensors, ports, ['a_1_b', 'a_2_b'], ['Speed', 'Speed_Raw', 'Speed']):
+            for width in (16, 24, 40, 100):
+                with self.subTest(first=names[0], width=width):
+                    shown = shorten(names, width)
+                    self.assertEqual(len(shown), len(names))
+                    self.assertTrue(all(len(text) <= max(width, 1) for text in shown), shown)
+                    self.assertEqual(len(set(shown)), len(set(names)), shown)
+        # A name that fits is shown as it is; the word in which a name differs stays.
+        self.assertEqual(shorten(['Torque', 'Mode'], 10), ['Torque', 'Mode'])
+        self.assertIn('Sensor07', shorten(sensors, 24)[7])
+        self.assertTrue(shorten(ports, 24)[3].endswith('Temperature'), shorten(ports, 24)[3])
+        # Widths can be in another unit, and too little room is no error.
+        self.assertTrue(all(len(text) * 7 <= 120 for text in shorten(ports, 120, lambda text: 7 * len(text))))
+        self.assertEqual(len(shorten(ports, 0)), len(ports))
+        self.assertEqual(shorten([], 10), [])
+
+    def test_phase_of_a_run(self):
+        from studio.session import elapsed_text, run_phase
+
+        # The lines that a real quiet run prints with CMake and MSVC, in their order.
+        configure = '-- Selecting Windows SDK version 10.0.26100.0\n-- Configuring done (0.0s)\n'
+        miss = configure + 'Build cache miss cc7252b89eab\nMSBuild version 17.14.40\n  ctrl.c\n'
+        built = miss + '  sil_demo.vcxproj -> C:\\work\\build\\bin\\sil_demo.exe\n'
+        self.assertEqual(run_phase(''), 'generate')
+        self.assertEqual(run_phase(configure), 'build')
+        self.assertEqual(run_phase(miss), 'build')
+        self.assertEqual(run_phase(miss + '  sil_component_0.vcxproj -> x.lib\n'), 'build')
+        self.assertEqual(run_phase(built), 'replay')
+        self.assertEqual(run_phase(configure + 'Build cache hit cc7252b89eab\n'), 'replay')
+        self.assertEqual(run_phase('Assumptions for good.csv\n  a\n'), 'replay')
+        # Output that says nothing about the phase is not guessed from.
+        self.assertIsNone(run_phase('UserWarning: something\n'))
+        self.assertEqual([elapsed_text(seconds) for seconds in (0.4, 9, 75.9, 600)], ['0:00', '0:09', '1:15', '10:00'])
+
+    def test_recent_projects_are_ten_without_a_second_entry(self):
+        from studio.session import add_recent, project_title
+
+        paths = []
+        for index in range(12):
+            paths = add_recent(paths, self.root / f'{index}.json')
+        self.assertEqual(paths, [str(self.root / f'{index}.json') for index in range(11, 1, -1)])
+        again = add_recent(paths, self.root / '5.json')
+        self.assertEqual((again[0], len(again), again.count(str(self.root / '5.json'))),
+                         (str(self.root / '5.json'), 10, 1))
+        self.assertEqual(project_title(self.root / 'door' / 'project.json'), 'door')
+        self.assertEqual(project_title(self.root / 'door' / 'bench.json'), 'bench.json')
+
+    def test_what_a_dropped_path_is(self):
+        from studio.session import drop_kind
+
+        files = {'p.json': '{"components": {}}', 'log.json': '{"log": "a.blf"}', 'other.json': '{"a": 1}',
+                 'list.json': '[1]', 's.csv': 'time_ms,set.A,expect.B\n0,1,2\n', 'export.csv': 'time_ms,A\n0,1\n',
+                 'a.blf': '', 'a.txt': '', 'broken.json': '{'}
+        for name, text in files.items():
+            (self.root / name).write_text(text, encoding='utf-8')
+        (self.root / 'folder.json').mkdir()
+        kinds = {name: drop_kind(self.root / name) for name in files if name != 'broken.json'}
+        self.assertEqual(kinds, {'p.json': 'project', 'log.json': 'scenario', 'other.json': None, 'list.json': None,
+                                 's.csv': 'scenario', 'export.csv': None, 'a.blf': 'log', 'a.txt': None})
+        self.assertEqual(drop_kind(self.root / 'folder.json'), 'folder')
+        # A file that cannot be read is an error, not a file of no kind.
+        for name in ('broken.json', 'missing.csv', 'missing.blf'):
+            with self.assertRaisesRegex(ValueError, 'Cannot read'):
+                drop_kind(self.root / name)
 
 
 if __name__ == '__main__':

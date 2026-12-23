@@ -23,10 +23,11 @@ STYLES = {
 
 
 class ElidedLabel(QLabel):
-    """One line of text that ends with an ellipsis instead of widening the window; the tooltip holds all of it."""
+    """One line of text that is cut with an ellipsis instead of widening the window; the tooltip holds all of it."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, mode=Qt.TextElideMode.ElideRight):
         super().__init__(parent)
+        self.mode = mode
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.full = ''
 
@@ -40,12 +41,17 @@ class ElidedLabel(QLabel):
 
     def paintEvent(self, _):
         painter = QPainter(self)
-        text = self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, self.width())
+        text = self.fontMetrics().elidedText(self.full, self.mode, self.width())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
 
 
+# The width that a long name of a scenario or of a folder takes at most.
+NAME_WIDTH = 240
+
+
 class VerdictBar(QFrame):
-    go_to_first = Signal()
+    # The button that offers the next step was clicked.
+    acted = Signal()
     show_assumptions = Signal()
 
     def __init__(self, parent=None):
@@ -58,13 +64,15 @@ class VerdictBar(QFrame):
         font.setPointSize(13)
         font.setBold(True)
         self.word.setFont(font)
-        self.scenario = QLabel()
+        self.scenario = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
+        # As wide as its name; with the policy of an elided label the layout would give it no room at all.
+        self.scenario.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         bold = self.scenario.font()
         bold.setBold(True)
         self.scenario.setFont(bold)
         self.sentence = ElidedLabel()
-        self.go_button = QPushButton()
-        self.go_button.clicked.connect(self.go_to_first.emit)
+        self.action_button = QPushButton()
+        self.action_button.clicked.connect(self.acted.emit)
         self.assumptions_button = QPushButton()
         self.assumptions_button.clicked.connect(self.show_assumptions.emit)
         layout = QHBoxLayout(self)
@@ -74,24 +82,34 @@ class VerdictBar(QFrame):
         layout.addWidget(self.word)
         layout.addWidget(self.scenario)
         layout.addWidget(self.sentence, 1)
-        layout.addWidget(self.go_button)
+        layout.addWidget(self.action_button)
         layout.addWidget(self.assumptions_button)
         self.state = 'NO PROJECT'
         self.show_state('NO PROJECT')
 
-    def show_state(self, state, scenario='', sentence='', go=None, assumptions=None):
-        """go is the text of the jump button; assumptions is their number."""
+    def show_state(self, state, scenario='', sentence='', action=None, assumptions=None, tip=None):
+        """action is (text, tooltip) of the button for the next step, assumptions their number and tip what the
+        tooltip of the sentence holds beyond the sentence."""
         self.state = state
         background, foreground, name = STYLES[state]
         self.setStyleSheet(f'#verdictBar {{ background: {background}; border-bottom: 1px solid #c4c4c0; }} '
                            f'#verdictBar QLabel {{ color: {foreground}; }}')
         self.icon.setPixmap(pixmap(name, foreground, 24))
         self.word.setText(state)
-        self.scenario.setText(scenario)
+        self.scenario.set_text(scenario)
+        self.scenario.setFixedWidth(min(self.scenario.fontMetrics().horizontalAdvance(scenario) + 2, NAME_WIDTH))
         self.sentence.set_text(sentence)
-        self.go_button.setVisible(go is not None)
-        self.go_button.setText(go or '')
+        if tip:
+            self.sentence.setToolTip(tip)
+        self.set_action(action)
         self.assumptions_button.setVisible(assumptions is not None)
         if assumptions is not None:
             self.assumptions_button.setText(f'{assumptions} assumption{"" if assumptions == 1 else "s"}')
             self.assumptions_button.setToolTip('What this verdict assumes and the scenario did not set')
+
+    def set_action(self, action):
+        self.action_button.setVisible(action is not None)
+        text, tip = action or ('', '')
+        self.action_button.setText(self.action_button.fontMetrics().elidedText(text, Qt.TextElideMode.ElideMiddle,
+                                                                              2 * NAME_WIDTH))
+        self.action_button.setToolTip(tip)
