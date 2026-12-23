@@ -353,6 +353,89 @@ class TestLogScenarios(unittest.TestCase):
         self.assertIn('UNCHANGED: identical to the baseline drive.silbase', run(*replay, '--baseline', base, code=0))
         self.assertIn('--warmup-ms applies to CSV scenarios', run(*replay, '--warmup-ms', '10', code=1))
 
+    def check(self, scenario):
+        from sil_logs import check_log
+
+        project, tick, _, _ = generate_code(self.path, self.root / 'checked')
+        report = check_log(scenario, project.fields, project.model, tick)
+        return report, {entry['name']: entry for entry in report['inputs']}
+
+    def test_a_check_tells_how_every_input_is_set(self):
+        report, inputs = self.check(self.scenario())
+        self.assertEqual((report['problems'], report['tick_ms']), ([], TICK))
+        self.assertEqual(set(inputs), set(INPUTS))
+        self.assertEqual((inputs['Veh_Speed']['state'], inputs['Veh_Speed']['source']),
+                         ('ok', 'Speed in Fast (0x100) of vehicle.dbc on channel 1'))
+        self.assertGreater(inputs['Veh_Speed']['frames'], 90)
+        self.assertEqual((inputs['Veh_Silent']['state'], inputs['Veh_Silent']['frames']), ('empty', 0))
+        self.assertIn('its message is not in the log', inputs['Veh_Silent']['text'])
+        self.assertEqual((inputs['Veh_Free']['state'], inputs['Veh_Free']['text']),
+                         ('unset', 'not in the definitions, held at 11'))
+        # Every cyclic message starts a little later than the log; only a long wait needs a look.
+        self.assertEqual(inputs['Veh_Temp']['state'], 'ok')
+        self.assertIn('until its first sample', inputs['Veh_Temp']['text'])
+        with patch('sil_logs.LATE_SAMPLE_US', 1000):
+            self.assertEqual(self.check(self.scenario())[1]['Veh_Temp']['state'], 'remark')
+
+    def test_a_check_finds_the_channel_of_a_message(self):
+        _, inputs = self.check(self.scenario(dbc=[{'file': 'vehicle.dbc', 'channel': 3},
+                                                  {'file': 'chassis.dbc', 'channel': 2}]))
+        self.assertEqual((inputs['Veh_Speed']['state'], inputs['Chassis_Brake']['state']), ('empty', 'ok'))
+        self.assertIn('its message is only on channel 1, 2 of the log', inputs['Veh_Speed']['text'])
+
+    def test_a_check_goes_on_after_problems_and_names_fatal_ones(self):
+        report, inputs = self.check(self.scenario(dbc=['chassis.dbc', 'missing.dbc']))
+        self.assertEqual([text.partition(':')[0] for text in report['problems']], ['Cannot read DBC missing.dbc'])
+        self.assertEqual(inputs['Veh_Speed']['state'], 'problem')
+        self.assertIn('no DBC has', inputs['Veh_Speed']['text'])
+        self.assertEqual(inputs['Chassis_Brake']['state'], 'ok')
+        (self.root / 'drive.blf').write_bytes(b'no log')
+        report, inputs = self.check(self.scenario())
+        self.assertEqual(inputs, {})
+        self.assertIn('Invalid BLF log', report['problems'][0])
+
+    def test_a_check_and_a_run_agree(self):
+        """What a check calls a problem stops a run, and the other way round."""
+        for name, dbc in (('good', ['vehicle.dbc', 'chassis.dbc']), ('bad', ['chassis.dbc'])):
+            with self.subTest(name):
+                changes = {} if name == 'good' else {'dbc': dbc}
+                scenario = self.scenario(**changes)
+                report, inputs = self.check(scenario)
+                bad = bool(report['problems']) or any(entry['state'] == 'problem' for entry in inputs.values())
+                self.assertEqual(bad, name == 'bad')
+                if bad:
+                    with self.assertRaises(ValueError):
+                        self.encode(scenario)
+                else:
+                    self.encode(scenario)
+
+    def test_check_log_of_the_command_line(self):
+        from tests.test_result import run
+
+        target = self.root / 'report.json'
+        result = run(self.path, '--scenario', self.scenario(), '--check-log', target)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('empty    Veh_Silent', result.stdout)
+        self.assertEqual({entry['name'] for entry in json.loads(target.read_text(encoding='utf-8'))['inputs']},
+                         set(INPUTS))
+        result = run(self.path, '--scenario', self.scenario(dbc=['chassis.dbc']), '--check-log', target)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('This scenario cannot run', result.stdout)
+        self.assertEqual(run(self.path, '--check-log', target).returncode, 2)
+        self.assertEqual(run(self.path, '--scenario', self.scenario(), '--check-log', target, '--quiet').returncode, 2)
+
+    def test_every_note_of_a_log_has_a_group(self):
+        from sil_scenarios import assumption_lines, group_assumptions
+
+        data, _, _ = self.encode(self.scenario())
+        project = generate_code(self.path, self.root / 'grouped')[0]
+        groups = {group: lines for group, _, lines in
+                  group_assumptions(assumption_lines(project.assumptions, data.columns) + data.notes)}
+        self.assertNotIn('other', groups)
+        self.assertTrue(any('Veh_Silent' in line for line in groups['no data']))
+        self.assertTrue(any('Veh_Free' in line for line in groups['no data']))
+        self.assertTrue(any('Veh_Temp' in line for line in groups['late']))
+
     def test_legacy_projects_have_no_log_scenarios(self):
         project, tick, _, _ = generate_code(ROOT / 'examples/demo/project.json', self.root / 'legacy')
         from sil_scenarios import prepare_replay

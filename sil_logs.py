@@ -33,6 +33,8 @@ FD_SIZES = (12, 16, 20, 24, 32, 48, 64)
 INTEGER_RANGES = {'uint8': (0, 255), 'uint16': (0, 65535), 'uint32': (0, 4294967295), 'sint8': (-128, 127),
                   'sint16': (-32768, 32767), 'sint32': (-2147483648, 2147483647), 'boolean': (0, 1)}
 LAST_TICK_MS = 2147483647
+# Cyclic messages start within this time; a later first sample deserves a look.
+LATE_SAMPLE_US = 1_000_000
 
 
 def missing_package(exc, purpose):
@@ -106,10 +108,11 @@ class Problems:
     """Collect the problems of one log scenario and report them together."""
 
     def __init__(self):
+        # Message to the input that it is about, or '' for the scenario as a whole.
         self.found = {}
 
-    def add(self, message):
-        self.found.setdefault(message, None)
+    def add(self, message, name=''):
+        self.found.setdefault(message, name)
 
     def raise_found(self):
         if not self.found:
@@ -198,25 +201,25 @@ def external_inputs(definitions, functions, signals, problems):
             if interface.side == 'output':
                 outputs.append((name, element, functions.get(element.formula)))
                 continue
-            label = f'Input {interface.name}.{element.name}'
-            signal = signals.get(name)
+            signal, problem = signals.get(name), None
             if signal is None:
-                problems.add(f'{label}: the composition has no external input {name}{similar(name)}')
+                problem = f'the composition has no external input {name}{similar(name)}'
             elif signal.get('ambiguous'):
-                problems.add(f'{label}: {name} names several inputs or service outputs of the composition')
+                problem = f'{name} names several inputs or service outputs of the composition'
             elif signal['writer']:
-                problems.add(f'{label}: {name} has a writer in the composition{similar(name)}')
+                problem = f'{name} has a writer in the composition{similar(name)}'
             elif signal['type'] is None:
-                problems.add(f'{label}: {name} has an aggregate type, which a log cannot set')
+                problem = f'{name} has an aggregate type, which a log cannot set'
             elif not element.can_signal and element.constant is None:
-                problems.add(f'{label}: needs a CAN signal or a constant')
+                problem = 'needs a CAN signal or a constant'
             elif signal['scaling'] == 'unsupported':
-                problems.add(f'{label}: the CompuMethod of {name} is not supported, so its physical values cannot '
-                             'be converted')
+                problem = f'the CompuMethod of {name} is not supported, so its physical values cannot be converted'
             elif name in inputs:
-                problems.add(f'{label}: {name} is given twice')
+                problem = f'{name} is given twice'
             else:
                 inputs[name] = Input(name, signal, element, functions.get(element.formula))
+            if problem:
+                problems.add(f'Input {interface.name}.{element.name}: {problem}', name)
     return inputs, outputs
 
 
@@ -257,6 +260,8 @@ class Unit:
         self.signals = {}
         self.frames, self.bad, self.first_bad = 0, 0, None
         self.channels = set()
+        # Channels that carry the message although the DBC is for another one.
+        self.elsewhere = set()
 
     def label(self):
         channel = f' on channel {self.channel}' if self.channel else ''
@@ -288,10 +293,10 @@ def candidates(inputs, databases, problems, label_kind='Input', units=None):
                         found[identity] = unit, signal.name
         label = f'{label_kind} {name}'
         if element.message and not messages_found:
-            problems.add(f'{label}: no DBC has a message {element.message}')
+            problems.add(f'{label}: no DBC has a message {element.message}', name)
         elif not signals_found:
             where = f'message {element.message} has no signal' if element.message else 'no DBC has a signal'
-            problems.add(f'{label}: {where} {element.can_signal}')
+            problems.add(f'{label}: {where} {element.can_signal}', name)
         else:
             result[name] = list(found.values())
     return result
@@ -348,6 +353,7 @@ def read_log(log, chosen):
             channel = frame.channel + 1 if isinstance(frame.channel, int) else None
             for unit in units:
                 if unit.channel is not None and unit.channel != channel:
+                    unit.elsewhere.add(channel)
                     continue
                 unit.frames += 1
                 unit.channels.add(channel)
@@ -379,7 +385,7 @@ def select_sources(chosen, problems):
         if len(active) > 1:
             listed = ', '.join(f'{unit.label()} with {unit.frames} frames' for unit, _ in active)
             problems.add(f'Input {name}: several messages with its CAN signal are in the log: {listed}; name the '
-                         'message in the definitions, or give each DBC its channel')
+                         'message in the definitions, or give each DBC its channel', name)
         else:
             selected[name] = (active or entries)[0]
     return selected
@@ -446,8 +452,79 @@ def read_spec(scenario, spec):
     return log, definitions, times['start_ms'], duration, times['warmup_ms']
 
 
-def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes):
-    """Write the replay dataset of one log scenario and return what the run has to know about it."""
+def no_sample_reason(unit):
+    """Why an input has no sample within the run."""
+    if unit.frames and unit.bad == unit.frames:
+        return f'none of its {unit.frames} frames has the length of the DBC or can be decoded'
+    if unit.frames:
+        return 'none of its frames within the run holds the signal'
+    if unit.elsewhere:
+        return f'its message is only on channel {", ".join(map(str, sorted(unit.elsewhere, key=str)))} of the log'
+    return 'its message is not in the log'
+
+
+def describe_inputs(definitions, signals, chosen, selected, problems, remarks, notable):
+    """How the log sets every input, for --check-log: one entry per input of the composition or the definitions."""
+    elements = {f'{interface.name}_{element.name}': element for interface in definitions.interfaces
+                if interface.side != 'output' for element in interface.elements}
+    found = {}
+    for message, name in problems.found.items():
+        if name:
+            found.setdefault(name, []).append(message.partition(': ')[2])
+    result = []
+    # A service without a server has its own answer, so its outputs are listed only if the definitions name them.
+    unset = [name for name, signal in signals.items() if not signal['writer'] and 'column' not in signal]
+    for name in dict.fromkeys([*elements, *found, *unset]):
+        element, unit, source = elements.get(name), None, ''
+        if element is not None and element.constant is not None:
+            source = f'constant {element.constant:.9g}'
+        elif name in selected or chosen.get(name):
+            unit, signal = selected.get(name) or chosen[name][0]
+            source = f'{signal} in {unit.label()}'
+        elif element is not None and element.can_signal:
+            source = f'{element.can_signal} in {element.message}' if element.message else element.can_signal
+        texts = list(remarks.get(name, []))
+        if name in found:
+            state, texts = 'problem', found[name]
+        elif notable.get(name) == 'empty':
+            state = 'empty'
+            texts = [no_sample_reason(unit), *texts]
+        elif element is None:
+            initial = signals[name]['initial'] if signals[name]['type'] is not None else None
+            state, texts = 'unset', ['not in the definitions, held at '
+                                     + ('its initial value' if initial is None else f'{initial:.9g}')]
+        elif element.constant is not None:
+            # The source says which constant it is.
+            state, texts = 'constant', [text.partition(', ')[2] for text in texts]
+        else:
+            if unit.bad:
+                texts.append(f'{unit.bad} of {unit.frames} frames skipped (wrong length or not decodable)')
+            state = 'remark' if unit.bad or name in notable else 'ok'
+        result.append({'name': name, 'state': state, 'source': source, 'frames': unit.frames if unit else None,
+                       'text': '; '.join(texts)})
+    return result
+
+
+def check_log(scenario, fields, model, tick):
+    """Read a log scenario like a run and report how it sets the inputs, without writing a dataset."""
+    from sil_scenarios import read_json
+
+    report = {}
+    try:
+        spec = read_json(scenario)
+        check(isinstance(spec, dict) and 'log' in spec, 'This is not a log scenario')
+        write_log_dataset(scenario, spec, None, fields, model, tick, {}, report)
+    except (ValueError, OSError) as exc:
+        # Something without which no input can be told, such as a damaged log.
+        report = {'inputs': [], 'problems': str(exc).splitlines()}
+    return report
+
+
+def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes, report=None):
+    """Write the replay dataset of one log scenario and return what the run has to know about it.
+
+    A report, an empty dictionary, is filled instead: no dataset is written, and problems of inputs are no error.
+    """
     from sil_scenarios import ScenarioData, hash_file
 
     check(model is not None, 'A log scenario needs a composition project')
@@ -488,6 +565,13 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes):
     last_tick = (count - 1) * tick * 1000
 
     notes, columns, changes, held = [], {}, {}, {}
+    # What the run notes about each input, and the inputs that need a look: without any sample, or with a remark.
+    remarks, notable = {}, {}
+
+    def note(name, text):
+        notes.append(f'input {name} {text}')
+        remarks.setdefault(name, []).append(text)
+
     end_us, tick_us = count * tick * 1000, tick * 1000
     # Columns follow the order of the composition, so that equal scenarios give equal datasets.
     for name, signal in signals.items():
@@ -500,8 +584,8 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes):
             if item.element.constant is not None:
                 raw, limited = item.raw(item.element.constant)
                 columns[column] = raw
-                notes.append(f'input {name} is the constant {item.element.constant:.9g}, raw {raw:.9g}'
-                             + (f', limited to the range of {item.type}' if limited else ''))
+                note(name, f'is the constant {item.element.constant:.9g}, raw {raw:.9g}'
+                     + (f', limited to the range of {item.type}' if limited else ''))
                 continue
             if name not in selected:
                 continue
@@ -528,15 +612,23 @@ def write_log_dataset(scenario, spec, dataset, fields, model, tick, hashes):
                 apply = max(0, -(-time_us // (tick * 1000)))
                 changes.setdefault(apply, {})[position] = raw
             if first_used is None:
-                notes.append(f'input {name} has no sample in the log, held at {item.initial:.9g}')
+                note(name, f'has no sample in the log, held at {item.initial:.9g}')
+                notable[name] = 'empty'
             elif first_used > 0:
-                notes.append(f'input {name} is held at {item.initial:.9g} until its first sample at '
-                             f'{milliseconds(first_used)}')
+                note(name, f'is held at {item.initial:.9g} until its first sample at {milliseconds(first_used)}')
+                if first_used > LATE_SAMPLE_US:
+                    notable[name] = 'remark'
             if limited_count:
-                notes.append(f'input {name} is limited to the range of {item.type} in {limited_count} samples, '
-                             f'first at {milliseconds(limited_first)}')
+                notable[name] = 'remark'
+                note(name, f'is limited to the range of {item.type} in {limited_count} samples, '
+                           f'first at {milliseconds(limited_first)}')
         except ValueError as exc:
-            problems.add(f'Input {name}: {exc}')
+            problems.add(f'Input {name}: {exc}', name)
+    if report is not None:
+        report.update(inputs=describe_inputs(definitions, signals, chosen, selected, problems, remarks, notable),
+                      problems=[message for message, name in problems.found.items() if not name],
+                      outputs=list(missing.found), ticks=count, tick_ms=tick, warmup_ms=warmup)
+        return None
     problems.raise_found()
 
     units = dict.fromkeys(unit for unit, _ in selected.values())
