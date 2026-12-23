@@ -395,7 +395,7 @@ class TestVerdicts(WindowCase):
         source.write_text(source.read_text().replace('++runs;', '++runs; missing_name = 1;'))
         self.run_scenario(window)
         self.assert_state(window, 'ERROR')
-        self.assertRegex(window.verdict.sentence.full, r'^ctrl\.c line \d+: error .*missing_name')
+        self.assertRegex(window.verdict.sentence.full, r'^ctrl\.c line \d+: error\b.*missing_name')
         self.assertNotIn(str(project.parent), window.verdict.sentence.full)
         self.assertIn(str(source), window.verdict.sentence.toolTip())
         # The message stands once: in the bar and in the log, not once more on the ready page.
@@ -2443,6 +2443,9 @@ class TestSignalListAndDetails(WindowCase):
         window = self.shown('highlight long', lambda folder: forty_inputs(folder)[0])
         tree, items = window.signals.tree, window.signals.items
         bar = tree.verticalScrollBar()
+        # Low enough for a scroll bar with the small rows of any font.
+        window.resize(1280, 520)
+        settle()
         self.assertGreater(bar.maximum(), 0)
         bar.setValue(0)
         settle()

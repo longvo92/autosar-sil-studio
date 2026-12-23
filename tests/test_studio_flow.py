@@ -43,16 +43,25 @@ class Steps:
         menu, chosen = button.menu(), []
 
         def pick():
+            if not menu.isVisible():
+                return
+            timer.stop()
             entry = next((action for action in menu.actions() if action.text() == text), None)
-            if menu.isVisible() and entry is not None:
-                chosen.append(text)
+            chosen.append(entry is not None)
+            if entry is not None:
                 QTest.mouseClick(menu, Qt.MouseButton.LeftButton, pos=menu.actionGeometry(entry).center())
             menu.hide()
 
-        # The click on the button returns only after the menu is closed.
-        QTimer.singleShot(200, pick)
-        self.click(name, button)
-        if not chosen:
+        # Up to PySide6 6.11 the click on the button returns after the menu is closed, later ones return at once.
+        timer = QTimer()
+        timer.timeout.connect(pick)
+        timer.start(50)
+        try:
+            self.click(name, button)
+            wait_until(lambda: chosen, 30)
+        finally:
+            timer.stop()
+        if not chosen[0]:
             raise AssertionError(f'The menu has no entry "{text}"')
         self.names.append(text)
 
