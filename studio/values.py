@@ -1,24 +1,26 @@
-"""Values at the cursor for the signals of the scope, and the runnables and calls of that tick."""
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QSplitter, QTableWidget, QTableWidgetItem,
+"""The tables of the inspector: the values of all shown signals, and the runnables and calls of a tick."""
+from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QPalette
+from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QLayout, QPushButton, QSizePolicy, QStyle,
+                               QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 from studio.model import CHANGE, MISMATCH, number_text
 
 
-HEADERS = ('Signal', 'Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A')
-SIGNAL, RAW, PHYSICAL, TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA = range(len(HEADERS))
-# The least width of the signal names; with many value columns the table scrolls instead of cutting them away.
-NAME_WIDTH = 110
+HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A')
+RAW, PHYSICAL, TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA = range(len(HEADERS))
 MISMATCH_COLOR, CHANGE_COLOR = QColor('#fbdcd7'), QColor('#fdeccb')
+ROW_HEIGHT = 21
+# The space on each side of the text of a cell.
+PAD = 6
 
 
 def table(headers, stretch=0):
     widget = QTableWidget(0, len(headers))
     widget.setHorizontalHeaderLabels(headers)
     widget.verticalHeader().setVisible(False)
-    widget.verticalHeader().setDefaultSectionSize(21)
+    widget.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
     widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -46,70 +48,207 @@ def fill(widget, row, column, text, *, align_right=False, color=None, tooltip=No
     return item
 
 
-class ValuesPanel(QWidget):
-    picked = Signal(str)
-    # A row of the runnables was clicked: instance and runnable.
-    runnable_picked = Signal(str, str)
+def converted(column, value, physical):
+    """A physical value of the result file in the units that are shown."""
+    if value is None or physical or not column.scaled:
+        return value
+    n0, n1, d0 = map(float, column.scaling)
+    return (value * d0 - n0) / n1
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.values = table(HEADERS)
-        self.title = QLabel('Values at the cursor')
-        self.runnables = table(('Order', 'Component', 'Runnable', 'ms'), stretch=2)
-        self.calls = table(('Call', 'Count', 'Status', 'Arguments'), stretch=0)
-        self.run_title = QLabel('Runnables of this tick, in order')
-        self.call_title = QLabel('Calls of this tick')
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(self.values)
-        for label, widget in ((self.run_title, self.runnables), (self.call_title, self.calls)):
-            box = QWidget()
-            layout = QVBoxLayout(box)
-            layout.setContentsMargins(0, 4, 0, 0)
-            layout.setSpacing(2)
-            layout.addWidget(label)
-            layout.addWidget(widget)
-            splitter.addWidget(box)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        splitter.setStretchFactor(2, 1)
-        splitter.setSizes([260, 150, 90])
-        splitter.setChildrenCollapsible(False)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(3)
-        layout.addWidget(self.title)
-        layout.addWidget(splitter, 1)
-        self.keys = []
-        self.values.cellClicked.connect(lambda row, _: self.picked.emit(self.keys[row]))
-        self.runnables.cellClicked.connect(
-            lambda row, _: self.runnable_picked.emit(*(self.runnables.item(row, column).text() for column in (1, 2))))
-        self.clear()
 
-    def _size_names(self):
-        header = self.values.horizontalHeader()
-        others = 0
-        for column in range(1, len(HEADERS)):
-            if not self.values.isColumnHidden(column):
-                others += max(self.values.sizeHintForColumn(column), header.sectionSizeHint(column))
-        if self.values.viewport().width() - others >= NAME_WIDTH:
-            header.setSectionResizeMode(SIGNAL, QHeaderView.ResizeMode.Stretch)
-        else:
-            header.setSectionResizeMode(SIGNAL, QHeaderView.ResizeMode.Interactive)
-            header.resizeSection(SIGNAL, NAME_WIDTH)
+def enum_text(column, value):
+    """A number as it is read: with the text of its enumeration, a boolean as its text alone."""
+    if value is None:
+        return ''
+    text = number_text(value, 9 if column.is_float else 10)
+    if column.enum and float(value).is_integer() and int(value) in column.enum:
+        name = column.enum[int(value)]
+        return name if column.type == 'boolean' else f'{name} ({text})'
+    return text
+
+
+class Wrapped(QStyledItemDelegate):
+    """A value that is wider than its column goes on in the next line; it is never cut."""
+
+    def paint(self, painter, option, index):
+        option = QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        text, option.text = option.text, ''
+        style = option.widget.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
+        selected = option.state & QStyle.StateFlag.State_Selected
+        painter.save()
+        painter.setFont(option.font)
+        painter.setPen(option.palette.color(QPalette.ColorRole.HighlightedText if selected
+                                            else QPalette.ColorRole.Text))
+        painter.drawText(option.rect.adjusted(PAD, 0, -PAD, 0),
+                         int(option.displayAlignment) | Qt.TextFlag.TextWrapAnywhere, text)
+        painter.restore()
+
+
+def capped(need, room):
+    """Give every column what it needs; where that is too much, only the widest ones give way."""
+    widths, left = {}, room
+    for position, column in enumerate(sorted(need, key=need.get)):
+        widths[column] = min(need[column], max(left // (len(need) - position), 1))
+        left -= widths[column]
+    return widths
+
+
+def line(label):
+    """A label that stays as high as its text; the height that is left belongs to the tables."""
+    label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+    return label
+
+
+def keep_low(layout):
+    """Make a widget no higher than its lines and rows, so that its parent gives free height to who can use it."""
+    layout.setSizeConstraint(QLayout.SizeConstraint.SetMaximumSize)
+
+
+class FitTable(QTableWidget):
+    """A table that never scrolls sideways. The flexible columns hold names: they take what the values leave, at least
+    least pixels each, and cut the names in the middle. Values that still do not fit go on in the next line.
+
+    It is at most as high as its rows, asks for preferred of them and keeps lowest of them in view. It does not get
+    lower again until other things are listed, so that the widgets around it stand still while the cursor moves.
+    """
+
+    # Enter on a row.
+    entered = Signal(int)
+
+    def __init__(self, headers, flexible=(), least=0, preferred=6, lowest=3, parent=None):
+        super().__init__(0, len(headers), parent)
+        self.setHorizontalHeaderLabels(headers)
+        self.flexible, self.least = tuple(flexible), least
+        self.preferred, self.lowest = preferred, lowest
+        # The widest of every column so far, so that the columns stand still while the cursor moves.
+        self._widest, self._tallest, self._fitting = {}, 0, False
+        self._wrapped = Wrapped(self)
+        self.verticalHeader().setVisible(False)
+        self.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
+        self.verticalHeader().setMinimumSectionSize(ROW_HEIGHT)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.setWordWrap(False)
+        header = self.horizontalHeader()
+        header.setMinimumSectionSize(1)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        header.setHighlightSections(False)
+
+    def reset_widths(self):
+        """Forget the widths and the height, because other things are listed now."""
+        self._widest, self._tallest = {}, 0
+        self.scrollToTop()
+
+    def reserve(self, column, text):
+        """Keep the width that a text will need, although no cell holds it yet."""
+        width = self.fontMetrics().horizontalAdvance(text) + 2 * PAD + 1
+        self._widest[column] = max(width, self._widest.get(column, 0))
+
+    def fit(self):
+        """Size the columns and rows to what they hold now."""
+        if self._fitting:
+            return
+        self._fitting = True
+        metrics, header = self.fontMetrics(), self.horizontalHeader()
+        columns = [column for column in range(self.columnCount()) if not self.isColumnHidden(column)]
+        need = {}
+        for column in columns:
+            if column in self.flexible:
+                continue
+            width = header.sectionSizeHint(column)
+            for row in range(self.rowCount()):
+                item, widget = self.item(row, column), self.cellWidget(row, column)
+                if widget is not None:
+                    width = max(width, widget.sizeHint().width() + 2)
+                elif item is not None and self.columnSpan(row, column) == 1:
+                    width = max(width, metrics.horizontalAdvance(item.text()) + 2 * PAD + 1)
+            need[column] = self._widest[column] = max(width, self._widest.get(column, 0))
+        available = self.viewport().width()
+        flexible = [column for column in self.flexible if column in columns]
+        widths = capped(need, available - self.least * len(flexible))
+        rest = max(available - sum(widths.values()), 0)
+        shares = flexible or list(widths)
+        for position, column in enumerate(shares):
+            share = rest // len(shares) + (position < rest % len(shares))
+            widths[column] = widths.get(column, 0) + share
+        for column, width in widths.items():
+            header.resizeSection(column, width)
+        narrow = [column for column in need if widths[column] < need[column]]
+        for column in range(self.columnCount()):
+            self.setItemDelegateForColumn(column, self._wrapped if column in narrow else None)
+        for row in range(self.rowCount()):
+            height = ROW_HEIGHT
+            for column in narrow:
+                item = self.item(row, column)
+                if item is not None and self.columnSpan(row, column) == 1:
+                    area = QRect(0, 0, max(widths[column] - 2 * PAD, 1), 100000)
+                    height = max(height, metrics.boundingRect(area, Qt.TextFlag.TextWrapAnywhere,
+                                                              item.text()).height() + 4)
+            self.setRowHeight(row, height)
+        self._limit_height()
+        self._fitting = False
+
+    def _header_height(self):
+        header = self.horizontalHeader()
+        return 0 if header.isHidden() else header.sizeHint().height()
+
+    def _limit_height(self):
+        """No higher than the rows, so that a short table leaves no empty box."""
+        content = sum(self.rowHeight(row) for row in range(self.rowCount()))
+        self._tallest = max(self._tallest, content + self._header_height() + 2 * self.frameWidth())
+        self.setMaximumHeight(self._tallest)
+        self.setMinimumHeight(min(self._tallest, self.lowest * ROW_HEIGHT + self._header_height()))
+        self.updateGeometry()
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(),
+                     min(self._tallest, self.preferred * ROW_HEIGHT + self._header_height()))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._size_names()
+        self.fit()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentRow() >= 0:
+            self.entered.emit(self.currentRow())
+        else:
+            super().keyPressEvent(event)
+
+
+class AllValues(QWidget):
+    """The values at the cursor of every signal of the scope: a line with the name, a line with its values."""
+
+    picked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.title = line(QLabel('Values at the cursor'))
+        self.title.setWordWrap(True)
+        self.table = FitTable(HEADERS)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addWidget(self.title)
+        layout.addWidget(self.table, 1)
+        keep_low(layout)
+        self.keys, self._listed = [], None
+        self.table.cellClicked.connect(lambda row, _: self._pick(row))
+        self.table.entered.connect(self._pick)
+
+    def _pick(self, row):
+        self.picked.emit(self.keys[row // 2])
 
     def clear(self):
-        self.keys = []
-        for widget in (self.values, self.runnables, self.calls):
-            widget.setRowCount(0)
-        for column in (TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA):
-            self.values.setColumnHidden(column, True)
-        self.title.setText('Values at the cursor')
-        self.run_title.setText('Runnables of this tick, in order')
-        self.call_title.setText('Calls of this tick')
+        self.keys, self._listed = [], None
+        self.table.clearSpans()
+        self.table.setRowCount(0)
+        self.table.reset_widths()
 
     def update_values(self, scope):
         run = scope.run_data
@@ -118,59 +257,111 @@ class ValuesPanel(QWidget):
             return
         columns = scope.shown_columns()
         colors = {key: color for lane in scope.lanes for key, color in lane.colors.items()}
-        self.keys = [column.key for column in columns]
         tick, other = scope.cursor, scope.second
+        listed = [column.key for column in columns], scope.physical, other is None
+        if listed != self._listed:
+            self.clear()
+            self._listed = listed
+            self.table.setRowCount(2 * len(columns))
+            for position in range(len(columns)):
+                self.table.setSpan(2 * position, 0, 1, len(HEADERS))
+        self.keys = listed[0]
         unit = 'physical' if scope.physical else 'raw'
         self.title.setText(f'Values at {run.time_ms(tick)} ms; expected, baseline and logged are {unit}')
-        self.values.setRowCount(len(columns))
         shown = {TEXT: False, EXPECTED: False, BASELINE: False, LOGGED: False,
                  AT_B: other is not None, DELTA: other is not None}
-        for row, column in enumerate(columns):
+        for position, column in enumerate(columns):
             sample = run.sample(column, tick)
-
-            def converted(value):
-                if value is None or scope.physical or not column.scaled:
-                    return value
-                n0, n1, d0 = map(float, column.scaling)
-                return (value * d0 - n0) / n1
-
-            def actual(sample_):
-                return sample_.physical if scope.physical else sample_.raw
-
             name = column.label + (f' [{column.unit}]' if column.unit else '')
-            fill(self.values, row, SIGNAL, name, foreground=colors.get(column.key),
+            fill(self.table, 2 * position, 0, name, foreground=colors.get(column.key),
                  tooltip=f'{column.name}' + (f'\nwritten by {column.writer}' if column.writer else ''))
+            row = 2 * position + 1
             mark = next((color for kind, color in ((MISMATCH, MISMATCH_COLOR), (CHANGE, CHANGE_COLOR))
                          if tick in run.marked_ticks(column, kind)), None)
             missing = 'no value' if sample.raw is None and column.kind != 'logged' else ''
             digits = 9 if column.is_float else 10
-            fill(self.values, row, RAW, missing or number_text(sample.raw, digits), align_right=True,
+            fill(self.table, row, RAW, missing or number_text(sample.raw, digits), align_right=True,
                  color=mark if not scope.physical else None)
-            fill(self.values, row, PHYSICAL, missing or number_text(sample.physical), align_right=True, color=mark)
-            fill(self.values, row, TEXT, sample.text)
-            for index, value in ((EXPECTED, converted(sample.expected)), (BASELINE, converted(sample.baseline)),
-                                 (LOGGED, converted(sample.logged))):
+            fill(self.table, row, PHYSICAL, missing or number_text(sample.physical), align_right=True, color=mark)
+            fill(self.table, row, TEXT, sample.text)
+            for index, value, series in ((EXPECTED, sample.expected, run.expected),
+                                         (BASELINE, sample.baseline, run.baseline),
+                                         (LOGGED, sample.logged, run.logged)):
+                value = converted(column, value, scope.physical)
                 text = number_text(value)
                 if text and column.enum and float(value).is_integer() and int(value) in column.enum:
                     text = f'{text} {column.enum[int(value)]}'
                 tooltip = None
                 if index == LOGGED and sample.logged_ms is not None:
                     tooltip = f'{text}, last sample at {number_text(sample.logged_ms)} ms'
-                fill(self.values, row, index, text, align_right=True, tooltip=tooltip)
-                shown[index] |= bool(text) or bool(
-                    {EXPECTED: run.expected, BASELINE: run.baseline, LOGGED: run.logged}[index](column) is not None)
+                fill(self.table, row, index, text, align_right=True, tooltip=tooltip)
+                shown[index] |= bool(text) or series(column) is not None
             shown[TEXT] |= bool(column.enum)
             if other is not None:
                 second = run.sample(column, other)
-                value = actual(second)
-                fill(self.values, row, AT_B, second.text or number_text(value), align_right=True)
-                first = actual(sample)
+                value = second.physical if scope.physical else second.raw
+                fill(self.table, row, AT_B, second.text or number_text(value), align_right=True)
+                first = sample.physical if scope.physical else sample.raw
                 delta = None if value is None or first is None else value - first
-                fill(self.values, row, DELTA, number_text(delta), align_right=True)
+                fill(self.table, row, DELTA, number_text(delta), align_right=True)
         for index, visible in shown.items():
-            self.values.setColumnHidden(index, not visible)
-        self._size_names()
+            self.table.setColumnHidden(index, not visible)
+        self.table.fit()
 
+
+class TickTables(QWidget):
+    """The runnables that ran in the tick of the cursor, each with a button to debug it, and the calls of the tick."""
+
+    # The name of a runnable for --debug.
+    debug = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.run_title = line(QLabel('Runnables of this tick, in order'))
+        self.reason = line(QLabel())
+        self.reason.setWordWrap(True)
+        self.reason.setStyleSheet('color: #6e4a00;')
+        self.reason.hide()
+        self.runnables = FitTable(('#', 'Component', 'Runnable', 'ms', ''), flexible=(1, 2), least=70, preferred=4,
+                                  lowest=2)
+        self.call_title = line(QLabel('Calls of this tick'))
+        self.calls = FitTable(('Call', 'Count', 'Status', 'Arguments'), flexible=(0,), least=120, preferred=2,
+                              lowest=1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        for widget, stretch in ((self.run_title, 0), (self.reason, 0), (self.runnables, 3), (self.call_title, 0),
+                                (self.calls, 1)):
+            layout.addWidget(widget, stretch)
+        keep_low(layout)
+        self.blocked = None
+
+    def set_blocked(self, reason):
+        """reason says why nothing can be debugged now, or is None."""
+        self.blocked = reason
+        self.reason.setVisible(reason is not None and self.runnables.rowCount() > 0)
+        self.reason.setText(f'Debug is not available: {reason}.' if reason else '')
+        for row in range(self.runnables.rowCount()):
+            self._offer(self.runnables.cellWidget(row, 4))
+
+    def _offer(self, button):
+        button.setEnabled(self.blocked is None)
+        button.setToolTip('Stop in VS Code at the first RTE access of this runnable' if self.blocked is None
+                          else f'Not available: {self.blocked}.')
+
+    def clear(self):
+        for widget in (self.runnables, self.calls):
+            widget.setRowCount(0)
+            widget.reset_widths()
+
+    def _button(self, row):
+        button = QPushButton('Debug')
+        button.setAutoDefault(False)
+        button.clicked.connect(lambda: self.debug.emit(
+            'runnable:{}.{}'.format(*(self.runnables.item(row, column).text() for column in (1, 2)))))
+        self.runnables.setCellWidget(row, 4, button)
+
+    def update_tick(self, run, tick):
         runnables = run.runnables(tick)
         self.runnables.setRowCount(len(runnables))
         for row, (instance, name, period) in enumerate(runnables):
@@ -178,8 +369,12 @@ class ValuesPanel(QWidget):
             fill(self.runnables, row, 1, instance)
             fill(self.runnables, row, 2, name)
             fill(self.runnables, row, 3, 'init' if period is None else str(period), align_right=True)
+            if self.runnables.cellWidget(row, 4) is None:
+                self._button(row)
+        self.set_blocked(self.blocked)
         self.run_title.setText(f'Runnables of tick {tick}, in order' if runnables
                                else f'No runnable ran in tick {tick}')
+        self.runnables.fit()
         calls = run.calls(tick)
         self.calls.setRowCount(len(calls))
         for row, call in enumerate(calls):
@@ -190,3 +385,6 @@ class ValuesPanel(QWidget):
             fill(self.calls, row, 2, str(call.status), align_right=True)
             fill(self.calls, row, 3, arguments)
         self.call_title.setText('Calls of this tick (last call of each)' if calls else 'No calls in this tick')
+        # Kept for a composition with services, so that it does not come and go with the cursor.
+        self.calls.setVisible(any(service['clients'] for service in run.composition['services']))
+        self.calls.fit()

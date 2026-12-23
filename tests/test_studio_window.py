@@ -245,17 +245,24 @@ class TestVerdicts(WindowCase):
         checked = [item.checkState(0) for item in window.signals.items['signal:Out_Value']]
         self.assertEqual(checked, [Qt.CheckState.Checked] * 2)
 
+        inspector = window.inspector
+        inspector.values_section.set_open(True)
+        inspector.tick_section.set_open(True)
         window.scope.set_cursor(12)
-        table = window.values.values
-        self.assertEqual((table.item(0, RAW).text(), table.item(0, PHYSICAL).text()), ('13', '1.3'))
-        self.assertEqual([window.values.runnables.item(row, 2).text() for row in range(2)], ['Step', 'Run'])
+        table = inspector.values.table
+        self.assertEqual(table.item(0, 0).text(), 'Out_Value')
+        self.assertEqual((table.item(1, RAW).text(), table.item(1, PHYSICAL).text()), ('13', '1.3'))
+        self.assertEqual((inspector.value.text(), inspector.details.text()),
+                         ('1.3', 'raw 13     expected 1.3'))
+        self.assertEqual([inspector.ticks.runnables.item(row, 2).text() for row in range(2)], ['Step', 'Run'])
         self.assertIn('A: 120 ms (tick 12)', window.scope.readout.text())
         lane, = window.scope.lanes
         self.assertEqual(lane.curves[-1][2].max(), 4.0)
         window.scope.units.setCurrentIndex(1)
         lane, = window.scope.lanes
         self.assertEqual(lane.curves[-1][2].max(), 40.0)
-        self.assertIn('raw', window.values.title.text())
+        self.assertIn('raw', inspector.values.title.text())
+        self.assertEqual(inspector.value.text(), '13')
         window.scope.units.setCurrentIndex(0)
 
         # An enumeration or boolean has texts on its axis.
@@ -303,7 +310,9 @@ class TestVerdicts(WindowCase):
         self.assertEqual((window.scope.cursor, window.scope.lane_of('signal:Out_Value')), (25, 0))
         self.assertIs(window.tabs.currentWidget(), window.connections)
         self.assertEqual(window.connections.center_title, 'ctrl')
-        self.assertEqual(window.values.values.item(0, EXPECTED).text(), '99.9')
+        window.inspector.values_section.set_open(True)
+        self.assertEqual(window.inspector.values.table.item(1, EXPECTED).text(), '99.9')
+        self.assertIn('expected 99.9', window.inspector.details.text())
         low, high = window.scope.x_range
         self.assertTrue(low <= 250 <= high)
         window.scope.set_cursor(0)
@@ -368,6 +377,8 @@ class TestVerdicts(WindowCase):
         self.assert_state(window, 'CHANGED')
         self.assertEqual(window.verdict.go_button.text(), 'Go to first change')
         self.assertIn('At 0 ms Out_Value is 0.3, in the baseline 0.1', window.verdict.sentence.full)
+        self.assertEqual((window.scope.cursor, window.inspector.target), (0, ('column', 'signal:Out_Value')))
+        self.assertEqual(window.inspector.mark.text(), 'Differs from baseline')
         window.go_to_first()
         self.assertEqual(window.connections.center_title, 'ctrl')
         lane = window.scope.lanes[window.scope.lane_of('signal:Out_Value')]
@@ -389,7 +400,7 @@ class TestVerdicts(WindowCase):
         self.assertIn('missing_name', window.ready.log.textCursor().block().text())
         cursor = window.ready.log.cursorRect()
         self.assertTrue(window.ready.log.viewport().rect().contains(cursor.center()), cursor)
-        self.assertFalse(window.signal_dock.isVisible() or window.value_dock.isVisible()
+        self.assertFalse(window.signal_dock.isVisible() or window.inspector_dock.isVisible()
                          or window.bottom_dock.isVisible())
         self.assertIsNone(window.run_data)
         self.assertEqual(window.scope.lane_keys(), [])
@@ -412,6 +423,8 @@ class TestVerdicts(WindowCase):
 
     @unittest.skipUnless(os.name == 'nt', 'Debugging needs Windows')
     def test_debug_here(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
         from studio.session import debug_workspace
 
         project = write_project(self.root / 'debug')
@@ -420,13 +433,26 @@ class TestVerdicts(WindowCase):
         self.assertFalse(window.act_debug.isEnabled())
         self.run_scenario(window)
         self.assert_state(window, 'PASS')
+        inspector, left = window.inspector, Qt.MouseButton.LeftButton
+        self.assertEqual(inspector.target, ('column', 'signal:Out_Value'))
         self.assertTrue(window.act_debug.isEnabled())
         self.assertIn('ctrl writes Out_Value', window.act_debug.toolTip())
+        self.assertTrue(inspector.debug_button.isVisible() and inspector.debug_button.isEnabled())
         opened = []
+        window.activateWindow()
 
-        def prepare():
-            self.assertTrue(window.debug_here())
+        def f9():
+            QTest.keyClick(window, Qt.Key.Key_F9)
+
+        def click_debug():
+            QTest.mouseClick(inspector.debug_button, left)
+
+        def prepare(how):
+            how()
+            self.assertTrue(window.engine.running, 'No debug session was started')
             self.assert_state(window, 'RUNNING')
+            self.assertFalse(inspector.debug_button.isEnabled())
+            self.assertIn('a run is active', inspector.note.text())
             wait(window.run_finished)
             settle()
             # The result and its verdict stay on the screen.
@@ -434,46 +460,78 @@ class TestVerdicts(WindowCase):
             session, = json.loads(opened.pop()[1].read_text(encoding='utf-8'))['launch']['configurations']
             return session['name']
 
+        def nothing_starts():
+            self.assertFalse(window.act_debug.isEnabled())
+            self.assertFalse(inspector.debug_button.isVisible())
+            f9()
+            self.assertFalse(window.debug_here())
+            self.assertFalse(window.engine.running)
+
         with (patch('studio.mainwindow.find_vscode', return_value=Path('Code.exe')),
               patch('studio.mainwindow.open_vscode', lambda *args: opened.append(args))):
             window.scope.set_cursor(12)
-            self.assertEqual(prepare(), 'Out_Value at 120 ms')
+            self.assertEqual(prepare(click_debug), 'Out_Value at 120 ms')
             self.assertIn('press F5', window.output.toPlainText())
-            window._select('irv:ctrl.Count')
-            self.assertEqual(prepare(), 'ctrl.Count at 120 ms')
-            window.values.runnables.cellClicked.emit(1, 0)
-            self.assertEqual(prepare(), 'sink.Run at 120 ms')
+            window.select('irv:ctrl.Count')
+            self.assertEqual(prepare(f9), 'ctrl.Count at 120 ms')
+
+            # A runnable is debugged through its button alone; a click on its line changes nothing.
+            inspector.tick_section.set_open(True)
+            settle()
+            runnables = inspector.ticks.runnables
+            QTest.mouseClick(runnables.viewport(), left,
+                             pos=runnables.visualItemRect(runnables.item(1, 2)).center())
+            self.assertEqual((inspector.target, inspector.debug_target()[0]),
+                             (('column', 'irv:ctrl.Count'), 'irv:ctrl.Count'))
+            self.assertFalse(window.engine.running)
+            self.assertEqual(prepare(lambda: QTest.mouseClick(runnables.cellWidget(1, 4), left)),
+                             'sink.Run at 120 ms')
+            self.assertEqual(inspector.target, ('column', 'irv:ctrl.Count'))
             self.assertEqual((opened, self.messages), ([], []))
 
-            # The target follows real clicks and the connections, also back to a signal that stayed current.
-            from PySide6.QtCore import Qt
-            from PySide6.QtTest import QTest
-
+            # What is shown is what is debugged: after repeated clicks on the current signal of the tree,
             tree, item = window.signals.tree, window.signals.items['signal:Out_Twice'][0]
             tree.scrollToItem(item)
             for _ in range(2):
-                QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=tree.visualItemRect(item).center())
-                self.assertEqual(window.debug_target[0], 'signal:Out_Twice')
-                window.values.runnables.cellClicked.emit(0, 0)
-                self.assertEqual(window.debug_target[0], 'runnable:ctrl.Step')
-            window._select('signal:Out_Value')
-            window._select('signal:Out_High')
+                QTest.mouseClick(tree.viewport(), left, pos=tree.visualItemRect(item).center())
+                self.assertEqual((inspector.name.full, inspector.debug_target()[0]),
+                                 ('Out_Twice', 'signal:Out_Twice'))
+                window.follow('signal:Out_High')
+                self.assertEqual(inspector.debug_target()[0], 'signal:Out_High')
+            # after Back and Forward,
+            window.select('signal:Out_Value')
+            window.select('signal:Out_High')
+            QTest.mouseClick(inspector.back, left)
+            self.assertEqual((inspector.name.full, inspector.debug_target()[0]), ('Out_Value', 'signal:Out_Value'))
+            self.assertEqual(prepare(f9), 'Out_Value at 120 ms')
+            QTest.mouseClick(inspector.forward, left)
+            self.assertEqual(inspector.debug_target()[0], 'signal:Out_High')
+            # also those of the drawing, and after a click on a component in it.
             window.connections.back.click()
-            self.assertEqual(window.debug_target[0], 'signal:Out_Value')
-            window.connections.show_component('sink')
-            self.assertFalse(window.act_debug.isEnabled())
+            self.assertEqual(inspector.debug_target()[0], 'signal:Out_Value')
+            window.connections.component_picked.emit('sink')
+            self.assertEqual((inspector.name.full, window.connections.center_title), ('sink', 'sink'))
+            nothing_starts()
 
-            window._select('signal:In_Value')
-            self.assertFalse(window.act_debug.isEnabled())
+            window.select('signal:In_Value')
+            self.assertEqual(inspector.note.text(), 'Set by the scenario')
             self.assertIn('an input that the scenario sets', window.act_debug.toolTip())
-            self.assertFalse(window.debug_here())
+            nothing_starts()
 
             # The ticks of an outdated result may not fit the code that would be built.
-            window._select('signal:Out_Value')
+            window.select('signal:Out_Value')
             source = project.parent / 'ctrl.c'
             source.write_text(source.read_text(encoding='utf-8') + '\n', encoding='utf-8')
             self.assertFalse(window.debug_here())
             self.assertIn('outdated', self.messages.pop())
+            self.assertFalse(inspector.debug_button.isEnabled())
+            self.assertIn('outdated', inspector.note.text())
+            self.assertTrue(inspector.debug_button.isVisible())
+            self.assertFalse(window.act_debug.isEnabled())
+            self.assertFalse(inspector.ticks.runnables.cellWidget(0, 4).isEnabled())
+            self.assertIn('outdated', inspector.ticks.reason.text())
+            f9()
+            self.assertFalse(window.engine.running)
             self.assertEqual(opened, [])
 
         self.run_scenario(window)
@@ -515,7 +573,7 @@ class TestVerdicts(WindowCase):
         self.assertIn('Stop', window.ready.button.text())
         self.assertIn('a run is active', window.act_run.toolTip())
         self.assertRegex(window.ready.progress.text(), r'^(Generating code and test data|Building|Replaying|Working)  ')
-        for dock in (window.signal_dock, window.value_dock, window.bottom_dock):
+        for dock in (window.signal_dock, window.inspector_dock, window.bottom_dock):
             self.assertFalse(dock.isVisible())
         # No drop while a run is active.
         self.assertFalse(drop(window, project.parent / 'good.csv'))
@@ -586,6 +644,7 @@ class TestViews(WindowCase):
         from PySide6.QtGui import QWheelEvent
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QApplication
+        from studio.values import AT_B, DELTA
 
         window, _ = self.shown('mouse')
         scope = window.scope
@@ -644,8 +703,14 @@ class TestViews(WindowCase):
         QTest.keyClick(scope.view, Qt.Key.Key_Left)
         self.assertEqual(scope.cursor, 20)
         scope.set_second(30)
-        # With a second cursor the value table has more columns; the names stay readable.
-        self.assertGreaterEqual(window.values.values.columnWidth(0), 110)
+        # With a second cursor the values table opens, has more columns and still needs no scrolling to the side.
+        self.assertTrue(window.inspector.values_section.open)
+        table = window.inspector.values.table
+        settle()
+        self.assertLessEqual(sum(table.columnWidth(column) for column in range(table.columnCount())
+                                 if not table.isColumnHidden(column)), table.viewport().width())
+        self.assertEqual((table.isColumnHidden(AT_B), table.isColumnHidden(DELTA)), (False, False))
+        self.assertEqual(table.item(1, DELTA).text(), '1')
         QTest.keyClick(scope.view, Qt.Key.Key_C)
         self.assertEqual(scope.x_range, (200, 300))
         QTest.keyClick(scope.view, Qt.Key.Key_F)
@@ -682,7 +747,7 @@ class TestViews(WindowCase):
         window.tabs.setCurrentWidget(window.connections)
         settle()
         view = window.connections
-        view.show_signal('Out_Value')
+        window.select('signal:Out_Value')
         self.assertEqual(view.center_title, 'ctrl')
         self.assertEqual(sorted(view.boxes), ['External inputs', 'Own IRVs', 'ctrl', 'sink'])
         self.assertEqual(sorted(view.links), ['irv:ctrl.Count', 'signal:In_Value', 'signal:Out_Value'])
@@ -701,7 +766,8 @@ class TestViews(WindowCase):
         self.assertEqual(view.center_title, 'ctrl')
         QTest.mouseClick(view.forward, Qt.MouseButton.LeftButton)
         self.assertEqual(view.center_title, 'sink')
-        view.show_signal('In_Value')
+        self.assertEqual(window.inspector.target, ('component', 'sink'))
+        window.select('signal:In_Value')
         self.assertEqual(view.center_title, 'In_Value')
         self.assertIsNone(scope.lane_of('signal:In_Value'))
         click(view.links['signal:In_Value'])
@@ -817,7 +883,7 @@ class TestScreens(WindowCase):
     """Start and ready screen, recent projects, drop and the layout of the docks."""
 
     def assert_docks(self, window, visible):
-        for dock in (window.signal_dock, window.value_dock, window.bottom_dock):
+        for dock in (window.signal_dock, window.inspector_dock, window.bottom_dock):
             self.assertEqual(dock.isVisible(), visible, dock.objectName())
 
     def test_docks_and_verdict_bar_belong_to_their_screens(self):
@@ -850,7 +916,7 @@ class TestScreens(WindowCase):
         self.assert_docks(window, True)
         self.assertTrue(window.verdict_toolbar.isVisible())
         self.assertGreaterEqual(window.signal_dock.width(), 250)
-        self.assertGreaterEqual(window.value_dock.width(), 400)
+        self.assertGreaterEqual(window.inspector_dock.width(), 400)
 
         # Another project without a result takes them away again.
         window.open_project(write_project(self.root / 'screens too'))
@@ -918,6 +984,72 @@ class TestScreens(WindowCase):
         QTest.keyClick(window, Qt.Key.Key_F5, Qt.KeyboardModifier.ShiftModifier)
         wait(window.run_finished, 60)
         self.assert_state(window, 'STOPPED')
+
+    def test_wheel_and_keys_never_open_a_dialog_of_the_scenario_box(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from studio.mainwindow import CHOICE_ROLE
+
+        project = write_project(self.root / 'box')
+        window = self.window()
+        window.open_project(project)
+        opened = []
+        window.new_log_scenario = lambda *_: opened.append('log')
+        window.browse_scenario = lambda *_: opened.append('browse')
+        combo = window.scenarios
+        rows = {combo.itemData(row, CHOICE_ROLE): row for row in range(combo.count())
+                if combo.itemData(row, CHOICE_ROLE)}
+
+        def turn(notches):
+            center = QPointF(combo.rect().center())
+            QApplication.sendEvent(combo, QWheelEvent(
+                center, QPointF(combo.mapToGlobal(combo.rect().center())), QPoint(), QPoint(0, 120 * notches),
+                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+            settle()
+
+        def shown():
+            self.assertIsNone(combo.currentData(CHOICE_ROLE))
+            self.assertEqual(opened, [])
+            return combo.currentText()
+
+        # The wheel and the keys go through the scenarios and stop at the last one.
+        turn(-1)
+        self.assertEqual(shown(), 'open.csv')
+        for _ in range(8):
+            turn(-1)
+        self.assertEqual(shown(), 'wrong.csv')
+        self.assertEqual(window.scenario().name, 'wrong.csv')
+        turn(5)
+        self.assertEqual(shown(), 'good.csv')
+        combo.setFocus()
+        for key, name in ((Qt.Key.Key_Down, 'open.csv'), (Qt.Key.Key_PageDown, 'wrong.csv'),
+                          (Qt.Key.Key_Down, 'wrong.csv'), (Qt.Key.Key_Up, 'open.csv'), (Qt.Key.Key_End, 'wrong.csv'),
+                          (Qt.Key.Key_Home, 'good.csv'), (Qt.Key.Key_N, 'good.csv'), (Qt.Key.Key_B, 'good.csv')):
+            QTest.keyClick(combo, key)
+            settle()
+            self.assertEqual(shown(), name, key)
+
+        # A choice in the open list is deliberate: with the mouse or with Enter.
+        for choice, how in (('log', 'mouse'), ('browse', 'enter')):
+            combo.showPopup()
+            settle()
+            view = combo.view()
+            index = combo.model().index(rows[choice], 0)
+            view.scrollTo(index)
+            if how == 'mouse':
+                # The list ignores a release that follows its opening at once.
+                QTest.qWait(QApplication.doubleClickInterval() + 50)
+                QTest.mouseMove(view.viewport(), view.visualRect(index).center())
+                QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(index).center())
+            else:
+                view.setCurrentIndex(index)
+                QTest.keyClick(view, Qt.Key.Key_Return)
+            settle()
+            self.assertEqual(opened, [choice], how)
+            opened.clear()
+            self.assertEqual(shown(), 'good.csv')
 
     def test_recent_projects(self):
         from PySide6.QtCore import Qt
@@ -1091,6 +1223,329 @@ class TestScreens(WindowCase):
             self.run_scenario(window)
             self.assertEqual(window.dockWidgetArea(window.signal_dock), right)
             self.assert_docks(window, True)
+
+
+def listed(table):
+    """The rows of the list of the inspector: a title as text, a signal as (name, now, before, mark)."""
+    return [table.item(row, 0).text() if table.columnSpan(row, 0) > 1
+            else tuple(table.item(row, column).text() for column in range(4)) for row in range(table.rowCount())]
+
+
+def forty_inputs(folder):
+    """A hand-made result of one component with 40 inputs, long AUTOSAR names and long enumeration literals."""
+    from sil_result import write_result
+    from tests.test_studio_model import column, rows_of, signal
+
+    component = 'DoorControl_SWC_LeftFront_WindowLift_AntiPinch'
+    names = [f'R_DoorLeftFront_WindowPosition_Sensor{index:02}_DE_FilteredRawValue' for index in range(38)]
+    mode, ratio = 'R_VehicleMode_DE_IgnitionAndPowerTrainState', 'R_Ratio_DE_SupplyVoltageRatio'
+    output = 'P_DoorStatus_LeftFront_DE_WindowMovementRequest_AntiPinchProtection'
+    columns = [column('signal', name, 'uint32', 'input') for name in names]
+    columns += [column('signal', mode, 'uint8', 'input'), column('signal', ratio, 'float32', 'input'),
+                column('signal', output, 'uint16')]
+    literals = [[0, 'IgnitionState_Off_WaitingForWakeUpRequestOfTheGateway'],
+                [1, 'IgnitionState_Run_CrankingCompletedAndVoltageStable']]
+    values = [[100000 * index + tick for tick in range(8)] for index in range(38)]
+    values += [[tick % 2 for tick in range(8)], [49.999992 + tick for tick in range(8)], [0] * 8]
+    signals = [signal(name, 'uint32', None, [component]) for name in names]
+    signals += [signal(mode, 'uint8', None, [component], enum=literals), signal(ratio, 'float32', None, [component]),
+                signal(output, 'uint16', component, [])]
+    metadata = {'verdict': 'NOT CHECKED', 'messages': [], 'assumptions': [], 'tick_ms': 10, 'ticks': 8,
+                'warmup_ms': 0, 'columns': columns, 'inputs': [], 'expected': [], 'mismatches': [], 'baseline': None,
+                'logged': [], 'held': [], 'composition': {'components': [component], 'signals': signals, 'irvs': [],
+                                                          'services': [], 'schedule': [
+                                                              {'instance': component, 'name': f'{component}_Step',
+                                                               'period': 10, 'offset': 0}]}}
+    path = Path(folder) / 'forty.silrun'
+    write_result(path, metadata, {'rows': rows_of(columns, values)})
+    return path, f'signal:{output}'
+
+
+class TestInspector(WindowCase):
+    """The inspector with hand-made results, which hold every kind of value and need no build."""
+
+    def shown(self, name, make=None):
+        from studio.model import Run
+        from tests.test_studio_model import hand_made
+
+        project = self.root / name / 'project.json'
+        if not project.is_file():
+            write_project(project.parent)
+        window = self.window()
+        window.open_project(project)
+        with tempfile.TemporaryDirectory() as folder:
+            run = Run.load((make or hand_made)(folder))
+        window.show_run(run, {'scenario': window.scenario(), 'settings': window._settings_key()})
+        settle()
+        return window
+
+    def click_row(self, table, name):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        row = next(row for row in range(table.rowCount()) if table.item(row, 0).text() == name)
+        table.scrollToItem(table.item(row, 0))
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton,
+                         pos=table.visualItemRect(table.item(row, 0)).center())
+        settle()
+
+    def test_head_of_the_first_difference(self):
+        window = self.shown('head')
+        inspector = window.inspector
+        # Without a click: the first mismatch, its tick and the scope around it.
+        self.assertEqual((window.scope.cursor, inspector.target), (2, ('column', 'signal:Torque')))
+        low, high = window.scope.x_range
+        self.assertTrue(low <= 20 <= high)
+        self.assertEqual((inspector.name.full, inspector.time.text(), inspector.value.text()),
+                         ('Torque', '20 ms', '-3 Nm'))
+        self.assertEqual(inspector.mark.text(), 'Differs from expected')
+        self.assertTrue(inspector.mark.isVisible())
+        self.assertEqual(inspector.details.text(), 'raw -25     expected -2.5     baseline -3')
+        self.assertEqual(inspector.writer.full, 'Written by ctrl')
+        self.assertEqual(inspector.read_by.text(), 'Read by: sink')
+        self.assertTrue(inspector.debug_button.isVisible() and inspector.debug_button.isEnabled())
+        self.assertEqual(inspector.note.text(), 'Stops where this value is written.')
+        window.scope.units.setCurrentIndex(1)
+        self.assertEqual((inspector.value.text(), inspector.details.text()),
+                         ('-25', 'physical -3 Nm     expected -20     baseline -25'))
+        window.scope.units.setCurrentIndex(0)
+        window.scope.set_cursor(4)
+        self.assertEqual(inspector.mark.text(), 'Differs from baseline')
+        window.scope.set_cursor(0)
+        self.assertFalse(inspector.mark.isVisible())
+        window.select('signal:Mode')
+        window.scope.set_cursor(5)
+        self.assertEqual(inspector.value.text(), 'OFF (0)')
+        self.assertEqual(inspector.details.text(), 'expected ON (1)     baseline OFF (0)     logged ON (1) (at 25 ms)')
+        self.assertEqual(inspector.read_by.text(), 'Read by: nobody in this composition')
+
+    def test_inputs_now_and_before(self):
+        window = self.shown('inputs')
+        table = window.inspector.list
+        window.scope.set_cursor(0)
+        # At the first tick there is nothing before.
+        self.assertEqual(listed(table), ['Inputs of ctrl', ('Speed', '0', '', ''),
+                                         ('Dem.Report out Code', 'no value', '', ''), 'Own variables',
+                                         ('State', '0', '', '')])
+        window.scope.set_cursor(2)
+        self.assertEqual(listed(table), ['Inputs of ctrl', ('Speed', '20', '10', 'changed'),
+                                         ('Dem.Report out Code', 'no value', '11', 'changed'), 'Own variables',
+                                         ('State', '1', '0', 'changed')])
+        window.scope.set_cursor(3)
+        self.assertEqual(listed(table)[2:], [('Dem.Report out Code', 'no value', 'no value', ''), 'Own variables',
+                                             ('State', '1', '1', '')])
+
+    def test_following_an_input_and_coming_back(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        window = self.shown('follow')
+        inspector, table = window.inspector, window.inspector.list
+        self.assertIsNone(window.scope.lane_of('signal:Speed'))
+        self.click_row(table, 'Speed')
+        self.assertEqual(inspector.target, ('column', 'signal:Speed'))
+        self.assertIsNotNone(window.scope.lane_of('signal:Speed'))
+        # An external input is set by the scenario; there is nothing to stop at.
+        self.assertEqual((inspector.writer.full, inspector.note.text()), ('External input', 'Set by the scenario'))
+        self.assertFalse(inspector.debug_button.isVisible())
+        self.assertFalse(window.act_debug.isEnabled())
+        self.assertFalse(table.isVisible())
+        self.assertEqual(inspector.read_by.text(), 'Read by: ctrl')
+        QTest.mouseClick(inspector.back, Qt.MouseButton.LeftButton)
+        self.assertEqual(inspector.target, ('column', 'signal:Torque'))
+        QTest.mouseClick(inspector.forward, Qt.MouseButton.LeftButton)
+        self.assertEqual(inspector.target, ('column', 'signal:Speed'))
+        QTest.mouseClick(inspector.back, Qt.MouseButton.LeftButton)
+
+        # The arrow keys walk the signals and pass the titles; Enter follows.
+        window.activateWindow()
+        table.setFocus()
+        table.setCurrentCell(1, 0)
+        walked = []
+        for _ in range(2):
+            QTest.keyClick(table, Qt.Key.Key_Down)
+            walked.append(table.currentRow())
+        self.assertEqual(walked, [2, 4])
+        QTest.keyClick(table, Qt.Key.Key_Return)
+        settle()
+        self.assertEqual(inspector.target, ('column', 'irv:ctrl.State'))
+        self.assertTrue(table.hasFocus())
+        self.assertEqual(table.currentRow(), 1)
+        QTest.keyClick(table, Qt.Key.Key_Return)
+        self.assertEqual(inspector.target, ('column', 'signal:Speed'))
+
+    def test_inter_runnable_variable_call_stub_and_logged(self):
+        window = self.shown('kinds')
+        inspector = window.inspector
+        window.select('irv:ctrl.State')
+        window.scope.set_cursor(2)
+        self.assertEqual((inspector.name.full, inspector.writer.full), ('ctrl.State', 'Written by ctrl'))
+        self.assertEqual(inspector.debug_target(), ('irv:ctrl.State', 'ctrl writes ctrl.State'))
+        self.assertEqual(inspector.note.text(), 'Stops where this value is written.')
+        self.assertFalse(inspector.read_by.isVisible())
+        # Held since an earlier tick: the write may be there.
+        window.scope.set_cursor(3)
+        self.assertIn('may stop at an earlier tick', inspector.note.text())
+
+        window.select('call:out.ctrl.Dem.Report.Code')
+        window.scope.set_cursor(1)
+        self.assertEqual((inspector.writer.full, inspector.value.text()), ('Called by ctrl', '11'))
+        self.assertEqual(inspector.debug_target(), ('call:ctrl.Dem.Report', 'ctrl calls ctrl.Dem.Report'))
+        self.assertEqual(inspector.note.text(), 'Stops where this call is made.')
+        rows = listed(inspector.list)
+        self.assertEqual(rows[0], 'This call')
+        self.assertEqual([row[:2] for row in rows[1:5]],
+                         [('Dem.Report count', '1'), ('Dem.Report status', '0'), ('Dem.Report in Event', 'PASSED'),
+                          ('Dem.Report out Code', '11')])
+        # Its outputs are listed with the call and not once more as inputs.
+        self.assertEqual([row if isinstance(row, str) else row[0] for row in rows[5:]],
+                         ['Inputs of ctrl', 'Speed', 'Own variables', 'State'])
+        window.scope.set_cursor(3)
+        self.assertEqual(inspector.value.text(), 'no value')
+        self.assertIn('none in this tick, so it stops at an earlier one', inspector.note.text())
+
+        for key, origin, note in (('stub:status.report', 'Response of a stub', 'Set by the scenario'),
+                                  ('logged:Ecu_Only', 'Logged output', 'No component computes it')):
+            window.select(key)
+            self.assertEqual(inspector.writer.full, origin)
+            self.assertIn(note, inspector.note.text())
+            self.assertFalse(inspector.debug_button.isVisible())
+        inspector.show_component(None)
+        self.assertEqual([row if isinstance(row, str) else row[0] for row in listed(inspector.list)],
+                         ['External inputs', 'Speed'])
+
+    def test_sections_are_remembered_and_the_values_open_with_the_second_cursor(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        left = Qt.MouseButton.LeftButton
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(self.root / 'section home')}):
+            window = self.shown('sections')
+            inspector = window.inspector
+            self.assertEqual(inspector.open_sections(), [])
+            window.scope.set_cursor(3)
+            # A closed section is not kept up to date.
+            self.assertEqual((inspector.values.table.rowCount(), inspector.ticks.runnables.rowCount()), (0, 0))
+            QTest.mouseClick(window.scope.second_button, left)
+            self.assertEqual(inspector.open_sections(), ['values'])
+            self.assertTrue(inspector.values.table.isVisible())
+            self.assertGreater(inspector.values.table.rowCount(), 0)
+            # Closed by the user it stays closed while the second cursor is there.
+            QTest.mouseClick(inspector.values_section.button, left)
+            window.scope.set_cursor(4)
+            self.assertEqual(inspector.open_sections(), [])
+            QTest.mouseClick(window.scope.second_button, left)
+            QTest.mouseClick(window.scope.second_button, left)
+            self.assertEqual(inspector.open_sections(), ['values'])
+            window.close()
+            # What opened by itself is not a choice of the user.
+            window = self.shown('sections')
+            self.assertEqual(window.inspector.open_sections(), [])
+            QTest.mouseClick(window.inspector.tick_section.button, left)
+            self.assertGreater(window.inspector.ticks.runnables.rowCount(), 0)
+            window.close()
+            window = self.shown('sections of another project')
+            self.assertEqual(window.inspector.open_sections(), ['tick'])
+
+    def assert_fits(self, table):
+        """No scrolling to the side, and no value is cut: it has the width or goes on in the next line."""
+        from studio.values import PAD
+
+        self.assertFalse(table.horizontalScrollBar().isVisible())
+        columns = [column for column in range(table.columnCount()) if not table.isColumnHidden(column)]
+        self.assertLessEqual(sum(map(table.columnWidth, columns)), table.viewport().width())
+        for row in range(table.rowCount()):
+            for column in columns:
+                item = table.item(row, column)
+                if column in table.flexible or item is None or table.columnSpan(row, column) > 1:
+                    continue
+                width = table.fontMetrics().horizontalAdvance(item.text())
+                if width > table.columnWidth(column) - 2 * PAD:
+                    self.assertIsNotNone(table.itemDelegateForColumn(column), item.text())
+                    self.assertGreater(table.rowHeight(row), table.fontMetrics().lineSpacing() * 1.5, item.text())
+
+    def test_forty_inputs_and_long_names_at_the_smallest_size(self):
+        from studio.values import ROW_HEIGHT
+
+        output = {}
+
+        def make(folder):
+            path, output['key'] = forty_inputs(folder)
+            return path
+
+        window = self.shown('forty', make)
+        inspector, table = window.inspector, window.inspector.list
+        window.select(output['key'])
+        window.scope.set_cursor(3)
+        settle()
+        self.assertEqual((window.width(), window.height()), (1280, 800))
+        self.assertEqual(table.rowCount(), 41)
+        self.assertGreater(table.verticalScrollBar().maximum(), 0)
+        self.assertGreaterEqual(table.columnWidth(0), 130)
+        self.assert_fits(table)
+        inside = inspector.rect()
+
+        def assert_head_in_view():
+            for widget in (inspector.name, inspector.value, inspector.writer, inspector.debug_button):
+                self.assertTrue(widget.isVisible())
+                self.assertTrue(inside.contains(widget.mapTo(inspector, widget.rect().center())), widget)
+            self.assertGreaterEqual(inspector.debug_button.height(), 30)
+
+        assert_head_in_view()
+        # The list stands where it was scrolled to while the cursor moves.
+        table.verticalScrollBar().setValue(table.verticalScrollBar().maximum())
+        place = table.verticalScrollBar().value()
+        widths = [table.columnWidth(column) for column in range(4)]
+        window.scope.set_cursor(4)
+        self.assertEqual(table.verticalScrollBar().value(), place)
+        self.assertEqual([table.columnWidth(column) for column in range(4)], widths)
+
+        for section in (inspector.values_section, inspector.tick_section):
+            section.set_open(True)
+        window.scope.set_second(6)
+        settle()
+        self.assertEqual((window.width(), window.height()), (1280, 800))
+        inside = inspector.rect()
+        assert_head_in_view()
+        for shown in (table, inspector.values.table, inspector.ticks.runnables):
+            self.assertGreaterEqual(shown.viewport().height(), min(2, shown.rowCount()) * ROW_HEIGHT)
+            self.assert_fits(shown)
+
+    def test_first_difference_after_a_run_and_a_rerun(self):
+        project = write_project(self.root / 'first')
+        window = self.window()
+        window.open_project(project)
+        self.run_scenario(window)
+        self.assert_state(window, 'PASS')
+        window.scope.set_cursor(12)
+        window.scope.set_x_range(100, 200)
+        window.select('signal:Out_Twice')
+        # Without a difference the view and the shown signal stay.
+        self.run_scenario(window)
+        self.assertEqual((window.scope.cursor, window.scope.x_range, window.inspector.target),
+                         (12, (100, 200), ('column', 'signal:Out_Twice')))
+
+        def assert_at(tick):
+            self.assert_state(window, 'FAIL')
+            self.assertEqual((window.scope.cursor, window.inspector.target),
+                             (tick, ('column', 'signal:Out_Value')))
+            low, high = window.scope.x_range
+            self.assertTrue(low <= 10 * tick <= high, window.scope.x_range)
+            self.assertIsNotNone(window.scope.lane_of('signal:Out_Value'))
+            self.assertTrue(window.inspector.mark.isVisible())
+
+        self.run_scenario(window, 'wrong.csv')
+        assert_at(25)
+        window.scope.set_cursor(30)
+        window.select('signal:Out_Twice')
+        self.run_scenario(window)
+        assert_at(25)
+        # A change of the code moves the first difference to an earlier tick.
+        source = project.parent / 'ctrl.c'
+        source.write_text(source.read_text(encoding='utf-8').replace(
+            'value + 1', 'value + (runs > 10u ? 3 : 1)'), encoding='utf-8')
+        self.run_scenario(window)
+        assert_at(10)
 
 
 class TestDialogs(WindowCase):

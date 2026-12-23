@@ -66,14 +66,6 @@ class Steps:
         self.names.append(name)
 
 
-def button_of(window, action):
-    """The visible button of a toolbar action."""
-    from PySide6.QtWidgets import QToolButton
-
-    return next(button for button in window.findChildren(QToolButton)
-                if button.defaultAction() is action and button.isVisible())
-
-
 def push_button(widget, text):
     from PySide6.QtWidgets import QPushButton
 
@@ -194,8 +186,7 @@ class TestJobs(WindowCase):
         steps, opened = Steps(), []
         with (patch('studio.mainwindow.find_vscode', return_value=Path('Code.exe')),
               patch('studio.mainwindow.open_vscode', lambda *args: opened.append(args))):
-            steps.click('Go to first mismatch', window.verdict.go_button)
-            steps.click('Debug here', button_of(window, window.act_debug))
+            steps.click('Debug here', window.inspector.debug_button)
             wait(window.run_finished)
             settle()
         session, = json.loads(opened.pop()[1].read_text(encoding='utf-8'))['launch']['configurations']
@@ -203,7 +194,7 @@ class TestJobs(WindowCase):
         self.assertEqual(session['name'], 'Out_Value at 250 ms')
         steps.outside('F5 in VS Code')
         self.assertEqual(self.messages, [])
-        self.assertEqual(steps.names, ['Go to first mismatch', 'Debug here', 'F5 in VS Code'])
+        self.assertEqual(steps.names, ['Debug here', 'F5 in VS Code'])
 
 
 if __name__ == '__main__':

@@ -458,23 +458,24 @@ a service answered by a default, a signal limited to the range of its type. The 
 assumptions. Their number is in the verdict bar; a click lists them.</p>
 <h2>How to find a fault</h2>
 <ol>
-<li>Run the scenario (F5).</li>
-<li>Click <b>Go to first mismatch</b> (or first change). The scope shows the signal and puts the cursor on the first
-wrong tick.</li>
-<li>Look at <b>Connections</b>: the component in the middle wrote the signal. Its inputs are on the left, with their
-values at the cursor. A click on a line adds that signal to the scope; a click on a component moves there.</li>
-<li>Compare the inputs at this tick and one tick before (arrow keys). If the inputs are right and the output is
-wrong, the fault is in that component. If an input is already wrong, move to its writer and repeat.</li>
-<li>The runnables of the tick, on the right, show what ran and in which order.</li>
+<li>Run the scenario (F5). After a FAIL or CHANGED the first wrong signal is selected and the cursor is on its
+first wrong tick; <b>Go to first mismatch</b> (or first change) returns there.</li>
+<li>The <b>inspector</b> on the right shows that signal, the component that writes it, and the inputs and own
+variables of that component now and one tick before.</li>
+<li>If the inputs are right and the output is wrong, the fault is in that component. If an input is already wrong,
+click it (or walk the list with the arrow keys and press Enter): the inspector moves to it and the scope plots it.
+<b>Back</b> returns. Repeat.</li>
+<li><b>Connections</b>, below the scope, draws the same as a picture; a click in it moves the inspector.</li>
+<li><b>Runnables and calls of this tick</b>, at the bottom of the inspector, show what ran and in which order.</li>
 <li>Click <b>Debug here</b> (F9). VS Code opens; press F5 there. The program stops where the component writes the
-selected signal, at the cursor or the last time before it.</li>
+shown signal, at the cursor or the last time before it.</li>
 </ol>
 <h2>Debug here</h2>
-<p>It stops at the signal, inter-runnable variable or call that you selected last, before the value is written. After a
-click on a row of the runnables it stops at the first RTE access of that runnable instead, which shows how a value is
-calculated. In VS Code, F10 goes to the next statement, F5 on; hover over a <code>const volatile</code> parameter to see
-its value. It needs VS Code with the C/C++ extension of Microsoft. Change the code or the model as usual, then run
-again here.</p>
+<p>It stops where the signal, inter-runnable variable or call that the inspector shows is written, before the value is
+written. The <b>Debug</b> button of a runnable stops at the first RTE access of that runnable instead, which shows how
+a value is calculated. In VS Code, F10 goes to the next statement, F5 on; hover over a <code>const volatile</code>
+parameter to see its value. It needs VS Code with the C/C++ extension of Microsoft. Change the code or the model as
+usual, then run again here.</p>
 <h2>Scope</h2>
 <p>Click or drag moves the cursor, a drag elsewhere pans, the wheel zooms at the pointer. Drag a signal from the list
 onto a lane, or the value axis of a lane onto another lane, to show them together. Expected values are the light
@@ -488,7 +489,7 @@ of the CSV export, which holds one row per tick.</p>
 <tr><td>Ctrl+L</td><td>New log scenario</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save a baseline / compare with a baseline</td></tr>
-<tr><td>F9</td><td>Debug here: stop in VS Code at the selected signal and the cursor</td></tr>
+<tr><td>F9</td><td>Debug here: stop in VS Code at the signal of the inspector and the cursor</td></tr>
 <tr><td>F4</td><td>Next mismatch or change after the cursor</td></tr>
 <tr><td>Left, Right</td><td>Move the cursor one tick (with Shift: ten ticks)</td></tr>
 <tr><td>F / C</td><td>Fit the whole run / the range between the cursors</td></tr>

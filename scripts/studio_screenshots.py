@@ -262,6 +262,30 @@ def write_log(project, scenario, folder):
     return path
 
 
+def open_sections(window, value):
+    for section in (window.inspector.values_section, window.inspector.tick_section):
+        section.set_open(value)
+
+
+def inspector_pictures(window, camera, prefix):
+    """An external input and a call that are followed from the shown signal, then the open sections."""
+    run, shown = window.run_data, window.inspector.column
+    inputs = run.feeders(shown.writer).get(None)
+    calls = [column for column in run.columns if column.kind == 'call']
+    for name, column in (('external-input', inputs and inputs[0]),
+                         ('call', next((c for c in calls if c.name.startswith('in.')), calls[0] if calls else None))):
+        if column:
+            window.follow(column.key)
+            camera.window(window, f'{prefix}-{name}')
+            window.inspector.travel(-1)
+    open_sections(window, True)
+    camera.window(window, f'{prefix}-sections')
+    window.scope.second_button.setChecked(True)
+    camera.window(window, f'{prefix}-cursor-b')
+    window.scope.second_button.setChecked(False)
+    open_sections(window, False)
+
+
 def sample_pictures(window, camera, sample, temp, options):
     scenario = next(path for path in sorted(sample.glob('*.csv'))
                     if path.open(encoding='utf-8-sig').readline().startswith('time_ms'))
@@ -281,9 +305,9 @@ def sample_pictures(window, camera, sample, temp, options):
     camera.window(window, 'fail-overview')
     window.go_to_first()
     camera.window(window, 'fail-first-mismatch')
-    window.scope.second_button.setChecked(True)
     window.tabs.setCurrentWidget(window.mismatches)
     camera.window(window, 'fail-mismatches')
+    inspector_pictures(window, camera, 'inspector')
 
     unchecked = without_expected(exercised, temp / 'compare.csv')
     baseline = temp / 'baseline'
@@ -395,6 +419,11 @@ def scale_pictures(window, camera, temp, components, ticks):
     window.grab()
     print(f'scale: show it in the window {time.perf_counter() - start:.2f} s')
     camera.window(window, 'scale-overview')
+    window.select(f'signal:c{components // 2:02}_Next_Level' if components > 2 else 'signal:End_Level')
+    camera.window(window, 'scale-inspector')
+    open_sections(window, True)
+    camera.window(window, 'scale-sections')
+    open_sections(window, False)
 
     for lane in list(window.scope.lane_keys()):
         window.scope.remove_column(lane[0])
@@ -415,7 +444,7 @@ def scale_pictures(window, camera, temp, components, ticks):
             action(step)
             settle()
             window.scope.view.grab()
-            window.value_dock.grab()
+            window.inspector_dock.grab()
             times.append(time.perf_counter() - start)
         times.sort()
         print(f'scale: {label} with 20 lanes, redraw included: median {times[count // 2] * 1000:.0f} ms, '
@@ -423,7 +452,7 @@ def scale_pictures(window, camera, temp, components, ticks):
     window.scope.fit()
     camera.window(window, 'scale-20-lanes')
     window.tabs.setCurrentWidget(window.connections)
-    window.connections.show_signal(f'c{components // 2:02}_Next_Level' if components > 2 else 'End_Level')
+    window.select(f'signal:c{components // 2:02}_Next_Level' if components > 2 else 'signal:End_Level')
     camera.window(window, 'scale-connections')
     window.signals.search.setText('c07')
     camera.window(window, 'scale-search')

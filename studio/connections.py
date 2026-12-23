@@ -88,30 +88,31 @@ class LinkText(QGraphicsSimpleTextItem):
 
 
 class Connections(QWidget):
-    # A line was clicked: the column key to add to the scope.
+    # A line was clicked: the key of its column.
     picked = Signal(str)
-    # Another neighborhood is shown: 'signal' or 'component', and its name (None for the external inputs).
-    moved = Signal(str, object)
+    # A component was clicked: its name, or None for the external inputs.
+    component_picked = Signal(object)
+    # Back (-1) or Forward (1) was clicked.
+    travel = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.run_data, self.tick, self.physical = None, 0, True
         # ('signal', name) or ('component', instance or None for the external inputs).
         self.current = None
-        self.history, self.position = [], -1
         # The clickable items of the shown neighborhood, by component title and by column key.
         self.boxes, self.links, self.texts = {}, {}, []
         self.center_title = ''
         self.back = QToolButton()
         self.back.setText('Back')
         self.back.setArrowType(Qt.ArrowType.LeftArrow)
-        self.back.setToolTip('Previous neighborhood')
-        self.back.clicked.connect(lambda: self._travel(-1))
+        self.back.setToolTip('Back to what was shown before')
+        self.back.clicked.connect(lambda: self.travel.emit(-1))
         self.forward = QToolButton()
         self.forward.setText('Forward')
         self.forward.setArrowType(Qt.ArrowType.RightArrow)
-        self.forward.setToolTip('Next neighborhood')
-        self.forward.clicked.connect(lambda: self._travel(1))
+        self.forward.setToolTip('Forward again')
+        self.forward.clicked.connect(lambda: self.travel.emit(1))
         self.title = QLabel()
         self.scene = QGraphicsScene(self)
         self.view = QGraphicsView(self.scene)
@@ -130,7 +131,8 @@ class Connections(QWidget):
 
     def set_run(self, run):
         self.run_data = run
-        self.current, self.history, self.position = None, [], -1
+        self.current = None
+        self.set_travel(False, False)
         self._draw()
 
     # -- navigation -------------------------------------------------------------------
@@ -143,7 +145,8 @@ class Connections(QWidget):
         if column.kind == 'signal':
             self.show_signal(column.signal)
         else:
-            self.show_component(column.writer)
+            # A stub response belongs to no component; the one that reads it is shown.
+            self.show_component(column.writer or column.readers[0])
 
     def show_signal(self, name):
         self._go(('signal', name))
@@ -152,20 +155,13 @@ class Connections(QWidget):
         self._go(('component', instance))
 
     def _go(self, target):
-        if target == self.current:
-            return
-        self.history[self.position + 1:] = [target]
-        self.position = len(self.history) - 1
-        self.current = target
-        self._draw()
-        self.moved.emit(*target)
-
-    def _travel(self, delta):
-        position = self.position + delta
-        if 0 <= position < len(self.history):
-            self.position, self.current = position, self.history[position]
+        if target != self.current:
+            self.current = target
             self._draw()
-            self.moved.emit(*self.current)
+
+    def set_travel(self, back, forward):
+        self.back.setEnabled(back)
+        self.forward.setEnabled(forward)
 
     # -- drawing ----------------------------------------------------------------------
 
@@ -188,8 +184,6 @@ class Connections(QWidget):
     def _draw(self):
         self.scene.clear()
         self.boxes, self.links, self.texts = {}, {}, []
-        self.back.setEnabled(self.position > 0)
-        self.forward.setEnabled(0 <= self.position < len(self.history) - 1)
         self.center_title = ''
         if self.run_data is None or self.current is None:
             self.title.setText('Select a signal to see who writes and who reads it.')
@@ -250,14 +244,14 @@ class Connections(QWidget):
         if source is None:
             title = EXTERNAL_INPUTS if side < 0 else EXTERNAL_OUTPUTS
             if side < 0:
-                click = lambda: self.show_component(None)  # noqa: E731
+                click = lambda: self.component_picked.emit(None)  # noqa: E731
         elif source == IRVS:
             title = 'Own IRVs'
         elif source.startswith('service '):
             title = source.removeprefix('service ')
         else:
             title = source
-            click = lambda instance=source: self.show_component(instance)  # noqa: E731
+            click = lambda instance=source: self.component_picked.emit(instance)  # noqa: E731
         key = title if title not in self.boxes else f'{title} (reader)'
         self.boxes[key] = Box(rect, title, '', click)
         self.scene.addItem(self.boxes[key])
@@ -278,10 +272,10 @@ class Connections(QWidget):
         self.texts.append((column, text, place))
 
     def refresh(self, tick, physical=True):
-        """Show the values at a tick next to the signals."""
+        """Show the values at a tick next to the signals; a hidden drawing does that when it is shown."""
         self.tick, self.physical = tick, physical
         run = self.run_data
-        if run is None:
+        if run is None or not self.isVisible():
             return
         for column, text, place in self.texts:
             sample = run.sample(column, min(tick, run.ticks - 1))

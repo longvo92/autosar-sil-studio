@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog
 from studio import APP_NAME
 from studio.connections import Connections
 from studio.icons import icon
+from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, MismatchPanel, OutputPanel
 from studio.runner import EngineProcess
@@ -22,7 +23,6 @@ from studio.session import (InputWatch, RunSettings, add_recent, debug_arguments
                             run_phase)
 from studio.signals import SignalList
 from studio.start import ReadyPage, StartPage
-from studio.values import ValuesPanel
 from studio.verdict import VerdictBar
 
 
@@ -35,6 +35,47 @@ DROPS = 'a project file (JSON), a codegen folder, a CAN log (BLF) or a scenario 
 BUSY = 'a run is active; stop it with Shift+F5'
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
+
+
+class ScenarioBox(QComboBox):
+    """The scenarios, then two entries that open a dialog. Only a choice in the open list reaches those: the wheel
+    and the keys of the closed box step through the scenarios alone."""
+
+    STEPS = {Qt.Key.Key_Up: -1, Qt.Key.Key_PageUp: -1, Qt.Key.Key_Down: 1, Qt.Key.Key_PageDown: 1,
+             Qt.Key.Key_Home: -1000000, Qt.Key.Key_End: 1000000}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._turned = 0
+
+    def step(self, count):
+        """Select the scenario that is count scenarios further, as far as there is one."""
+        rows = [row for row in range(self.count()) if self.itemData(row) is not None]
+        current = self.currentIndex()
+        further = [row for row in rows if row > current] if count > 0 else [row for row in rows if row < current][::-1]
+        if further:
+            row = further[min(abs(count), len(further)) - 1]
+            self.setCurrentIndex(row)
+            self.activated.emit(row)
+
+    def wheelEvent(self, event):
+        # A touchpad sends a turn in small parts.
+        self._turned += event.angleDelta().y()
+        steps = int(self._turned / 120)
+        if steps:
+            self._turned -= 120 * steps
+            self.step(-steps)
+        event.accept()
+
+    def keyPressEvent(self, event):
+        key, modifiers = event.key(), event.modifiers()
+        if key in self.STEPS and not modifiers & Qt.KeyboardModifier.AltModifier:
+            self.step(self.STEPS[key])
+        elif event.text().strip() and event.text().isprintable():
+            # A letter would search the list and could land on an entry that opens a dialog.
+            event.ignore()
+        else:
+            super().keyPressEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -58,8 +99,6 @@ class MainWindow(QMainWindow):
         self.run_context, self.pending = None, None
         self.outdated = []
         self.error = None
-        # What Debug here stops at: (name for the command line, description), or (None, why it cannot).
-        self.debug_target = (None, 'select a signal first')
 
         self.engine = EngineProcess(self)
         self.engine.output.connect(self._output)
@@ -108,6 +147,7 @@ class MainWindow(QMainWindow):
                                     lambda: self.new_log_scenario())
         self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', lambda: self.run())
         self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop())
+        # No button of its own: the inspector has one next to what it stops at.
         self.act_debug = self._action('Debug here', 'debug', 'Stop in VS Code', 'F9', lambda: self.debug_here())
         self.act_save = self._action('Save baseline', 'save', 'Run and record the outputs as a baseline', 'Ctrl+B',
                                      lambda: self.save_baseline())
@@ -159,7 +199,7 @@ class MainWindow(QMainWindow):
         self.project_menu.aboutToShow.connect(self._fill_project_menu)
         bar.addWidget(self.project_button)
         bar.addSeparator()
-        self.scenarios = QComboBox()
+        self.scenarios = ScenarioBox()
         self.scenarios.setMinimumContentsLength(30)
         self.scenarios.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.scenarios.setPlaceholderText('No scenario')
@@ -173,7 +213,7 @@ class MainWindow(QMainWindow):
         self.run_button.setMinimumWidth(64)
         bar.addWidget(self.run_button)
         bar.addSeparator()
-        for action in (self.act_save, self.act_compare, self.act_debug):
+        for action in (self.act_save, self.act_compare):
             bar.addAction(action)
         space = QWidget()
         space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -212,10 +252,7 @@ class MainWindow(QMainWindow):
     def _build_views(self):
         self.signals = SignalList()
         self.signals.toggled.connect(self._toggle_signal)
-        self.signals.selected.connect(self._select)
-        self.values = ValuesPanel()
-        self.values.picked.connect(self._select)
-        self.values.runnable_picked.connect(self._pick_runnable)
+        self.signals.selected.connect(self.select)
         self.scope = Scope()
         self.scope.cursor_changed.connect(self._cursor_changed)
         self.scope.lanes_changed.connect(self._lanes_changed)
@@ -225,8 +262,18 @@ class MainWindow(QMainWindow):
         self.mismatches.opened.connect(self.open_mark)
         self.assumptions = AssumptionsPanel()
         self.connections = Connections()
-        self.connections.picked.connect(self._add_to_scope)
-        self.connections.moved.connect(self._neighborhood_moved)
+        self.inspector = Inspector(self.scope)
+        self.inspector.changed.connect(self._inspector_moved)
+        self.inspector.followed.connect(self.follow)
+        self.inspector.debug.connect(self.debug_here)
+        self.inspector.sections_chosen.connect(self._keep_sections)
+        self.connections.picked.connect(self.follow)
+        self.connections.component_picked.connect(self.inspector.show_component)
+        self.connections.travel.connect(self.inspector.travel)
+        try:
+            self.inspector.set_open_sections(json.loads(self.settings.value('studio/open_sections', '') or '[]'))
+        except (TypeError, ValueError):
+            pass
         self.output = OutputPanel()
         self.start = StartPage(self.act_open, self.act_new)
         self.start.opened.connect(self.open_project)
@@ -248,14 +295,15 @@ class MainWindow(QMainWindow):
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         self.signal_dock = self._dock('Signals', 'signals', self.signals, Qt.DockWidgetArea.LeftDockWidgetArea)
-        self.value_dock = self._dock('At the cursor', 'values', self.values, Qt.DockWidgetArea.RightDockWidgetArea)
+        # The name of the dock in stored layouts is that of the panel that it replaced.
+        self.inspector_dock = self._dock('Inspector', 'values', self.inspector, Qt.DockWidgetArea.RightDockWidgetArea)
         self.bottom_dock = self._dock('Details', 'details', self.tabs, Qt.DockWidgetArea.BottomDockWidgetArea)
 
     def _size_docks(self):
         width, height = self.width(), self.height()
         left = max(250, min(int(width * 0.18), 330))
         right = max(400, min(int(width * 0.3), 560))
-        self.resizeDocks([self.signal_dock, self.value_dock], [left, right], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.signal_dock, self.inspector_dock], [left, right], Qt.Orientation.Horizontal)
         self.resizeDocks([self.bottom_dock], [max(200, int(height * 0.29))], Qt.Orientation.Vertical)
 
     # -- screens ----------------------------------------------------------------------
@@ -263,7 +311,7 @@ class MainWindow(QMainWindow):
     def _show_screen(self, page):
         """The start and the ready screen stand alone; the docks belong to a result."""
         result = page is self.scope
-        docks = (self.signal_dock, self.value_dock, self.bottom_dock)
+        docks = (self.signal_dock, self.inspector_dock, self.bottom_dock)
         if self._result_shown and not result:
             self._layout = self._dock_layout()
         show = result and not self._result_shown
@@ -604,10 +652,12 @@ class MainWindow(QMainWindow):
         for action in (self.act_csv, self.act_png):
             self._available(action, empty)
         self._available(self.act_next, no_result)
-        name, text = self.debug_target
-        self.act_debug.setEnabled(self.run_data is not None and not running and name is not None)
-        if busy or no_result:
-            self.act_debug.setToolTip(f'Debug here (F9): {busy or no_result}')
+        blocked = busy or ('the result is outdated; press F5 to run again first' if self.outdated else None)
+        self.inspector.set_blocked(blocked)
+        name, text = self.inspector.debug_target()
+        self.act_debug.setEnabled(self.run_data is not None and blocked is None and name is not None)
+        if no_result or blocked:
+            self.act_debug.setToolTip(f'Debug here (F9): {no_result or blocked}')
         else:
             self.act_debug.setToolTip(f'Stop in VS Code where {text}, at the cursor or the last time before it (F9)'
                                       if name else f'Debug here (F9): {text}')
@@ -656,32 +706,10 @@ class MainWindow(QMainWindow):
 
     # -- debugging --------------------------------------------------------------------
 
-    def _set_debug_target(self, key):
-        """Debug here stops where a component writes the selected value."""
-        column = self.run_data.by_key.get(key) if self.run_data else None
-        if column is None or column.kind not in ('signal', 'irv', 'call'):
-            self.debug_target = (None, 'select a signal, an inter-runnable variable, a call or a runnable')
-        elif column.writer is None:
-            self.debug_target = (None, f'{column.signal} is an input that the scenario sets; select a runnable that '
-                                       'reads it')
-        else:
-            verb = 'calls' if column.kind == 'call' else 'writes'
-            self.debug_target = (f'{column.kind}:{column.signal}', f'{column.writer} {verb} {column.signal}')
-        self._enable()
-
-    def _neighborhood_moved(self, kind, name):
-        """Debug here follows the connections, so that it never stops at something else than the shown signal."""
-        keys = [column.key for column in self.run_data.columns if kind == 'signal' == column.kind
-                and column.signal == name]
-        self._set_debug_target(keys[0] if keys else None)
-
-    def _pick_runnable(self, instance, name):
-        self.debug_target = (f'runnable:{instance}.{name}', f'{instance} runs {name}')
-        self._enable()
-
-    def debug_here(self):
-        """Build the debug program for the selected value and the cursor, then open VS Code."""
-        name, _ = self.debug_target
+    def debug_here(self, name=None):
+        """Build the debug program for name, or for what the inspector shows, at the cursor, then open VS Code."""
+        if name is None:
+            name, _ = self.inspector.debug_target()
         if self.engine.running or self.run_data is None or name is None:
             return False
         self.check_outdated()
@@ -788,7 +816,7 @@ class MainWindow(QMainWindow):
         self.scope.clear()
         self.scope.blockSignals(False)
         self.signals.set_run(None)
-        self.values.clear()
+        self.inspector.set_run(None)
         self.mismatches.set_run(None)
         self.assumptions.set_run(None)
         self.connections.set_run(None)
@@ -833,6 +861,8 @@ class MainWindow(QMainWindow):
 
     def show_run(self, run, context):
         """Show a result; context tells what it was made with."""
+        previous = self.inspector.target[1] if self.inspector.column is not None else None
+        self.inspector.set_run(None)
         self._keep_view()
         self.run_data, self.error = run, None
         self.run_context = context
@@ -849,16 +879,19 @@ class MainWindow(QMainWindow):
         self.connections.set_run(run)
         self.scope.set_run(run, lanes if known or lanes == [] else self.default_lanes(run), x_range,
                            self.view_state['cursor'])
+        self.inspector.set_run(run)
         self._cursor_changed()
+        self.outdated = []
         first = run.first(MISMATCH) or run.first(CHANGE)
         if first:
-            self._select(first[1].key)
+            self._bring(first[1].key, first[0])
             self.tabs.setCurrentWidget(self.mismatches)
         else:
             shown = self.scope.shown_columns()
-            if shown:
-                self._select(shown[0].key)
-        self.outdated = []
+            if previous in run.by_key:
+                self.select(previous)
+            elif shown:
+                self.select(shown[0].key)
         self.check_outdated()
         self._show_verdict()
 
@@ -936,13 +969,14 @@ class MainWindow(QMainWindow):
         if reasons != self.outdated:
             self.outdated = reasons
             self._show_verdict()
+            self._enable()
 
     # -- navigation -------------------------------------------------------------------
 
     def _cursor_changed(self):
         if self.scope.run_data is None:
             return
-        self.values.update_values(self.scope)
+        self.inspector.refresh()
         self.connections.refresh(self.scope.cursor, self.scope.physical)
 
     def _lanes_changed(self):
@@ -957,28 +991,47 @@ class MainWindow(QMainWindow):
         else:
             self.scope.remove_column(key)
 
-    def _add_to_scope(self, key):
-        self.scope.add_column(key)
-        self._set_debug_target(key)
+    def select(self, key):
+        """Show a column in the inspector, and with it in the drawing."""
+        self.inspector.show_column(key)
 
-    def _select(self, key):
-        self.connections.show_column(key)
-        self._set_debug_target(key)
+    def follow(self, key):
+        """A signal that was chosen to be looked at is plotted as well."""
+        self.scope.add_column(key)
+        self.select(key)
+
+    def _inspector_moved(self):
+        kind, name = self.inspector.target
+        if kind == 'column':
+            self.connections.show_column(name)
+        else:
+            self.connections.show_component(name)
+        self.connections.set_travel(self.inspector.can_travel(-1), self.inspector.can_travel(1))
+        self._enable()
+
+    def _keep_sections(self, names):
+        self.settings.setValue('studio/open_sections', json.dumps(names))
+        self.settings.sync()
 
     def _show_connections(self, key):
-        self._select(key)
+        self.select(key)
         self.tabs.setCurrentWidget(self.connections)
 
-    def open_mark(self, key, kind, tick):
-        """Go to a mismatch or change: the signal in the scope, the cursor on its tick, its writer in view."""
-        if self.run_data is None:
-            return
+    def _bring(self, key, tick):
+        """The signal in the scope and in the inspector, the cursor on the tick and the tick in the middle."""
         self.scope.add_column(key, at_top=True)
         self.scope.set_cursor(tick)
         self.scope.center_on(tick)
         lane = self.scope.lane_of(key)
         if lane is not None:
             self.scope.scroll.ensureVisible(0, int(self.scope.lanes[lane].plot.sceneBoundingRect().center().y()))
+        self.select(key)
+
+    def open_mark(self, key, kind, tick):
+        """Go to a mismatch or change: the signal in the scope, the cursor on its tick, its writer in view."""
+        if self.run_data is None:
+            return
+        self._bring(key, tick)
         self._show_connections(key)
 
     def go_to_first(self):
