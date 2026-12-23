@@ -1240,10 +1240,14 @@ class TestScreens(WindowCase):
             self.assert_docks(window, True)
 
 
+OWN = 'Own variables, at the end of the tick'
+
+
 def listed(table):
-    """The rows of the list of the inspector: a title as text, a signal as (name, now, before, mark)."""
+    """The shown rows of the list of the inspector: a title or note as text, a signal as (name, now, before, mark)."""
     return [table.item(row, 0).text() if table.columnSpan(row, 0) > 1
-            else tuple(table.item(row, column).text() for column in range(4)) for row in range(table.rowCount())]
+            else tuple(table.item(row, column).text() for column in range(4)) for row in range(table.rowCount())
+            if not table.isRowHidden(row)]
 
 
 def forty_inputs(folder):
@@ -1340,14 +1344,14 @@ class TestInspector(WindowCase):
         window.scope.set_cursor(0)
         # At the first tick there is nothing before.
         self.assertEqual(listed(table), ['Inputs of ctrl', ('Speed', '0', '', ''),
-                                         ('Dem.Report out Code', 'no value', '', ''), 'Own variables',
+                                         ('Dem.Report out Code', 'no value', '', ''), OWN,
                                          ('State', '0', '', '')])
         window.scope.set_cursor(2)
         self.assertEqual(listed(table), ['Inputs of ctrl', ('Speed', '20', '10', 'changed'),
-                                         ('Dem.Report out Code', 'no value', '11', 'changed'), 'Own variables',
+                                         ('Dem.Report out Code', 'no value', '11', 'changed'), OWN,
                                          ('State', '1', '0', 'changed')])
         window.scope.set_cursor(3)
-        self.assertEqual(listed(table)[2:], [('Dem.Report out Code', 'no value', 'no value', ''), 'Own variables',
+        self.assertEqual(listed(table)[2:], [('Dem.Report out Code', 'no value', 'no value', ''), OWN,
                                              ('State', '1', '1', '')])
 
     def test_following_an_input_and_coming_back(self):
@@ -1414,7 +1418,7 @@ class TestInspector(WindowCase):
                           ('Dem.Report out Code', '11')])
         # Its outputs are listed with the call and not once more as inputs.
         self.assertEqual([row if isinstance(row, str) else row[0] for row in rows[5:]],
-                         ['Inputs of ctrl', 'Speed', 'Own variables', 'State'])
+                         ['Inputs of ctrl', 'Speed', OWN, 'State'])
         window.scope.set_cursor(3)
         self.assertEqual(inspector.value.text(), 'no value')
         self.assertIn('none in this tick, so it stops at an earlier one', inspector.note.text())
@@ -2014,16 +2018,16 @@ class TestNewProject(WindowCase):
         self.assertFalse(documents.exists())
         self.assertEqual(self.messages, [])
 
-        # In a folder that was there before, what was still written stays, and the user is told.
+        # A folder that was there before is not taken for the new project, and stopping leaves it as it was.
         existing = self.root / 'existing documents'
         (existing / 'ASW SIL' / 'System').mkdir(parents=True)
         with patch.dict(os.environ, {'ASW_SIL_STUDIO_DOCUMENTS': str(existing)}):
             dialog = self.dialog(window, codegen)
             wait_until(lambda: dialog._task == 'create')
+            self.assertEqual(dialog.path.parent.name, 'System 2')
             dialog.reject()
-        written = (existing / 'ASW SIL' / 'System' / 'project.json').is_file()
-        self.assertEqual(written, bool(self.messages))
-        self.assertTrue((existing / 'ASW SIL' / 'System').is_dir())
+        self.assertEqual(list((existing / 'ASW SIL').rglob('*')), [existing / 'ASW SIL' / 'System'])
+        self.assertEqual(self.messages, [])
 
     def test_closing_the_order_page_keeps_the_project(self):
         from PySide6.QtCore import QTimer
@@ -2654,6 +2658,335 @@ class TestDialogs(WindowCase):
 
 
 @unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
+class TestReviewFindings(WindowCase):
+    """One test or more for each finding of the review of the screens."""
+
+    def codegen(self, name):
+        codegen = codegen_folder(self.root / name)
+        documents = self.root / f'{name} documents'
+        environment = patch.dict(os.environ, {'ASW_SIL_STUDIO_DOCUMENTS': str(documents)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        return codegen, documents / 'ASW SIL'
+
+    def new_dialog(self, window, codegen):
+        return TestNewProject.dialog(self, window, codegen)
+
+    def test_a_folder_that_another_window_makes_is_not_shared(self):
+        codegen, base = self.codegen('race')
+        original = Path.mkdir
+
+        def mkdir(path, *args, **kwargs):
+            # The other window wins the folder between the proposal and the creation.
+            if path == base / 'System' and not path.exists():
+                os.makedirs(path)
+            return original(path, *args, **kwargs)
+
+        window = self.window()
+        with patch.object(Path, 'mkdir', mkdir):
+            dialog = self.new_dialog(window, codegen)
+            wait_until(lambda: dialog.pages.currentIndex() == 1)
+        self.assertEqual(dialog.path, base / 'System 2' / 'project.json')
+        self.assertEqual(list((base / 'System').iterdir()), [])
+        self.assertEqual([path.name for path in (base / 'System 2').iterdir()], ['project.json'])
+
+    def test_stopping_keeps_a_project_that_another_window_wrote(self):
+        codegen, _ = self.codegen('foreign')
+        window = self.window()
+        dialog = self.new_dialog(window, codegen)
+        wait_until(lambda: dialog._task == 'create')
+        place = dialog.path
+        place.write_text('theirs', encoding='utf-8')
+        dialog.reject()
+        self.assertEqual(place.read_text(encoding='utf-8'), 'theirs')
+        self.assertEqual([path.name for path in place.parent.iterdir()], ['project.json'])
+
+        # The same file appears while the engine runs to its end: it is not replaced and not taken for ours.
+        dialog = self.new_dialog(window, codegen)
+        wait_until(lambda: dialog._task == 'create')
+        place = dialog.path
+        place.write_text('theirs', encoding='utf-8')
+        wait(dialog.finished_step)
+        self.assertEqual(place.read_text(encoding='utf-8'), 'theirs')
+        self.assertEqual([path.name for path in place.parent.iterdir()], ['project.json'])
+        self.assertIsNone(dialog.created)
+        self.assertIn('never replaced', dialog.status.text())
+
+    def test_a_project_changed_outside_is_neither_moved_nor_written_over(self):
+        codegen, _ = self.codegen('changed')
+        window = self.window()
+        dialog = self.new_dialog(window, codegen)
+        wait_until(lambda: dialog.pages.currentIndex() == 1)
+        first, target = dialog.path, self.root / 'changed target' / 'project.json'
+        target.parent.mkdir()
+        theirs = json.dumps({'root': 'theirs', 'schedule': []})
+        first.write_text(theirs, encoding='utf-8')
+        dialog.ask_save = lambda *_: str(target)
+        dialog.move_button.click()
+        self.assertEqual(first.read_text(encoding='utf-8'), theirs)
+        self.assertFalse(target.exists())
+        self.assertIn('changed outside', self.messages.pop())
+        dialog.action.click()
+        self.assertEqual(first.read_text(encoding='utf-8'), theirs)
+        self.assertIn('changed outside', self.messages.pop())
+
+    def test_export_writes_what_was_asked_for_and_only_complete_files(self):
+        from studio.model import Run
+
+        window = TestInspector.shown(self, 'export')
+        folder = window.project.parent
+        with tempfile.TemporaryDirectory() as other_folder:
+            other = Run.load(forty_inputs(other_folder)[0])
+        target = folder / 'signals.csv'
+
+        def ask(*_):
+            # A run ends while the dialog is open.
+            window.show_run(other, {'scenario': window.scenario(), 'settings': window._settings_key()})
+            return str(target)
+
+        window.ask_save = ask
+        window.export_csv()
+        self.assertIn('Torque', target.read_text(encoding='utf-8-sig').splitlines()[0])
+
+        def half(path):
+            Path(path).write_text('half', encoding='utf-8')
+
+        def broken_csv(run, columns, path, physical):
+            half(path)
+            raise OSError('disk full')
+
+        class BrokenPicture:
+            def save(self, path, *_):
+                half(path)
+                return False
+
+        for name, export, broken in (
+                ('signals.csv', window.export_csv, patch('studio.mainwindow.export_csv', broken_csv)),
+                ('scope.png', window.export_png, patch.object(window.scope, 'grab_image', BrokenPicture))):
+            (folder / name).write_text('the earlier file', encoding='utf-8')
+            before = sorted(folder.iterdir())
+            window.ask_save = lambda *_, name=name: str(folder / name)
+            with broken:
+                export()
+            self.assertEqual((folder / name).read_text(encoding='utf-8'), 'the earlier file')
+            self.assertEqual(sorted(folder.iterdir()), before)
+            self.assertIn('Cannot write', self.messages.pop())
+
+    def test_a_project_created_again_inherits_nothing(self):
+        from studio.session import RunSettings
+
+        project = write_project(self.root / 'again')
+        window = self.window()
+        window.open_project(project)
+        window.run_settings = RunSettings('300', str(project.parent / 'old.json'), ['-DOLD'])
+        window.extra_scenarios = [str(project.parent / 'wrong.csv')]
+        window.baseline_folder, window.comparing = str(project.parent), True
+        window._save_state()
+        window.settings.setValue(window._key('log_inputs'), '{"dbc": []}')
+
+        class Created:
+            """A New project dialog that has just written the file at the same place again."""
+
+            def __init__(self, *_):
+                self.created = project
+
+            def exec(self):
+                return 0
+
+        with patch('studio.dialogs.NewProjectDialog', Created):
+            window.new_project()
+        self.assertEqual(window.run_settings, RunSettings())
+        self.assertEqual((window.comparing, window.baseline_folder, window.extra_scenarios), (False, '', []))
+        self.assertFalse(window.settings.value(window._key('log_inputs'), ''))
+
+    def test_the_ready_page_names_run_settings(self):
+        from studio.session import RunSettings
+
+        project = write_project(self.root / 'named')
+        window = self.window()
+        window.open_project(project)
+        button = window.ready.settings_button
+        self.assertFalse(button.isVisible())
+        answers = [RunSettings('300', str(project.parent / 'x.json'), ['-DX=1']), RunSettings()]
+
+        class Dialog:
+            def __init__(self, *_):
+                pass
+
+            def exec(self):
+                return 1
+
+            def settings(self):
+                return answers.pop(0)
+
+        with patch('studio.dialogs.RunSettingsDialog', Dialog):
+            window.act_settings.trigger()
+            settle()
+            self.assertTrue(button.isVisible())
+            self.assertEqual(button.text(), 'warm-up 300 ms, 1 compiler argument, policy x.json')
+            self.assertIn('-DX=1', button.toolTip())
+            # A click opens the settings; with all at their defaults nothing is shown.
+            button.click()
+            settle()
+        self.assertEqual(answers, [])
+        self.assertFalse(button.isVisible())
+
+    def test_an_input_read_before_it_was_written_is_marked(self):
+        window = TestInspector.shown(self, 'order')
+        inspector, table = window.inspector, window.inspector.list
+        self.assertEqual([table.horizontalHeaderItem(column).text() for column in (1, 2)],
+                         ['end of tick', 'tick before'])
+        self.assertIn('end of this tick', table.horizontalHeaderItem(1).toolTip())
+
+        def event(instance, name, period=10):
+            return {'instance': instance, 'name': name, 'period': period, 'offset': 0}
+
+        def notes(schedule, tick):
+            window.run_data.composition['schedule'] = schedule
+            window.scope.set_cursor(tick)
+            inspector.refresh()
+            rows = listed(table)
+            return rows, [row for row in rows if isinstance(row, str) and ('read before' in row or 'order' in row)]
+
+        read, write = event('sink', 'Apply'), event('ctrl', 'Step')
+        # sink reads Torque of ctrl.
+        inspector.show_component('sink')
+        rows, found = notes([read, write], 3)
+        self.assertEqual(found, ['read before it was written: used the tick before'])
+        self.assertEqual(rows.index(found[0]), 2, 'The note belongs below its signal')
+        self.assertEqual(notes([read, write], 0)[1], ['read before it was written: used the initial value'])
+        self.assertEqual(notes([write, read], 3)[1], [])
+        self.assertEqual(notes([write, read, event('ctrl', 'Late')], 3)[1],
+                         ['mixed order: the value used depends on the runnable'])
+        self.assertEqual(notes([read, event('ctrl', 'Rare', 1000)], 3)[1], [], 'The writer did not run')
+        self.assertEqual(notes([write], 3)[1], [], 'The reader did not run')
+        # A server function runs when it is called, which the schedule does not show: no value is named then.
+        window.run_data.composition['services'][0]['server'] = 'ctrl'
+        self.assertEqual(notes([read, write], 2)[1], ['order not known: reader or writer also ran as a server'])
+        self.assertEqual(notes([read, write], 3)[1], ['read before it was written: used the tick before'],
+                         'No call in this tick')
+        window.run_data.composition['services'][0]['server'] = None
+        # An external input is set before the tick.
+        inspector.show_component('ctrl')
+        self.assertEqual(notes([write, read], 3)[1], [])
+
+    def test_stored_values_of_another_shape_fall_back(self):
+        from PySide6.QtCore import QSettings
+        from studio.session import RunSettings, project_id
+
+        project = write_project(self.root / 'shape')
+        home = self.root / 'shape home'
+        home.mkdir()
+        stored = QSettings(str(home / 'settings.ini'), QSettings.Format.IniFormat)
+        prefix = f'projects/{project_id(project)}'
+        for name, value in (('extra_scenarios', '5'), ('cflags', '"-DX"'), ('lanes', '[1, 2]'), ('range', '["a"]'),
+                            ('cursor', '"x"'), ('baseline_folders', '7'), ('warmup', 'soon')):
+            stored.setValue(f'{prefix}/{name}', value)
+        stored.setValue('studio/open_sections', '5')
+        stored.setValue('studio/details', ['log', 'log'])
+        stored.setValue('recent/projects', '{"a": 1}')
+        stored.sync()
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(home)}):
+            window = self.window()
+            window.open_project(project)
+            self.assertEqual(window.run_settings, RunSettings())
+            self.assertEqual((window.extra_scenarios, window.baseline_folders), ([], []))
+            self.assertEqual(window.view_state, {'lanes': None, 'range': None, 'cursor': 0})
+            self.assertEqual(window.recent_projects(), [str(project)])
+            self.assertEqual(window.inspector.open_sections(), [])
+
+    def test_a_result_that_cannot_be_shown_ends_the_run(self):
+        project = write_project(self.root / 'unshown')
+        window = self.window()
+        window.open_project(project)
+        show = window.signals.set_run
+
+        def broken(run):
+            if run is not None:
+                raise KeyError('broken list')
+            show(run)
+
+        with patch.object(window.signals, 'set_run', broken):
+            self.assertTrue(window.run())
+            wait_until(lambda: not window.engine.running)
+            settle()
+        self.assert_state(window, 'ERROR')
+        self.assertIn('cannot be shown', window.verdict.sentence.full)
+        self.assertIn('broken list', window.output.toPlainText())
+        self.assertIsNone(window.run_data)
+        self.assertTrue(window.act_run.isEnabled())
+
+    def test_windows_keep_each_others_recent_projects(self):
+        first, second, third = (write_project(self.root / f'recent {name}') for name in ('a', 'b', 'c'))
+        home = self.root / 'recent home'
+        with patch.dict(os.environ, {'ASW_SIL_STUDIO_HOME': str(home)}):
+            window = self.window()
+            # Another Studio, a process of its own, opens two projects while this window shows its start screen.
+            code = ('import json, sys; from PySide6.QtCore import QSettings; '
+                    's = QSettings(sys.argv[1], QSettings.Format.IniFormat); '
+                    "s.setValue('recent/projects', json.dumps([sys.argv[2], sys.argv[3]])); s.sync()")
+            subprocess.run([sys.executable, '-c', code, str(home / 'settings.ini'), str(second), str(first)],
+                           check=True)
+            window.open_project(third)
+            self.assertEqual(window.recent_projects(), [str(third), str(second), str(first)])
+
+    def test_back_and_forward_take_the_curve_along(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        window = TestInspector.shown(self, 'travel')
+        window.follow('signal:Speed')
+        window.follow('irv:ctrl.State')
+        self.assertEqual(window.scope.preview, 'irv:ctrl.State')
+        QTest.mouseClick(window.inspector.back, Qt.MouseButton.LeftButton)
+        self.assertEqual((window.inspector.target, window.scope.preview), (('column', 'signal:Speed'), 'signal:Speed'))
+        QTest.mouseClick(window.inspector.forward, Qt.MouseButton.LeftButton)
+        self.assertEqual(window.scope.preview, 'irv:ctrl.State')
+        window.connections.travel.emit(-1)
+        self.assertEqual(window.scope.preview, 'signal:Speed')
+
+    def test_the_log_opens_only_through_the_bottom_area(self):
+        from studio.session import debug_workspace
+
+        window = TestInspector.shown(self, 'debug log')
+        workspace = debug_workspace(window.project)
+        workspace.parent.mkdir(parents=True, exist_ok=True)
+        workspace.write_text('{}', encoding='utf-8')
+        with (patch('studio.mainwindow.find_vscode', return_value=Path('Code.exe')),
+              patch('studio.mainwindow.open_vscode', lambda *_: None)):
+            window.close_details()
+            window._debug_prepared(0, False)
+            window._debug_prepared(0, True)
+            self.assertTrue(window.bottom_dock.isHidden(), 'A closed area stays closed')
+            window.open_details('assumptions')
+            window._debug_prepared(0, False)
+            self.assertIs(window.tabs.currentWidget(), window.output)
+            self.assertTrue(window.detail_buttons['log'].isChecked())
+            self.assertFalse(window.detail_buttons['assumptions'].isChecked())
+            window.close_details()
+            window._debug_prepared(1, False)
+        self.assertFalse(window.bottom_dock.isHidden(), 'A failure is shown')
+        self.assertIs(window.tabs.currentWidget(), window.output)
+        self.assertIn('Cannot prepare the debug session', self.messages.pop())
+
+    def test_save_as_baseline_changes_the_comparison_only_once_it_is_there(self):
+        project = write_project(self.root / 'later')
+        earlier = str(project.parent / 'earlier release')
+        window = self.window()
+        window.open_project(project)
+        window.baseline_folder, window.comparing = earlier, True
+        self.assertTrue(window.save_baseline())
+        self.assertEqual((window.comparing, window.baseline_folder), (True, earlier))
+        window.act_stop.trigger()
+        wait(window.run_finished)
+        settle()
+        self.assertEqual((window.comparing, window.baseline_folder), (True, earlier))
+        self.assertTrue(window.save_baseline())
+        wait(window.run_finished)
+        settle()
+        self.assertEqual((window.comparing, window.baseline_folder), (False, str(project.parent / 'baselines')))
+
+
 class TestStart(unittest.TestCase):
     def test_the_window_starts_and_closes(self):
         with tempfile.TemporaryDirectory() as folder:

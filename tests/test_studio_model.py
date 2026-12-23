@@ -501,6 +501,15 @@ class TestSession(unittest.TestCase):
         (self.root / 'a file').write_text('', encoding='utf-8')
         self.assertFalse(writable_folder(self.root / 'a file'))
 
+    def test_a_new_project_gets_a_folder_of_its_own(self):
+        from studio.session import propose_project
+
+        documents = self.root / 'taken'
+        base = documents / 'ASW SIL'
+        # Another window has made the folder and not yet written into it.
+        (base / 'System').mkdir(parents=True)
+        self.assertEqual(propose_project(documents, '/Top/System'), base / 'System 2' / 'project.json')
+
     def test_place_of_a_new_project(self):
         from studio.session import inside, propose_project
 

@@ -1,7 +1,8 @@
 """The inspector: the selected signal at the cursor, who writes it, what that component reads, and Debug here.
 
 What it shows is what Debug here stops at. It names the writing component only: the result does not say which
-runnable wrote a value.
+runnable wrote a value. The values of a tick are those at its end; where the schedule shows that a component read a
+signal before it was written, a note says so.
 """
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor
@@ -20,6 +21,14 @@ VALUES, TICK = 'values', 'tick'
 MARKS = {MISMATCH: ('Differs from expected', '#fbdcd7', '#a3201a'),
          CHANGE: ('Differs from baseline', '#fdeccb', '#8a5200')}
 TITLE_COLOR = QColor('#ececea')
+NOTE_COLOR = '#8a5200'
+END_OF_TICK = ('The value at the end of this tick. A note below a row says when the component cannot have read this '
+               'one.')
+TICK_BEFORE = 'The value at the end of the tick before'
+NOTE_BEFORE = 'read before it was written: used the tick before'
+NOTE_FIRST = 'read before it was written: used the initial value'
+NOTE_MIXED = 'mixed order: the value used depends on the runnable'
+NOTE_SERVED = 'order not known: reader or writer also ran as a server'
 # The most readers that are named in the line of readers.
 NAMED_READERS = 6
 
@@ -77,6 +86,8 @@ class Section(QWidget):
 class Inspector(QWidget):
     # Another thing is shown.
     changed = Signal()
+    # Back or Forward showed something again.
+    travelled = Signal()
     # A signal of a list was chosen: its column key.
     followed = Signal(str)
     # Debug here: the name for --debug.
@@ -127,7 +138,10 @@ class Inspector(QWidget):
         rule.setFrameShape(QFrame.Shape.HLine)
         rule.setStyleSheet('color: #c4c4c0;')
 
-        self.list = FitTable(('Signal', 'now', 'before', ''), flexible=(0,), least=130, preferred=6, lowest=5)
+        self.list = FitTable(('Signal', 'end of tick', 'tick before', ''), flexible=(0,), least=130, preferred=6,
+                             lowest=5)
+        for position, tip in ((1, END_OF_TICK), (2, TICK_BEFORE)):
+            self.list.horizontalHeaderItem(position).setToolTip(tip)
         self.list.setShowGrid(False)
         self.list.setTabKeyNavigation(False)
         self.list.cellClicked.connect(lambda row, _: self._follow(row))
@@ -234,6 +248,7 @@ class Inspector(QWidget):
         if self.can_travel(delta):
             self.position += delta
             self._show(self.history[self.position])
+            self.travelled.emit()
 
     def _show(self, target):
         self.target = target
@@ -408,7 +423,7 @@ class Inspector(QWidget):
     # -- the lists --------------------------------------------------------------------
 
     def _groups(self):
-        """[(title, [column, ...]), ...] of what belongs to the shown thing."""
+        """[(title, [column, ...], the component that reads them or None), ...] of what belongs to the shown thing."""
         run, column = self.run_data, self.column
         if self.target is None:
             return []
@@ -416,38 +431,53 @@ class Inspector(QWidget):
         if column is None:
             instance = self.target[1]
             if instance is None:
-                return [('External inputs', once(run.consumers(None)))]
+                return [('External inputs', once(run.consumers(None)), None)]
         else:
             instance = column.writer if column.kind != 'logged' else None
             if column.kind == 'call':
                 groups.append(('This call', [other for other in run.columns
-                                             if other.kind == 'call' and other.signal == column.signal]))
+                                             if other.kind == 'call' and other.signal == column.signal], None))
         if instance is None:
             return groups
-        listed = {other for _, columns in groups for other in columns}
+        listed = {other for _, columns, _ in groups for other in columns}
         feeders = run.feeders(instance)
         groups.append((f'Inputs of {instance}', [other for source, columns in feeders.items() if source != IRVS
-                                                 for other in columns if other not in listed]))
+                                                 for other in columns if other not in listed], instance))
         if IRVS in feeders:
-            groups.append(('Own variables', feeders[IRVS]))
+            groups.append(('Own variables, at the end of the tick', feeders[IRVS], None))
         if column is None:
-            groups.append((f'Written by {instance}', once(run.consumers(instance))))
+            groups.append((f'Written by {instance}', once(run.consumers(instance)), None))
         return groups
 
     def _show_list(self):
+        """Rows are (title, None, None), (None, column, None) for a value and (None, column, reader) for the note
+        below it, which is hidden while there is nothing to say."""
         rows = []
-        for title, columns in self._groups():
-            rows.append((title if columns else f'{title}: none', None))
-            rows.extend((None, column) for column in columns)
-        structure = self.target, [(title, column and column.key) for title, column in rows]
+        for title, columns, reader in self._groups():
+            rows.append((title if columns else f'{title}: none', None, None))
+            for column in columns:
+                rows.append((None, column, None))
+                # Only a value that another component writes can have been read before it was written.
+                if reader is not None and column.kind == 'signal' and column.writer not in (None, reader):
+                    rows.append((None, column, reader))
+        structure = self.target, [(title, column and column.key, reader) for title, column, reader in rows]
         rebuilt = structure != self._structure
         if rebuilt:
             self._build_list(rows)
             self._structure = structure
         self._rows = rows
         tick = self.scope.cursor
-        for row, (_, column) in enumerate(rows):
+        order = [instance for instance, _, _ in self.run_data.runnables(tick)]
+        served = self.run_data.served(tick)
+        for row, (_, column, reader) in enumerate(rows):
             if column is None:
+                continue
+            if reader is not None:
+                note = self._order_note(order, served, column.writer, reader)
+                if note:
+                    self.list.item(row, 0).setText(note)
+                    self.list.item(row, 0).setToolTip(f'{column.name}: {note}')
+                self.list.setRowHidden(row, not note)
                 continue
             now, raw = self._cell(column, tick)
             before, earlier = self._cell(column, tick - 1) if tick else ('', None)
@@ -463,9 +493,24 @@ class Inspector(QWidget):
             fill(self.list, row, 3, 'changed' if changed else '', color=color)
         self.list.setVisible(bool(rows))
         if rebuilt:
-            self.list.set_names({row: column.label for row, (_, column) in enumerate(rows) if column is not None})
+            self.list.set_names({row: column.label for row, (_, column, reader) in enumerate(rows)
+                                 if column is not None and reader is None})
         self.list.fit()
         self._show_readers()
+
+    def _order_note(self, order, served, writer, reader):
+        """What the order of the runnables of the tick says about the value that reader used, or ''. order names the
+        component of every scheduled runnable that ran, in the order in which they ran; served the components whose
+        server functions were called, at times that order does not show."""
+        reads = [position for position, instance in enumerate(order) if instance == reader]
+        writes = [position for position, instance in enumerate(order) if instance == writer]
+        if (reads or reader in served) and (writes or writer in served) and served & {reader, writer}:
+            return NOTE_SERVED
+        if not reads or not writes or min(reads) > max(writes):
+            return ''
+        if max(reads) < min(writes):
+            return NOTE_BEFORE if self.scope.cursor else NOTE_FIRST
+        return NOTE_MIXED
 
     def _cell(self, column, tick):
         """(text, value to compare) of a column at a tick."""
@@ -489,17 +534,23 @@ class Inspector(QWidget):
         self.list.reset_widths()
         # The word appears with the cursor; the column has its width before that.
         self.list.reserve(3, 'changed')
-        for row, (title, column) in enumerate(rows):
-            if column is not None:
+        for row, (title, column, reader) in enumerate(rows):
+            if column is not None and reader is None:
                 continue
             self.list.setSpan(row, 0, 1, 4)
-            item = fill(self.list, row, 0, title, color=TITLE_COLOR, foreground='#191919')
-            font = item.font()
-            font.setBold(True)
-            item.setFont(font)
-            # A title is no line to walk to or to choose.
+            if column is None:
+                item = fill(self.list, row, 0, title, color=TITLE_COLOR, foreground='#191919')
+                font = item.font()
+                font.setBold(True)
+                item.setFont(font)
+            else:
+                item = fill(self.list, row, 0, '', foreground=NOTE_COLOR)
+                font = item.font()
+                font.setItalic(True)
+                item.setFont(font)
+            # Neither a title nor a note is a line to walk to or to choose.
             item.setFlags(Qt.ItemFlag.NoItemFlags)
-        first = next((row for row, (_, column) in enumerate(rows) if column is not None), None)
+        first = next((row for row, (_, column, reader) in enumerate(rows) if column is not None and not reader), None)
         if focused and first is not None:
             self.list.setCurrentCell(first, 0)
 

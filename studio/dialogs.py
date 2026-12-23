@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from uuid import uuid4
 
 from PySide6.QtCore import QStandardPaths, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QIntValidator
@@ -101,8 +102,11 @@ class NewProjectDialog(Dialog):
         self.engine = EngineProcess(self)
         self.engine.finished.connect(self._finished)
         self._task, self._temp, self._read_root, self._focused = None, None, None, False
-        # The file to write: proposed below Documents, or chosen. _made holds the folders created for it.
-        self.place, self._chosen, self._made = None, False, []
+        # The file to write: proposed below Documents, or chosen, then possibly into a folder that was there.
+        self.place, self._chosen, self._into_existing = None, False, False
+        # What this dialog has made and may therefore remove: folders, the draft that the command line writes, and the
+        # content of the project file as it was written here.
+        self._made, self._draft, self._written = [], None, None
         self.path, self._location = None, None
         # The folders that were made for the written project; they go when it moves to another place.
         self._own_folders = []
@@ -249,10 +253,7 @@ class NewProjectDialog(Dialog):
 
     def done(self, result):
         if self.engine.running:
-            task = self._task
             self._stop()
-            if task == 'create' and self.path.exists():
-                self.message(f'The project was already written to {self.path}.')
         super().done(result)
 
     # -- what is asked ----------------------------------------------------------------
@@ -306,7 +307,7 @@ class NewProjectDialog(Dialog):
             if creating:
                 self.status.setText('Stopped; nothing was written. Press Create to write the project.')
         else:
-            self.place, self._chosen = path, True
+            self.place, self._chosen, self._into_existing = path, True, path.parent.is_dir()
             self.status.clear()
             self._update()
             if creating:
@@ -340,10 +341,13 @@ class NewProjectDialog(Dialog):
         if path is None:
             return
         try:
+            if not self._unchanged():
+                self.message(f'{self.path} was changed outside this dialog and stays where it is.')
+                return
             project = json.loads(self.path.read_text(encoding='utf-8'))
             project['root'] = relative_root(Path(self.root.text().strip()).resolve(), path.parent)
-            with path.open('x', encoding='utf-8') as stream:
-                stream.write(json.dumps(project, indent=2) + '\n')
+            written = self._create_file(path, (json.dumps(project, indent=2) + '\n').replace('\n', os.linesep)
+                                        .encode('utf-8'))
         except (OSError, ValueError) as exc:
             self.message(f'Cannot write the project to {path}: {exc}')
             return
@@ -355,8 +359,23 @@ class NewProjectDialog(Dialog):
             # The folder holds something else by now, or the old file is in use; the new project is complete.
             pass
         self.path = self.place = self.created = path
-        self._own_folders = []
+        self._own_folders, self._written = [], written
         self._show_place()
+
+    def _unchanged(self):
+        """Whether the project file still holds what this dialog wrote."""
+        return self.path.read_bytes() == self._written
+
+    def _create_file(self, path, data):
+        """Write a file that is not there yet, never replacing one; a half written one is removed again."""
+        stream = path.open('xb')
+        try:
+            with stream:
+                stream.write(data)
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise
+        return data
 
     # -- the engine -------------------------------------------------------------------
 
@@ -378,13 +397,6 @@ class NewProjectDialog(Dialog):
         self.engine.blockSignals(False)
         self.progress.hide()
         if task == 'create':
-            # Stopping takes a moment in which the file may still be written. A folder that was made for this run
-            # holds nothing else, so the file is taken back with it.
-            if self.path.parent in self._made:
-                try:
-                    self.path.unlink(missing_ok=True)
-                except OSError:
-                    pass
             self._clean_up()
         elif task == 'list':
             self._read_root = None
@@ -393,6 +405,12 @@ class NewProjectDialog(Dialog):
         if self._temp is not None:
             self._temp.cleanup()
             self._temp = None
+        if self._draft is not None:
+            try:
+                self._draft.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._draft = None
         # The deepest first; a folder that holds something stays.
         for folder in self._made:
             try:
@@ -429,23 +447,50 @@ class NewProjectDialog(Dialog):
                 self.message(f'{self.place} exists already and is never replaced; choose another name.')
                 return
             self._propose()
-        self.path = self.place
-        # The command line writes into an existing folder only.
-        self._made = [folder for folder in (self.path.parent, *self.path.parent.parents) if not folder.exists()]
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not self._reserve():
+                return
         except OSError as exc:
-            self._made = []
-            self.status.setText(f'Cannot create the folder {self.path.parent}: {exc}. Choose a place with Change.')
+            folder = self.place.parent
+            self._clean_up()
+            self.status.setText(f'Cannot create the folder {folder}: {exc}. Choose a place with Change.')
             return
+        self.path = self.place
+        # The command line writes under a name of this run; the file gets its name once it is complete.
+        self._draft = self.path.parent / f'.new-{uuid4().hex}.json'
         self._temp = tempfile.TemporaryDirectory(prefix='asw-sil-new-')
-        self._start('create', ['--create-project', self.path, '--root', Path(root), '--composition', composition,
+        self._start('create', ['--create-project', self._draft, '--root', Path(root), '--composition', composition,
                                '--report', Path(self._temp.name) / 'report.json'], 'Creating the project...')
+
+    def _reserve(self):
+        """Make the folder of the place; only what is made here is removed again. A proposed folder has to be new: if
+        someone else has made it meanwhile, the next name is proposed."""
+        while self.place is not None:
+            folder, taken = self.place.parent, False
+            self._made = []
+            for part in [*(parent for parent in reversed(folder.parents) if not parent.exists()), folder]:
+                try:
+                    part.mkdir()
+                    self._made.insert(0, part)
+                except FileExistsError:
+                    taken = part == folder
+            if not taken or (self._chosen and self._into_existing):
+                return True
+            self._clean_up()
+            if self._chosen:
+                self.message(f'The folder {folder} was created meanwhile. Choose the place again with Change.')
+                return False
+            self._propose()
+            self._update()
+        return False
 
     def _finished(self, code, stopped):
         task, self._task = self._task, None
         self.progress.hide()
         output = self.engine.output_text()
+        if task == 'create':
+            # A message about the project means the file under its own name, not the draft.
+            output = output.replace(self._draft.name, self.path.name)
         if code != 0 or stopped:
             if task == 'list':
                 self._read_root = None
@@ -456,21 +501,36 @@ class NewProjectDialog(Dialog):
         elif task == 'list':
             self._take(output)
         else:
-            self._own_folders, self._made = self._made, []
-            try:
-                self.report = json.loads((Path(self._temp.name) / 'report.json').read_text(encoding='utf-8'))
-            except (OSError, ValueError) as exc:
-                self.status.setText(f'The project was written to {self.path}, but its report cannot be read: {exc}')
-            else:
-                self._show_schedule()
-            self.created = self.path
-            self._clean_up()
+            self._publish()
         self._update()
         self._fit()
         # Only now are the widgets enabled again and able to take the focus.
         if not self.engine.running:
             self._first_focus()
         self.finished_step.emit()
+
+    def _publish(self):
+        """Give the finished draft the name of the project, then show its order."""
+        try:
+            self._written = self._create_file(self.path, self._draft.read_bytes())
+        except FileExistsError:
+            self._clean_up()
+            self.status.setText(f'{self.path} was written by someone else meanwhile and is never replaced. Choose a '
+                                'place with Change.')
+            return
+        except OSError as exc:
+            self._clean_up()
+            self.status.setText(f'Cannot write {self.path}: {exc}. Choose a place with Change.')
+            return
+        self._own_folders, self._made = self._made, []
+        try:
+            self.report = json.loads((Path(self._temp.name) / 'report.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            self.status.setText(f'The project was written to {self.path}, but its report cannot be read: {exc}')
+        else:
+            self._show_schedule()
+        self.created = self.path
+        self._clean_up()
 
     def _take(self, output):
         """The compositions that were listed; a single one needs no answer, so its project is created at once."""
@@ -582,11 +642,15 @@ class NewProjectDialog(Dialog):
     def _save_order(self):
         order = {(entry['instance'], entry['event']): position for position, entry in enumerate(self.entries)}
         try:
+            if not self._unchanged():
+                self.message(f'{self.path} was changed outside this dialog; the order is not written into it.')
+                return
             project = json.loads(self.path.read_text(encoding='utf-8'))
             for entry in project['schedule']:
                 entry['order'] = order[entry['instance'], entry['event']]
             project['schedule'].sort(key=lambda entry: entry['order'])
             self.path.write_text(json.dumps(project, indent=2) + '\n', encoding='utf-8')
+            self._written = self.path.read_bytes()
         except (OSError, ValueError, KeyError) as exc:
             self.message(f'Cannot save the order: {exc}')
             return
@@ -934,8 +998,11 @@ its initial value or a default answer of a service. The verdict holds only with 
 about timing, the target compiler or the hardware.</p>
 <h2>4. Find a fault</h2>
 <p>After FAIL or CHANGED the first difference is selected; <b>Next difference</b> walks through the others. The
-inspector on the right shows who writes the signal, and what that component reads, now and one tick before. Click a
-wrong input to follow it; <b>Back</b> returns. Right inputs and a wrong output: the fault is in that component.</p>
+inspector on the right shows who writes the signal, and what that component reads, at the end of the tick and of the
+tick before. Where the component ran before an input was written, a note below that input says which value it used; it
+also says so where the order does not tell.
+Click a wrong input to follow it; <b>Back</b> returns. If the values the component used are right and its output is
+wrong, look for the fault in that component.</p>
 <p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value
 is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
 <h2>5. Compare a new release</h2>

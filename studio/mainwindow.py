@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import time
+import traceback
 
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
@@ -21,8 +22,10 @@ from studio.scope import MIN_LANE_HEIGHT, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, debug_arguments,
                             debug_workspace, default_baseline_folder, drop_kind, elapsed_text, error_locations,
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
-                            home_folder, newest_log_inputs, open_vscode, project_folder, project_id, project_title,
-                            read_project, run_arguments, run_phase, valid_log_inputs, viewable, writable_folder)
+                            home_folder, is_log_scenario, lanes, milliseconds, newest_log_inputs, open_vscode,
+                            project_folder, project_id, project_title, read_project, replace_file, run_arguments,
+                            run_phase, settings_summary, stored, texts, tick_number, time_range, valid_log_inputs,
+                            viewable, writable_folder)
 from studio.signals import SignalList
 from studio.start import ReadyPage, StartPage
 from studio.verdict import VerdictBar
@@ -277,15 +280,13 @@ class MainWindow(QMainWindow):
         self.inspector = Inspector(self.scope)
         self.inspector.changed.connect(self._inspector_moved)
         self.inspector.followed.connect(self.follow)
+        self.inspector.travelled.connect(self._show_travelled)
         self.inspector.debug.connect(self.debug_here)
         self.inspector.sections_chosen.connect(self._keep_sections)
         self.connections.picked.connect(self.follow)
         self.connections.component_picked.connect(self.inspector.show_component)
         self.connections.travel.connect(self.inspector.travel)
-        try:
-            self.inspector.set_open_sections(json.loads(self.settings.value('studio/open_sections', '') or '[]'))
-        except (TypeError, ValueError):
-            pass
+        self.inspector.set_open_sections(stored(self.settings.value('studio/open_sections', ''), [], texts))
         self.output = OutputPanel()
         self.start = StartPage(self.act_open, self.act_new)
         self.start.opened.connect(self.open_project)
@@ -294,6 +295,7 @@ class MainWindow(QMainWindow):
         self.ready.pressed.connect(lambda: (self.act_stop if self.engine.running else self.act_run).trigger())
         self.ready.new_log.connect(self.act_log.trigger)
         self.ready.browse.connect(self.browse_scenario)
+        self.ready.settings_pressed.connect(self.act_settings.trigger)
         self.center = QStackedWidget()
         for page in (self.start, self.ready, self.scope):
             self.center.addWidget(page)
@@ -345,8 +347,8 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
         self.details_bar = bar
         # The tab that was open last, or nothing: the area is closed until it is asked for.
-        stored = self.settings.value('studio/details', '')
-        self._open_details = stored if stored in self.details else ''
+        name = self.settings.value('studio/details', '')
+        self._open_details = name if isinstance(name, str) and name in self.details else ''
 
     def _size_docks(self):
         width, height = self.width(), self.height()
@@ -502,9 +504,20 @@ class MainWindow(QMainWindow):
             return
         self.ready.show_project(self.project, self.scenario(), self._comparison_text(),
                                 self.compare_button.isEnabled(), self.compare_button.toolTip())
+        self._show_run_settings()
         running = self.engine.running
         self.ready.show_action(self.act_stop if running else self.act_run,
                                'Stop  (Shift+F5)' if running else 'Run  (F5)')
+
+    def _show_run_settings(self):
+        """Name on the ready page the settings that are not at their defaults."""
+        settings, scenario = self.run_settings, self.scenario()
+        log = bool(settings.warmup_ms and scenario is not None and scenario.suffix.lower() == '.json'
+                   and is_log_scenario(scenario))
+        details = [f'warm-up: {settings.warmup_ms} ms' if settings.warmup_ms and not log else '',
+                   f'comparison policy: {settings.policy}' if settings.policy else '',
+                   *(f'compiler argument: {flag}' for flag in settings.cflags)]
+        self.ready.show_run_settings(settings_summary(settings, log), '\n'.join(filter(None, details)))
 
     # -- messages ---------------------------------------------------------------------
 
@@ -533,11 +546,9 @@ class MainWindow(QMainWindow):
 
     def recent_projects(self):
         """The paths of the projects that were opened, newest first."""
-        try:
-            paths = json.loads(self.settings.value('recent/projects', '') or '[]')
-        except (TypeError, ValueError):
-            return []
-        return [path for path in paths if isinstance(path, str)] if isinstance(paths, list) else []
+        # Another window may have opened one since; its entry must not be lost with the next write.
+        self.settings.sync()
+        return stored(self.settings.value('recent/projects', ''), [], texts)
 
     def _set_recent(self, paths):
         self.settings.setValue('recent/projects', json.dumps(paths))
@@ -578,7 +589,8 @@ class MainWindow(QMainWindow):
         if path:
             self.open_project(path)
 
-    def open_project(self, path):
+    def open_project(self, path, fresh=False):
+        """fresh says that the file was just created: what was stored for an earlier one at this path is dropped."""
         if self.engine.running:
             return False
         path = Path(path).resolve()
@@ -588,6 +600,8 @@ class MainWindow(QMainWindow):
             self.message(str(exc))
             return False
         self._save_state()
+        if fresh:
+            self.settings.remove(f'projects/{project_id(path)}')
         self.project, self.data = path, data
         # Leaves the result of the earlier project, so that its layout is taken before the new one is read.
         self._show_screen(self.ready)
@@ -609,21 +623,22 @@ class MainWindow(QMainWindow):
         def value(name, default=''):
             return self.settings.value(self._key(name), default)
 
-        def loaded(name, default):
-            try:
-                return json.loads(value(name)) if value(name) else default
-            except (TypeError, ValueError):
-                return default
+        def text(name):
+            found = value(name)
+            return found if isinstance(found, str) else ''
 
-        self.run_settings = RunSettings(value('warmup'), value('policy'), loaded('cflags', []))
-        self.baseline_folder = value('baseline')
+        warmup = text('warmup')
+        self.run_settings = RunSettings(warmup if milliseconds(warmup) else '', text('policy'),
+                                        stored(value('cflags'), [], texts))
+        self.baseline_folder = text('baseline')
         self.comparing = value('compare') == 'yes' and bool(self.baseline_folder)
-        self.baseline_folders = [folder for folder in loaded('baseline_folders', []) if isinstance(folder, str)]
+        self.baseline_folders = stored(value('baseline_folders'), [], texts)
         if self.baseline_folder:
             self._remember_folder(self.baseline_folder)
-        self.extra_scenarios = loaded('extra_scenarios', [])
-        self.view_state = {'lanes': loaded('lanes', None), 'range': loaded('range', None),
-                           'cursor': loaded('cursor', 0)}
+        self.extra_scenarios = stored(value('extra_scenarios'), [], texts)
+        self.view_state = {'lanes': stored(value('lanes'), None, lanes),
+                           'range': stored(value('range'), None, time_range),
+                           'cursor': stored(value('cursor'), 0, tick_number)}
         self.scope.set_physical(value('units') != 'raw')
         # Keys of their own: a layout of an earlier window does not fit this one.
         layout = self.settings.value(self._key('result_layout'))
@@ -903,12 +918,15 @@ class MainWindow(QMainWindow):
 
     def _debug_prepared(self, code, stopped):
         self._show_verdict()
-        self.tabs.setCurrentWidget(self.output)
+        workspace = debug_workspace(self.project)
+        failed = not stopped and (code or not workspace.is_file())
+        # An area that the user has closed is opened only for a failure.
+        if failed or not self.bottom_dock.isHidden():
+            self.open_details('log')
         if stopped:
             self.output.append_output('\nThe debug session was not prepared: stopped.\n')
             return
-        workspace = debug_workspace(self.project)
-        if code or not workspace.is_file():
+        if failed:
             headline, _ = error_summary(self.engine.output_text())
             self.message(f'Cannot prepare the debug session.\n\n{headline}')
             return
@@ -934,6 +952,13 @@ class MainWindow(QMainWindow):
     def _finished(self, code, stopped):
         self.progress_timer.stop()
         pending, self.pending = self.pending, None
+        saved = pending.get('save')
+        if saved is not None and saved.is_file():
+            # Saving compares with nothing; the folder is offered for the next comparison.
+            self.baseline_folder, self.comparing = str(saved.parent), False
+            self._remember_folder(saved.parent)
+            self._save_state()
+            pending['saved'] = saved
         if 'debug' in pending:
             self._debug_prepared(code, stopped)
         elif stopped:
@@ -964,14 +989,18 @@ class MainWindow(QMainWindow):
             if run is not None and EXIT_CODES[run.verdict] != code:
                 problem = f'The engine ended with code {code} although the result says {run.verdict}; see Output.'
                 run = None
+            if run is not None:
+                try:
+                    self.show_run(run, pending)
+                except Exception as exc:  # whatever it is, the window must not stay at RUNNING
+                    self.output.append_output(f'\n{traceback.format_exc()}')
+                    run, problem = None, f'The result cannot be shown: {type(exc).__name__}: {exc}'
+                    # At once: whatever follows, the run has ended.
+                    self._set_state('ERROR', pending['scenario'].name, problem)
             if run is None:
                 self._show_error(pending['scenario'], problem)
-            else:
-                if 'save' in pending and pending['save'].is_file():
-                    pending['saved'] = pending['save']
-                self.show_run(run, pending)
-                if 'save' in pending and run.verdict == 'FAIL' and 'saved' not in pending:
-                    self.message('No baseline was saved, because the run failed: it would hold the fault.')
+            elif 'save' in pending and run.verdict == 'FAIL' and 'saved' not in pending:
+                self.message('No baseline was saved, because the run failed: it would hold the fault.')
         self._enable()
         self.run_finished.emit()
 
@@ -1296,6 +1325,13 @@ class MainWindow(QMainWindow):
             self.scope.scroll.ensureVisible(0, int(self.scope.lanes[lane].plot.sceneBoundingRect().center().y()), 0,
                                             MIN_LANE_HEIGHT)
 
+    def _show_travelled(self):
+        """Back and Forward take the curve along, so that it, the inspector and Debug here agree."""
+        if self.inspector.column is not None:
+            key = self.inspector.target[1]
+            self.scope.show_preview(key)
+            self._reveal(key)
+
     def _inspector_moved(self):
         kind, name = self.inspector.target
         if kind == 'column':
@@ -1445,11 +1481,6 @@ class MainWindow(QMainWindow):
             if not chosen:
                 return False
             folder = Path(chosen)
-        self.baseline_folder = str(folder)
-        # Saving compares with nothing; the folder is offered for the next comparison.
-        self.comparing = False
-        self._remember_folder(folder)
-        self._enable()
         return self.run(save_baseline=str(folder))
 
     # -- export -----------------------------------------------------------------------
@@ -1457,20 +1488,31 @@ class MainWindow(QMainWindow):
     def export_csv(self):
         if not self.scope.shown_columns():
             return
+        # Taken before the dialog: a run may end while it is open.
+        run, columns, physical = self.run_data, self.scope.shown_columns(), self.scope.physical
         path = self.ask_save('Export the visible signals', str(self.project.parent / 'signals.csv'),
                              'CSV files (*.csv)')
         if path:
             try:
-                export_csv(self.run_data, self.scope.shown_columns(), path, self.scope.physical)
+                replace_file(path, lambda target: export_csv(run, columns, target, physical))
             except OSError as exc:
                 self.message(f'Cannot write {path}: {exc}')
 
     def export_png(self):
         if not self.scope.shown_columns():
             return
+        picture = self.scope.grab_image()
         path = self.ask_save('Export the scope', str(self.project.parent / 'scope.png'), 'PNG pictures (*.png)')
-        if path and not self.scope.grab_image().save(path, 'PNG'):
-            self.message(f'Cannot write {path}')
+
+        def write(target):
+            if not picture.save(str(target), 'PNG'):
+                raise OSError('the picture could not be written')
+
+        if path:
+            try:
+                replace_file(path, write)
+            except OSError as exc:
+                self.message(f'Cannot write {path}: {exc}')
 
     # -- dialogs ----------------------------------------------------------------------
 
@@ -1481,7 +1523,7 @@ class MainWindow(QMainWindow):
         dialog.exec()
         # The project is written before its schedule is shown, so closing the dialog there keeps it.
         if dialog.created:
-            self.open_project(dialog.created)
+            self.open_project(dialog.created, fresh=True)
 
     def new_log_scenario(self, log=None):
         from studio.dialogs import LogScenarioDialog
@@ -1515,6 +1557,7 @@ class MainWindow(QMainWindow):
             self.run_settings = dialog.settings()
             self._save_state()
             self.check_outdated()
+            self._enable()
 
     def show_help(self):
         from studio.dialogs import HelpDialog

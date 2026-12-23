@@ -169,6 +169,7 @@ class ReadyPage(QWidget):
     pressed = Signal()
     new_log = Signal()
     browse = Signal()
+    settings_pressed = Signal()
 
     def __init__(self, compare_menu, parent=None):
         super().__init__(parent)
@@ -197,6 +198,14 @@ class ReadyPage(QWidget):
         for row, (name, value) in enumerate((('Scenario', self.scenario), ('Compare with', self.compare_button))):
             grid.addWidget(QLabel(name), row, 0)
             grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignLeft if row else Qt.Alignment())
+        # Only there while a setting is not at its default.
+        self.settings_label = QLabel('Run settings')
+        self.settings_button = QToolButton()
+        self.settings_button.setStyleSheet('QToolButton { padding: 3px 8px; }')
+        self.settings_button.clicked.connect(self.settings_pressed.emit)
+        grid.addWidget(self.settings_label, 2, 0)
+        grid.addWidget(self.settings_button, 2, 1, Qt.AlignmentFlag.AlignLeft)
+        self.show_run_settings('', '')
         layout.addLayout(grid)
         layout.addSpacing(12)
         actions = QHBoxLayout()
@@ -241,6 +250,14 @@ class ReadyPage(QWidget):
         self.compare_button.setText(f'{text}  \u25be')
         self.compare_button.setEnabled(enabled)
         self.compare_button.setToolTip(tip)
+
+    def show_run_settings(self, summary, details):
+        """summary names the settings that change build or judgement; empty while all are at their defaults."""
+        for widget in (self.settings_label, self.settings_button):
+            widget.setVisible(bool(summary))
+        self.settings_button.setText(self.settings_button.fontMetrics().elidedText(
+            summary, Qt.TextElideMode.ElideMiddle, 520))
+        self.settings_button.setToolTip(f'{details}\nClick to change them (Ctrl+,)')
 
     def show_action(self, action, text):
         """The button does what the toolbar button does."""

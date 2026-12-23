@@ -464,6 +464,13 @@ class Run:
                 result.append((event['instance'], event['name'], period))
         return result
 
+    def served(self, tick):
+        """The components whose server functions were called in a tick. These run when called, which the schedule
+        does not show."""
+        return {service['server'] for service in self.composition['services'] if service['server'] and any(
+            self.values(self.by_key[column_key('call', f'count.{client["endpoint"]}')])[tick]
+            for client in service['clients'])}
+
     def calls(self, tick):
         """The last call of every client operation that was called in a tick."""
         result = []

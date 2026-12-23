@@ -3,6 +3,7 @@ import csv
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
 from sil_debug_code import WORKSPACE
 
@@ -403,13 +405,15 @@ def inside(path, folder):
 
 
 def propose_project(documents, composition):
-    """Documents/ASW SIL/<composition>/project.json, or <composition> 2 and so on where a project is there."""
+    """Documents/ASW SIL/<composition>/project.json, or <composition> 2 and so on where that folder exists. The folder
+    does not exist yet, so that the one who creates it knows that it is its own."""
     name = re.sub(r'[<>:"/\\|?*]', '_', composition.rstrip('/').rpartition('/')[2])
     base = Path(documents) / PROJECTS_FOLDER
     number = 1
     while True:
         folder = base / (name if number == 1 else f'{name} {number}')
-        if not (folder / 'project.json').exists() and (folder.is_dir() or not folder.exists()):
+        # A dangling link is in the way too, although it does not exist.
+        if not os.path.lexists(folder):
             return folder / 'project.json'
         number += 1
 
@@ -489,6 +493,61 @@ class InputWatch:
             except OSError:
                 result.append(path)
         return result
+
+
+def replace_file(path, write):
+    """Let write(temporary) produce a file next to path and put it in the place of path only when it is complete."""
+    path = Path(path)
+    temporary = path.parent / f'.{uuid4().hex}{path.suffix}'
+    try:
+        write(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def settings_summary(settings, log_scenario=False):
+    """The run settings that change what is built or judged, in words; empty while all are at their defaults."""
+    parts = []
+    # A log scenario takes its warm-up from its own file.
+    if settings.warmup_ms and not log_scenario:
+        parts.append(f'warm-up {settings.warmup_ms} ms')
+    if settings.cflags:
+        parts.append(f'{len(settings.cflags)} compiler argument{"" if len(settings.cflags) == 1 else "s"}')
+    if settings.policy:
+        parts.append(f'policy {Path(settings.policy).name}')
+    return ', '.join(parts)
+
+
+def texts(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def lanes(value):
+    return value is None or isinstance(value, list) and all(texts(lane) for lane in value)
+
+
+def time_range(value):
+    return value is None or (isinstance(value, list) and len(value) == 2
+                             and all(type(item) in (int, float) and math.isfinite(item) for item in value)
+                             and value[0] < value[1])
+
+
+def tick_number(value):
+    return type(value) is int and value >= 0
+
+
+def milliseconds(value):
+    return isinstance(value, str) and (not value or value.isascii() and value.isdigit())
+
+
+def stored(text, default, valid):
+    """A value that was stored as JSON, or the default if there is none or it does not have the expected shape."""
+    try:
+        value = json.loads(text) if text else default
+    except (TypeError, ValueError):
+        return default
+    return value if valid(value) else default
 
 
 def export_csv(run, columns, path, physical=True):
