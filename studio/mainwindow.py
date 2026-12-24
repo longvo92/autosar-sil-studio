@@ -27,7 +27,7 @@ from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, b
                             run_phase, scenario_problems, settings_summary, stored, texts, tick_number, time_range, valid_log_inputs,
                             viewable, writable_folder)
 from studio.signals import SignalList
-from studio.start import ReadyPage, StartPage
+from studio.start import OneClick, ReadyPage, StartPage
 from studio.verdict import VerdictBar
 
 
@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         self.comparing, self.baseline_folders = False, []
         # What the button of the verdict bar does.
         self._step = None
+        self.help_dialog = None
         # The signals that differ in the shown result, and the one of them that was shown last.
         self._differences, self._position = [], 0
 
@@ -148,6 +149,8 @@ class MainWindow(QMainWindow):
         self._tips[action] = f'{tip} ({shortcut})'
         action.setToolTip(self._tips[action])
         action.setShortcut(QKeySequence(shortcut))
+        # A held key must not run, stop or ask again and again; only walking through the differences goes on.
+        action.setAutoRepeat(shortcut == 'F4')
         action.triggered.connect(slot)
         self.addAction(action)
         return action
@@ -227,6 +230,8 @@ class MainWindow(QMainWindow):
         self.run_button = self._tool_button()
         self.run_button.setDefaultAction(self.act_run)
         self.run_button.setMinimumWidth(64)
+        # It turns into Stop at once, so the second click of a double click would end the run.
+        self.run_button.installEventFilter(OneClick(self.run_button))
         bar.addWidget(self.run_button)
         bar.addSeparator()
         self.compare_button, self.compare_menu = self._menu_button('Compare with: nothing', 'compare', '')
@@ -329,6 +334,7 @@ class MainWindow(QMainWindow):
 
     def _shortcut(self, keys, parent, slot):
         shortcut = QShortcut(QKeySequence(keys), parent)
+        shortcut.setAutoRepeat(False)
         shortcut.activated.connect(slot)
         return shortcut
 
@@ -450,6 +456,8 @@ class MainWindow(QMainWindow):
 
     def focus_search(self):
         if self._result_shown:
+            # The list may float in a window of its own.
+            self.signals.window().activateWindow()
             self.signals.search.setFocus()
             self.signals.search.selectAll()
 
@@ -1606,5 +1614,8 @@ class MainWindow(QMainWindow):
     def show_help(self):
         from studio.dialogs import HelpDialog
 
-        self.help_dialog = HelpDialog(self)
+        if self.help_dialog is None:
+            self.help_dialog = HelpDialog(self)
         self.help_dialog.show()
+        self.help_dialog.raise_()
+        self.help_dialog.activateWindow()

@@ -1,14 +1,27 @@
 """The bottom tabs for mismatches, assumptions and the output of the engine."""
 import re
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QHeaderView, QLabel, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QHeaderView, QLabel, QPlainTextEdit, QTableWidget, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from sil_scenarios import group_assumptions
 from studio.model import CHANGE, MISMATCH, number_text
 from studio.session import ARXML_PROBLEM, BUILD_ERROR
 from studio.values import fill, table
+
+
+class LineTable(QTableWidget):
+    """A table whose lines are opened with Enter as well."""
+
+    entered = Signal(int, int)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentRow() >= 0:
+            self.entered.emit(self.currentRow(), 0)
+        else:
+            super().keyPressEvent(event)
 
 
 class MismatchPanel(QWidget):
@@ -20,13 +33,15 @@ class MismatchPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.hint = QLabel()
-        self.table = table(('Signal', 'Kind', 'First at', 'Ticks', 'Values at the first tick'), stretch=4)
+        self.table = table(('Signal', 'Kind', 'First at', 'Ticks', 'Values at the first tick'), stretch=4,
+                           kind=LineTable)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(self.hint)
         layout.addWidget(self.table)
         self.rows, self.has_notes = [], False
         self.table.cellDoubleClicked.connect(self._open)
+        self.table.entered.connect(self._open)
 
     def set_run(self, run):
         self.rows = []
@@ -65,7 +80,7 @@ class MismatchPanel(QWidget):
         if run is None:
             text = 'Run a scenario to see its differences.'
         elif self.rows:
-            text = 'Double click a line to go to its first tick.'
+            text = 'Double click a line, or press Enter on it, to go to its first tick.'
         else:
             text = 'No differences.'
         self.hint.setText('\n'.join([*notes, text]))
