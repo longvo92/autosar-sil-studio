@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
-from PySide6.QtCore import QStandardPaths, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QIntValidator
+from PySide6.QtCore import QRegularExpression, QStandardPaths, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QIcon, QRegularExpressionValidator
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton,
@@ -71,7 +71,26 @@ def quiet_button(text):
     return button
 
 
+def digits_only(edit):
+    """Take whole milliseconds. QIntValidator would let the separators of the system language through, as in 1,000."""
+    edit.setValidator(QRegularExpressionValidator(QRegularExpression('[0-9]{0,9}'), edit))
+
+
 class Dialog(QDialog):
+    # The size that fit gave last, or None.
+    _fitted = None
+
+    def fit(self, width):
+        """Take the size of the content; a dialog that the user has resized only grows."""
+        size, resized = self.size(), self._fitted is not None and self.size() != self._fitted
+        self.layout().activate()
+        height = self.sizeHint().height()
+        if resized:
+            self.resize(max(width, size.width()), max(height, size.height()))
+        else:
+            self.resize(width, height)
+            self._fitted = self.size()
+
     def ask_folder(self, title, start):
         return QFileDialog.getExistingDirectory(self, title, start)
 
@@ -294,8 +313,7 @@ class NewProjectDialog(Dialog):
 
     def _fit(self):
         if self.pages.currentIndex() == 0:
-            self.layout().activate()
-            self.resize(self.WIDTH, self.sizeHint().height())
+            self.fit(self.WIDTH)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -848,7 +866,7 @@ class LogScenarioDialog(Dialog):
         self.start, self.duration, self.warmup = QLineEdit(), QLineEdit(), QLineEdit()
         for edit, hint in ((self.start, 'from the first frame: 0'), (self.duration, 'to the last frame'),
                            (self.warmup, 'no warm-up')):
-            edit.setValidator(QIntValidator(0, 2147483647, self))
+            digits_only(edit)
             edit.setPlaceholderText(hint)
         self.more_button = QToolButton()
         self.more_button.setText('More: start and duration')
@@ -925,9 +943,7 @@ class LogScenarioDialog(Dialog):
         self._fit()
 
     def _fit(self):
-        self.layout().activate()
-        width = self.WIDTH if self.check_table.isHidden() else self.CHECK_WIDTH
-        self.resize(width, self.sizeHint().height())
+        self.fit(self.WIDTH if self.check_table.isHidden() else self.CHECK_WIDTH)
 
     def done(self, result):
         self._stop_check()
@@ -1188,7 +1204,7 @@ class RunSettingsDialog(Dialog):
         self.setWindowTitle('Settings of a run')
         self.resize(560, 320)
         self.warmup = QLineEdit(settings.warmup_ms)
-        self.warmup.setValidator(QIntValidator(0, 2147483647, self))
+        digits_only(self.warmup)
         self.warmup.setPlaceholderText('none')
         self.policy = QLineEdit(settings.policy)
         self.policy.setPlaceholderText('exact comparison')

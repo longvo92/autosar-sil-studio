@@ -4,7 +4,9 @@ from functools import lru_cache
 import json
 
 from PySide6.QtCore import QMimeData, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QHBoxLayout, QLineEdit, QStyle, QToolButton,
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QHBoxLayout, QLineEdit, QStyle,
+                               QStyledItemDelegate, QStyleOptionViewItem, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from studio.icons import icon
@@ -19,6 +21,8 @@ NAME_ROLE = Qt.ItemDataRole.UserRole + 2
 ALL, DIFFERENT, IN_SCOPE = 'all', 'different', 'scope'
 # With more signals than this the groups start closed, except those with a difference.
 LONG_LIST = 60
+# The frame of a check box.
+FRAME = '#7a7a76'
 
 
 class Search(QLineEdit):
@@ -35,6 +39,20 @@ class Search(QLineEdit):
             super().keyPressEvent(event)
 
 
+class Boxes(QStyledItemDelegate):
+    """Draws a clear frame around the check boxes; that of the style can hardly be seen on white."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        option = QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        if option.features & QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator:
+            box = option.widget.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option,
+                                                       option.widget)
+            painter.setPen(QColor(FRAME))
+            painter.drawRect(box.adjusted(0, 0, -1, -1))
+
+
 class Tree(QTreeWidget):
     """A click on a check box pins or unpins and does nothing else: the selection, and with it what is shown, stays."""
 
@@ -43,6 +61,7 @@ class Tree(QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._boxed, self._pressed = False, False
+        self.setItemDelegate(Boxes(self))
 
     def box_at(self, position):
         """The item whose check box is at a position, or None."""

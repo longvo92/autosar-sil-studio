@@ -1,8 +1,8 @@
 """The two screens before a result: the start without a project and a project that is ready to run."""
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton,
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QToolButton, QVBoxLayout, QWidget)
 
 from studio.icons import icon
@@ -51,6 +51,14 @@ def column(page, width):
     return widget, layout
 
 
+class OneClick(QObject):
+    """Lets a button take a double click as one click. For buttons that turn into another one, or that appear where the
+    first click was."""
+
+    def eventFilter(self, _, event):
+        return event.type() == QEvent.Type.MouseButtonDblClick
+
+
 class RecentList(QListWidget):
     """Enter opens the current entry, Delete removes it."""
 
@@ -61,7 +69,9 @@ class RecentList(QListWidget):
         if self.currentItem() is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.opened.emit()
         elif self.currentItem() is not None and event.key() == Qt.Key.Key_Delete:
-            self.removed.emit()
+            # The next entry is selected then; a held key would empty the list.
+            if not event.isAutoRepeat():
+                self.removed.emit()
         else:
             super().keyPressEvent(event)
 
@@ -125,7 +135,10 @@ class StartPage(QWidget):
         self.set_recent([])
 
     def set_recent(self, paths):
-        """Show the recent projects; a file that is gone is marked."""
+        """Show the recent projects; a file that is gone is marked. The selected entry stays selected, and the one
+        that follows a removed one takes its place."""
+        row, current = self.recent.currentRow(), self.recent.currentItem()
+        chosen = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
         self.recent.clear()
         for path in paths:
             missing = not Path(path).is_file()
@@ -135,6 +148,8 @@ class StartPage(QWidget):
             item.setData(Qt.ItemDataRole.UserRole + 1, missing)
             item.setIcon(icon('unchecked', '#6e4a00') if missing else icon('open'))
             item.setToolTip(f'{path}\nThe file is missing' if missing else path)
+        if chosen is not None and paths:
+            self.recent.setCurrentRow(paths.index(chosen) if chosen in paths else min(row, len(paths) - 1))
         self.empty.setVisible(not paths)
         self.recent.setVisible(bool(paths))
         if paths:
@@ -266,6 +281,10 @@ class ReadyPage(QWidget):
         layout.addWidget(self.log, 20)
         layout.addStretch(3)
         self._layout_for_log(False)
+        # A double click on a recent project opens it with its first click; the second one lands here. Run becomes Stop.
+        self._one_click = OneClick(self)
+        for button in self.findChildren(QAbstractButton):
+            button.installEventFilter(self._one_click)
 
     def show_project(self, project, scenario, comparison, enabled, tip):
         self.title.set_text(project_title(project))

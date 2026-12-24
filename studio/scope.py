@@ -4,9 +4,9 @@ import math
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QMimeData, QRectF, Qt, Signal
+from PySide6.QtCore import QMimeData, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QDrag, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
+from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
 from studio.model import CHANGE, MISMATCH, decimate, merge_spans, spans
@@ -115,11 +115,15 @@ class LaneAxis(pg.AxisItem):
             event.ignore()
             return
         event.accept()
-        data = QMimeData()
-        data.setData(LANE_MIME, str(self.index).encode())
-        drag = QDrag(self.scope.view)
-        drag.setMimeData(data)
-        drag.exec(Qt.DropAction.MoveAction)
+        # Later, because the drop deletes the lanes, and with them the item that is handling this event.
+        QTimer.singleShot(0, self.scope.view, lambda view=self.scope.view, index=self.index: view.drag_lane(index))
+
+    def mouseClickEvent(self, event):
+        # A place on the axis has no time, so a click there leaves the cursor alone; the menu is that of the lane.
+        event.accept()
+        view = self.linkedView()
+        if event.button() == Qt.MouseButton.RightButton and view is not None:
+            view.mouseClickEvent(event)
 
     def wheelEvent(self, event):
         # The wheel over the axis scrolls the lanes; over the plot it zooms.
@@ -140,6 +144,9 @@ class LaneViewBox(pg.ViewBox):
 
     def mouseClickEvent(self, event):
         event.accept()
+        if self.lane is None:
+            # The lane was replaced while the button was down.
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             tick = self.scope.run_data.tick_at(self._time(event.scenePos()))
             if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -155,6 +162,8 @@ class LaneViewBox(pg.ViewBox):
             return
         event.accept()
         scope = self.scope
+        if self.lane is None:
+            return
         if event.isStart():
             start = self._time(event.buttonDownScenePos())
             if scope.zoom_box.isChecked() or event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
@@ -173,7 +182,9 @@ class LaneViewBox(pg.ViewBox):
             shift = self._time(event.lastScenePos()) - self._time(event.scenePos())
             scope.set_x_range(scope.x_range[0] + shift, scope.x_range[1] + shift)
         else:
-            tick = scope.run_data.tick_at(self._time(event.scenePos()))
+            # Beyond the edge the cursor would leave the view, and with it the reach of the mouse.
+            low, high = scope.x_range
+            tick = scope.run_data.tick_at(min(max(self._time(event.scenePos()), low), high))
             (scope.set_cursor if self._drag == 'a' else scope.set_second)(tick)
 
     def wheelEvent(self, event, axis=None):
@@ -192,12 +203,30 @@ class ScopeView(pg.GraphicsLayoutWidget):
         self.ci.setSpacing(2)
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasFormat(KEYS_MIME) or event.mimeData().hasFormat(LANE_MIME):
+        # A lane is known by its position, which means nothing in another window.
+        if event.mimeData().hasFormat(KEYS_MIME) or (event.mimeData().hasFormat(LANE_MIME)
+                                                     and event.source() is self):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     dragMoveEvent = dragEnterEvent
+
+    def drag_lane(self, index):
+        if QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            data = QMimeData()
+            data.setData(LANE_MIME, str(index).encode())
+            drag = QDrag(self)
+            drag.setMimeData(data)
+            drag.exec(Qt.DropAction.MoveAction)
+        self.forget_buttons()
+
+    def forget_buttons(self):
+        """The drop takes the release of the button away from the scene, which would take the next click for the end of
+        the drag and swallow it."""
+        scene = self.scene()
+        scene.dragButtons, scene.clickEvents = [], []
+        scene.dragItem = scene.lastDrag = None
 
     def lane_at(self, position):
         point = self.mapToScene(position)
@@ -251,6 +280,8 @@ class Scope(QWidget):
         self.x_range = (0.0, 1.0)
         self.cursor, self.second = 0, None
         self.physical = True
+        # The open menu of a lane, or None.
+        self._menu = None
         self.view = ScopeView(self)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -264,7 +295,7 @@ class Scope(QWidget):
         self.empty.setStyleSheet('color: #454542; font-size: 11pt;')
         self.empty.hide()
 
-        self.ruler = pg.PlotWidget(axisItems={'bottom': TimeAxis()})
+        self.ruler = pg.PlotWidget(axisItems={'bottom': TimeAxis()}, enableMenu=False)
         self.ruler.setFixedHeight(34)
         self.ruler.setMouseEnabled(x=False, y=False)
         self.ruler.hideButtons()
@@ -316,6 +347,8 @@ class Scope(QWidget):
             shortcut = QShortcut(QKeySequence(keys), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(action)
+            # Only the steps of the cursor go on while a key is held; a toggle would flicker.
+            shortcut.setAutoRepeat('Left' in keys or 'Right' in keys)
         self.view.ci.geometryChanged.connect(self.update_curves)
         self.view.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
@@ -386,6 +419,7 @@ class Scope(QWidget):
         """Plot a column for a look: in the one preview lane, which the next call replaces."""
         if self.run_data is None or key not in self.run_data.by_key or self.lane_of(key) is not None:
             return
+        self._close_menu()
         previous, self.preview = self.preview, key
         # The other lanes stay as they are; only the last one is exchanged.
         if previous is not None:
@@ -457,6 +491,9 @@ class Scope(QWidget):
         """A drop of signals from the list, or of a lane, onto a lane or the empty area."""
         if data.hasFormat(LANE_MIME):
             source = int(bytes(data.data(LANE_MIME)).decode())
+            if source >= len(self.lanes):
+                # A run that ended during the drag has replaced the lanes.
+                return
             if target is None:
                 self.move_lane(source, len(self.lanes) - 1 - source)
             else:
@@ -478,8 +515,9 @@ class Scope(QWidget):
                 self.add_column(key, lane)
 
     def lane_menu(self, lane, position):
+        self._close_menu()
         index = self.lanes.index(lane)
-        menu = QMenu(self)
+        self._menu = menu = QMenu(self)
         if any(column.key == self.preview for column in lane.columns):
             menu.addAction('Keep in the scope', self.pin)
         menu.addAction('Move up', lambda: self.move_lane(index, -1)).setEnabled(index > 0)
@@ -493,7 +531,15 @@ class Scope(QWidget):
             menu.addAction(f'Remove {column.label}', lambda key=column.key: self.remove_column(key))
         menu.popup(position)
 
+    def _close_menu(self):
+        """The entries of the menu mean the lanes as they were when it was opened."""
+        menu, self._menu = self._menu, None
+        if menu is not None:
+            menu.close()
+            menu.deleteLater()
+
     def _rebuild(self, content, ranges=None):
+        self._close_menu()
         ranges = ranges or [None] * len(content)
         self.view.ci.clear()
         # Removed lanes are deleted by Qt now; left to the garbage collector, their items crash at shutdown.

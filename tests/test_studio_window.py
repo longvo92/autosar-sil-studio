@@ -3232,6 +3232,251 @@ class TestReviewFindings(WindowCase):
         self.assertEqual((window.comparing, window.baseline_folder), (False, str(project.parent / 'baselines')))
 
 
+class TestInputFaults(TestViews):
+    """Faults that random mouse and key input has found."""
+
+    # Those of the base class run there.
+    test_mouse_and_keys = test_lanes_connections_state_and_export = test_log_picture_elements = None
+
+    def menus(self):
+        from PySide6.QtWidgets import QApplication, QMenu
+
+        return [widget for widget in QApplication.topLevelWidgets() if isinstance(widget, QMenu) and widget.isVisible()]
+
+    def test_a_double_click_on_run_does_not_stop_the_run(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        project = write_project(self.root / 'double run')
+        window = self.window()
+        window.open_project(project)
+        settle()
+        for button in (window.ready.button, window.run_button):
+            QTest.mouseDClick(window.windowHandle(), Qt.MouseButton.LeftButton,
+                              pos=button.mapTo(window, button.rect().center()))
+            self.assertTrue(window.engine.running)
+            wait(window.run_finished)
+            settle()
+            self.assert_state(window, 'PASS')
+
+    def test_a_double_click_on_a_recent_project_only_opens_it(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        project = write_project(self.root / 'double open')
+        window = self.window()
+        window._set_recent([str(project)])
+        settle()
+        handle, left = window.windowHandle(), Qt.MouseButton.LeftButton
+        window.open_project(project)
+        settle()
+        # Where Run will stand; the entry is put there for the first click.
+        place = window.ready.button.mapTo(window, window.ready.button.rect().center())
+        window.project = None
+        window._show_idle()
+        settle()
+        window.start.recent.setGeometry(window.start.recent.parentWidget().mapFrom(window, place).x() - 40,
+                                        window.start.recent.parentWidget().mapFrom(window, place).y() - 10, 400, 140)
+        QTest.mouseDClick(handle, left, pos=place)
+        settle()
+        self.assertEqual(window.project, project)
+        self.assertFalse(window.engine.running)
+
+    def test_held_keys_and_help(self):
+        from PySide6.QtGui import QShortcut
+        from PySide6.QtWidgets import QApplication
+        from studio.dialogs import HelpDialog
+
+        window = self.window()
+        self.assertEqual([action.text() for action in window._tips if action.autoRepeat()], ['Next difference'])
+        self.assertEqual({shortcut.key().toString() for shortcut in window.findChildren(QShortcut)
+                          if shortcut.autoRepeat()}, {'Left', 'Right', 'Shift+Left', 'Shift+Right'})
+        for _ in range(3):
+            window.act_help.trigger()
+        self.assertEqual(sum(isinstance(widget, HelpDialog) and widget.isVisible()
+                             for widget in QApplication.topLevelWidgets()), 1)
+        window.help_dialog.close()
+        window.act_help.trigger()
+        self.assertTrue(window.help_dialog.isVisible())
+        window.help_dialog.close()
+
+    def test_scope_beside_the_curves(self):
+        from PySide6.QtCore import QEvent, QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        window, _ = self.shown('beside')
+        scope = window.scope
+        left, right, nobody = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
+        scope.set_x_range(150, 350)
+        scope.set_cursor(20)
+        axis = QPoint(30, self.point(window, 0, 200).y())
+        QTest.mouseClick(scope.view.viewport(), left, pos=axis)
+        self.assertEqual(scope.cursor, 20)
+        # The lane menu, also from the axis; it goes with the lanes that it is about.
+        QTest.mouseClick(scope.view.viewport(), right, pos=axis)
+        self.assertEqual([menu.actions()[0].text() for menu in self.menus()], ['Move up'])
+        scope.add_column('signal:Out_High')
+        self.assertEqual(self.menus(), [])
+        # The time axis has no menu; that of pyqtgraph offered an export that fails.
+        ruler = scope.ruler.viewport()
+        QTest.mouseClick(ruler, right, pos=ruler.rect().center())
+        settle()
+        self.assertEqual(self.menus(), [])
+
+        # The cursor stops at the edge of the view.
+        scope.remove_column('signal:Out_High')
+        scope.set_x_range(100, 200)
+        scope.set_cursor(15)
+        start, end = self.point(window, 0, 150), self.point(window, 0, 90)
+        self.mouse(window, QEvent.Type.MouseButtonPress, start, left, left)
+        for position in ((start + end) / 2, end):
+            self.mouse(window, QEvent.Type.MouseMove, position, nobody, left)
+        self.mouse(window, QEvent.Type.MouseButtonRelease, end, left, nobody)
+        self.assertEqual(scope.cursor, 10)
+
+    def test_lanes_replaced_while_a_button_is_down(self):
+        from PySide6.QtCore import QMimeData, QPointF, Qt
+        from PySide6.QtGui import QDragEnterEvent
+        from studio.scope import LANE_MIME
+
+        window, _ = self.shown('replaced')
+        scope = window.scope
+        old = scope.lanes[0].box
+        scope.set_cursor(7)
+        scope.add_column('signal:Out_High')
+
+        class Event:
+            def __init__(self, button):
+                self.accept, self.button = lambda: None, lambda: button
+                self.scenePos = self.buttonDownScenePos = lambda: QPointF(200, 20)
+
+        for button in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            old.mouseClickEvent(Event(button))
+        old.mouseDragEvent(Event(Qt.MouseButton.LeftButton))
+        self.assertEqual((scope.cursor, self.menus()), (7, []))
+
+        # A lane that is gone by the time of the drop, and one of another window.
+        lanes, data = scope.lane_keys(), QMimeData()
+        data.setData(LANE_MIME, b'7')
+        for target in (None, 0):
+            scope.drop(data, target)
+        self.assertEqual(scope.lane_keys(), lanes)
+        enter = QDragEnterEvent(self.point(window, 0, 200), Qt.DropAction.MoveAction, data,
+                                Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        scope.view.dragEnterEvent(enter)
+        self.assertFalse(enter.isAccepted())
+
+    def test_the_first_click_after_a_lane_was_dragged(self):
+        from PySide6.QtCore import QEvent, QPoint, Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        import studio.scope
+
+        window, _ = self.shown('lane drag')
+        scope, started = window.scope, []
+        scope.add_column('signal:Out_High')
+        settle()
+
+        class Drag:
+            """Windows ends a drag without a release event for the window; the lanes are replaced meanwhile."""
+
+            def __init__(self, _):
+                self.setMimeData = started.append
+
+            def exec(self, _):
+                scope.drop(started[-1], 0)
+
+        left, nobody = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+        start = QPoint(30, self.point(window, 1, 200).y())
+        with patch.object(studio.scope, 'QDrag', Drag), \
+                patch.object(QApplication, 'mouseButtons', lambda: left):
+            self.mouse(window, QEvent.Type.MouseButtonPress, start, left, left)
+            for step in (15, 30):
+                self.mouse(window, QEvent.Type.MouseMove, start - QPoint(0, step), nobody, left)
+            settle()
+        self.assertEqual(len(started), 1)
+        self.assertEqual(scope.lane_keys(), [['signal:Out_Value', 'signal:Out_High']])
+        QTest.mouseClick(scope.view.viewport(), left, pos=self.point(window, 0, 105))
+        self.assertEqual(scope.cursor, 10)
+
+    def test_an_empty_check_box_can_be_seen(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor
+
+        window, _ = self.shown('boxes')
+        tree, item = window.signals.tree, window.signals.items['signal:Out_High']
+        self.assertEqual(item.checkState(0), Qt.CheckState.Unchecked)
+        picture, row = tree.viewport().grab().toImage(), tree.visualItemRect(item)
+        scale = picture.devicePixelRatio()
+        darkest = min(QColor(picture.pixel(int((row.left() + x) * scale), int(row.center().y() * scale))).lightness()
+                      for x in range(6))
+        self.assertLess(darkest, 160)
+
+    def test_keys_in_lists(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+
+        projects = [str(write_project(self.root / f'recent {number}')) for number in range(3)]
+        window = self.window()
+        window._set_recent(projects)
+        recent = window.start.recent
+        recent.setCurrentRow(1)
+        QTest.keyClick(recent, Qt.Key.Key_Delete)
+        self.assertEqual((window.recent_projects(), recent.currentRow()), ([projects[0], projects[2]], 1))
+        # A held key stops at the first one.
+        QApplication.sendEvent(recent, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete,
+                                                 Qt.KeyboardModifier.NoModifier, '', True))
+        self.assertEqual(recent.count(), 2)
+        # The list is filled again whenever the window becomes active.
+        window.start.set_recent(window.recent_projects())
+        self.assertEqual(recent.currentRow(), 1)
+
+        window.open_project(projects[0])
+        self.run_scenario(window, 'wrong.csv')
+        window.open_details('differences')
+        window.scope.set_cursor(0)
+        window.mismatches.table.setCurrentCell(0, 0)
+        QTest.keyClick(window.mismatches.table, Qt.Key.Key_Return)
+        self.assertEqual(window.scope.cursor, 25)
+        window.signal_dock.setFloating(True)
+        window.focus_search()
+        settle()
+        self.assertTrue(window.signals.search.hasFocus())
+        window.signal_dock.setFloating(False)
+
+    def test_numbers_and_size_of_dialogs(self):
+        from PySide6.QtCore import QLocale
+        from PySide6.QtTest import QTest
+        from studio.dialogs import LogScenarioDialog, RunSettingsDialog
+
+        project = write_project(self.root / 'numbers')
+        window = self.window()
+        window.open_project(project)
+        self.addCleanup(QLocale.setDefault, QLocale())
+        for name, text in (('en_US', '1,000'), ('vi_VN', '1.000'), ('en_US', '+1000')):
+            QLocale.setDefault(QLocale(name))
+            dialog = RunSettingsDialog(window.run_settings, window)
+            dialog.show()
+            QTest.keyClicks(dialog.warmup, text)
+            self.assertEqual(dialog.settings().warmup_ms, '1000')
+            dialog.close()
+        dialog = LogScenarioDialog(project, window)
+        dialog.show()
+        settle()
+        first = dialog.width()
+        dialog.more_button.click()
+        settle()
+        self.assertEqual(dialog.width(), first)
+        dialog.resize(1000, 700)
+        settle()
+        QTest.keyClicks(dialog.definitions, 'a')
+        settle()
+        self.assertEqual((dialog.width(), dialog.height()), (1000, 700))
+        dialog.close()
+
+
 @unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
 class TestStart(unittest.TestCase):
     def test_the_window_starts_and_closes(self):
