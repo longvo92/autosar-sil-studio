@@ -65,7 +65,8 @@ class MismatchPanel(QWidget):
             other = sample.expected if kind == MISMATCH else sample.baseline
             label = 'expected' if kind == MISMATCH else 'baseline'
             actual = 'no value' if sample.physical is None else number_text(sample.physical)
-            wanted = 'no value' if other is None else number_text(other)
+            limits = run.limit_text(column, tick) if kind == MISMATCH else ''
+            wanted = limits or 'no value' if other is None else number_text(other)
             if sample.text:
                 actual += f' {sample.text}'
             if other is not None and column.enum and int(other) in column.enum:

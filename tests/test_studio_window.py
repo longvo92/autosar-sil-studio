@@ -735,6 +735,47 @@ class TestViews(WindowCase):
         QTest.keyClick(scope.view, Qt.Key.Key_B)
         self.assertIsNone(scope.second)
 
+    def test_a_written_test_case(self):
+        from studio.values import EXPECTED
+
+        folder = self.root / 'case'
+        shutil.copytree(ROOT / 'examples' / 'mapping', folder)
+        spec = json.loads((folder / 'plug.json').read_text(encoding='utf-8'))
+        spec['steps'][2]['expect']['PP_Control_SpeedLimit']['max'] = 70
+        (folder / 'bad.json').write_text(json.dumps(spec), encoding='utf-8')
+        spec['steps'][0]['set']['RP_Vehicle_Gear'] = 300
+        (folder / 'broken.json').write_text(json.dumps(spec), encoding='utf-8')
+        window = self.window()
+        self.assertTrue(window.open_project(folder / 'project.json'))
+        offered = [window.scenarios.itemText(index) for index in range(window.scenarios.count())]
+        self.assertIn('plug.json', offered)
+        # The warm-up of CSV scenarios is no reason to refuse a test case.
+        window.run_settings.warmup_ms = '100'
+        self.run_scenario(window, 'plug.json')
+        self.assert_state(window, 'PASS')
+        self.assertEqual(window.verdict.sentence.full, 'All checks of 1 signal passed.')
+        self.assertEqual(window.scope.lane_keys(), [['signal:PP_Control_SpeedLimit']])
+
+        self.run_scenario(window, 'bad.json')
+        self.assert_state(window, 'FAIL')
+        self.assertEqual(window.verdict.sentence.full,
+                         'At 200 ms PP_Control_SpeedLimit is 80, expected at most 70; written by control.')
+        self.assertEqual(window.scope.cursor, 20)
+        self.assertIn('expected at most 70', window.inspector.details.text())
+        self.assertIn('expected at most 70', window.mismatches.table.item(0, 4).text())
+        window.inspector.values_section.set_open(True)
+        self.assertEqual(window.inspector.values.table.item(1, EXPECTED).text(), 'at most 70')
+        run, column = window.run_data, window.run_data.by_key['signal:PP_Control_SpeedLimit']
+        self.assertEqual([tick for tick, value in enumerate(run.expected(column)) if value == value], [10, 52, 70])
+        self.assertEqual(run.limits(column, False)[1][20], 700)
+        lane, = window.scope.lanes
+        self.assertEqual([role for role, *_ in lane.curves], ['expected', 'high', 'actual'])
+        self.assertIn('triangles: limits', lane.legend_text)
+
+        self.run_scenario(window, 'broken.json')
+        self.assert_state(window, 'ERROR')
+        self.assertIn('1 problem in the test case', window.verdict.sentence.full)
+
     def test_change_fit_fixed_range_tooltip_and_extremes(self):
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtTest import QTest

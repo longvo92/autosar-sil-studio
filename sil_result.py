@@ -99,6 +99,11 @@ def check_metadata(metadata, entries):
 
     for item in metadata['expected']:
         series(item['data'], item['column'])
+        # What only a test case has: the ticks with an expected value, and the physical limits of every tick.
+        if 'judged' in item:
+            tick_list(item['judged'])
+            series(item['low'], item['column'], 'float64')
+            series(item['high'], item['column'], 'float64')
     for item in metadata['mismatches']:
         series_column = item['column']
         if not 0 <= series_column < len(columns):
@@ -253,6 +258,8 @@ class ResultWriter:
         """Store the expected values of the scenario and the ticks that fail them."""
         from sil_build import replay_fields
 
+        if data.checks is not None:
+            return self.judge_test(data, ticks, entries)
         start = min((data.warmup + self.state['tick'] - 1) // self.state['tick'], ticks)
         expected, mismatches = [], []
         wanted = dataset_columns(dataset, replay_fields(self.state))
@@ -272,6 +279,36 @@ class ResultWriter:
                 entries[f'mismatch/{number}'] = pack(failed, 'uint32')
                 mismatches.append({'column': index, 'field': name, 'count': len(failed), 'first_tick': failed[0],
                                    'data': f'mismatch/{number}'})
+        return expected, mismatches
+
+    def judge_test(self, data, ticks, entries):
+        """Store what the checks of a test case expect, one entry per signal, and the ticks that fail them."""
+        expected, mismatches, by_field = [], [], {}
+        for position, item in enumerate(data.checks):
+            by_field.setdefault(item.field, []).append((item, data.failed.get(position, [])))
+        for number, (name, checks) in enumerate(by_field.items()):
+            column = checks[0][0].column
+            values, judged = [0] * ticks, set()
+            low, high = [math.nan] * ticks, [math.nan] * ticks
+            for item, _ in checks:
+                # A value that has to be reached is due at the end of its time.
+                for tick in range(item.last if item.reach else item.first, item.last + 1):
+                    if item.equals is not None:
+                        values[tick] = item.equals
+                        judged.add(tick)
+                    for side, limit, stricter in ((low, item.limits[0], max), (high, item.limits[1], min)):
+                        if limit is not None:
+                            side[tick] = limit if math.isnan(side[tick]) else stricter(side[tick], limit)
+            keys = {'data': f'expected/{number}', 'judged': f'judged/{number}', 'low': f'low/{number}',
+                    'high': f'high/{number}'}
+            entries.update({keys['data']: pack(values, column['type']), keys['judged']: pack(sorted(judged), 'uint32'),
+                            keys['low']: pack(low, 'float64'), keys['high']: pack(high, 'float64')})
+            expected.append({'column': checks[0][0].index, 'field': name, 'tolerance': 0, **keys})
+            failed = sorted({tick for _, found in checks for tick in found})
+            if failed:
+                entries[f'mismatch/{number}'] = pack(failed, 'uint32')
+                mismatches.append({'column': checks[0][0].index, 'field': name, 'count': len(failed),
+                                   'first_tick': failed[0], 'data': f'mismatch/{number}'})
         return expected, mismatches
 
     def baseline_part(self, offsets, baselines, entries):

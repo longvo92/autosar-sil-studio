@@ -314,7 +314,9 @@ class AllValues(QWidget):
                                          (LOGGED, sample.logged, run.logged)):
                 value = converted(column, value, scope.physical)
                 text = number_text(value)
-                if text and column.enum and float(value).is_integer() and int(value) in column.enum:
+                if index == EXPECTED and value is None:
+                    text = run.limit_text(column, tick, scope.physical)
+                if value is not None and column.enum and float(value).is_integer() and int(value) in column.enum:
                     text = f'{text} {column.enum[int(value)]}'
                 tooltip = None
                 if index == LOGGED and sample.logged_ms is not None:

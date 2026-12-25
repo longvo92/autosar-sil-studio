@@ -1,0 +1,21 @@
+{
+  "description": "The speed is limited, and a detected plug forbids to drive at once.",
+  "requirement": "synthetic",
+  "steps": [
+    {"time_ms": 0,
+     "set": {"RP_Vehicle_Speed": 50, "RP_Vehicle_Gear": 1, "RP_Vehicle_Enable": true,
+             "out.RP_Nv_ReadLimit.Limit": 80, "out.RP_IoHwAb_DIO_Get.Level": false}},
+    {"time_ms": 100,
+     "expect": {"PP_Control_SpeedLimit": 50}},
+    {"time_ms": 200, "comment": "faster than the limit",
+     "set": {"RP_Vehicle_Speed": 95.5},
+     "expect": {"PP_Control_SpeedLimit": {"max": 80, "until_ms": 490}}},
+    {"time_ms": 500, "comment": "the plug is detected",
+     "set": {"out.RP_IoHwAb_DIO_Get.Level": true},
+     "expect": {"PP_Control_SpeedLimit": {"equals": 0, "within_ms": 20}}},
+    {"time_ms": 700, "comment": "and removed again",
+     "set": {"out.RP_IoHwAb_DIO_Get.Level": false},
+     "expect": {"PP_Control_SpeedLimit": {"equals": 80, "tolerance": 0.1}}}
+  ],
+  "duration_ms": 1000
+}

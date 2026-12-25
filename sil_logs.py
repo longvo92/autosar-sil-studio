@@ -17,7 +17,7 @@ import struct
 import sys
 import zlib
 
-from sil_contract import check, float32_number, keys, number
+from sil_contract import INTEGER_RANGES, check, float32_number, keys, number
 
 
 VENDOR = Path(__file__).resolve().parent / 'vendor'
@@ -30,8 +30,6 @@ VENDORED = (('can_toolbox', 'can_toolbox/__init__.py'),
 PACKAGES = {'can': 'python-can', 'cantools': 'cantools', 'openpyxl': 'openpyxl', 'yaml': 'PyYAML'}
 # Payload sizes of CAN FD frames above the eight bytes of classic CAN.
 FD_SIZES = (12, 16, 20, 24, 32, 48, 64)
-INTEGER_RANGES = {'uint8': (0, 255), 'uint16': (0, 65535), 'uint32': (0, 4294967295), 'sint8': (-128, 127),
-                  'sint16': (-32768, 32767), 'sint32': (-2147483648, 2147483647), 'boolean': (0, 1)}
 LAST_TICK_MS = 2147483647
 # Cyclic messages start within this time; a later first sample deserves a look.
 LATE_SAMPLE_US = 1_000_000

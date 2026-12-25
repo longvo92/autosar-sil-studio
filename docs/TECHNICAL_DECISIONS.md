@@ -221,6 +221,28 @@ Problems of definitions, DBC and ports are collected and reported together. The 
 | `remark` | Set, but with limited values, skipped frames, samples of several channels or a first sample after more than one second |
 | `constant`, `ok` | Set by the definitions, or by the log |
 
+## Test cases
+
+A JSON scenario with the key `steps`, written by a person or a program. It needs a composition project. [examples/mapping/plug.json](../examples/mapping/plug.json) is a runnable example.
+
+```json
+{"description": "The plug forbids to drive", "requirement": "REQ-12", "duration_ms": 1000, "steps": [
+  {"time_ms": 0, "set": {"RP_Vehicle_Speed": 95.5, "RP_Vehicle_Enable": true}},
+  {"time_ms": 500, "set": {"out.RP_IoHwAb_DIO_Get.Level": true},
+   "expect": {"PP_Control_SpeedLimit": {"equals": 0, "within_ms": 20}}}]}
+```
+
+- One file is one continuous run. An input keeps its value until a later step sets it again, and the components keep their state. The next file starts from init.
+- `time_ms` is a multiple of the base tick and increases from step to step. `comment` is free text. The run ends with the last step or check, or lasts `duration_ms`.
+- `set` takes external inputs by the name of their signal, and answers of services without a server as `out.SERVICE.ARGUMENT` and `status.SERVICE`. `expect` takes every name of an `expect.` column without that prefix, such as a signal, `irv.INSTANCE.NAME` or `count.INSTANCE.PORT.OPERATION`.
+- Values are physical, converted exactly with the CompuMethod, or an enumeration text; a boolean is `true` or `false`. An input value that the type cannot hold is an error that names the nearest values. It is never rounded or limited.
+- An expected value is what the signal holds at the end of the tick, so it already includes the inputs of its step. A plain value means `equals`. Otherwise give `equals` with an optional `tolerance`, or `min` and `max`, and optionally one of `until_ms` (it holds in every tick up to that time) and `within_ms` (it holds in one tick at least, no later than that long after the step). A value without either is checked in the tick of its step only.
+- Limits are turned into the raw values that lie inside them, float32 limits are rounded to binary32. `--policy` does not apply to them, and neither does `--warmup-ms`.
+- An input that is first set after 0 ms is held at its initial value until then, which is an assumption. An answer without a default needs a value at 0 ms.
+- Every problem of a file is reported at once, with its step and signal, before the build. An unknown key is a problem too.
+
+The native program applies the inputs and records every value. Python judges the checks on that record (`sil_testcase.py`), because a check over a span of time does not fit the comparison of one tick. A run that crashes or has no complete record fails. A test case without `expect` is NOT CHECKED. The console lists up to 20 failed checks by time, and unlike a CSV scenario it does not stop at the first one.
+
 ## Recording and baselines
 
 `--save-baseline DIR` writes `DIR/NAME.silbase` per scenario, NAME being the file name of the scenario without its suffix; `--baseline DIR` compares with that file. A missing or damaged file is an error before the build. Saving never replaces a file, refuses two scenarios of one name and skips a failed run.
@@ -248,7 +270,7 @@ The native compiler uses LLVM profile instrumentation and coverage mapping. Each
 The file is a ZIP with `metadata.json` and little-endian binary entries, each with its size and SHA-256 (`sil_result.py`, format 1):
 
 - `rows`: every column after every tick, the columns of a baseline followed by the inter-runnable variables;
-- per expected column its values and tolerance, and the ticks from the warm-up on that fail it, by the rule of the native program. The first of them is the failing line of the trace;
+- per expected column its values and tolerance, and the ticks from the warm-up on that fail it, by the rule of the native program. The first of them is the failing line of the trace. A test case adds the ticks that have an expected value and the physical limits per tick; a value to be reached is due at the end of its time;
 - with `--baseline` the entry of `changes.json`, the baseline values of the compared columns and the differing ticks;
 - logged outputs with time stamps, and per external input and stub response the spans in which it is held for lack of samples: before the first sample, in a gap of more than three usual sample periods, or, for an input, the whole run if the scenario does not set it;
 - the composition: components, writers and readers (`unread` names the connected readers whose code, with the headers it includes, never mentions the `Rte_Read` call of the element; if a macro pastes such a name together, none of that component), inter-runnable variables, services with their clients, the schedule, and units and enumeration texts from the CompuMethods and data types of an ARXML project (not part of an exported manifest);
