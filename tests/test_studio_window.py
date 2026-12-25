@@ -1292,6 +1292,33 @@ def forty_inputs(folder):
 class TestInspector(WindowCase):
     """The inspector with hand-made results, which hold every kind of value and need no build."""
 
+    def test_inputs_that_the_code_does_not_read_are_counted_only(self):
+        from sil_result import read_result, write_result
+        from tests.test_studio_model import hand_made
+
+        def make(folder):
+            path = hand_made(folder)
+            metadata, entries = read_result(path)
+            metadata['composition']['signals'][0]['unread'] = ['ctrl']
+            write_result(path, metadata, entries)
+            return path
+
+        window = self.shown('unread', make)
+        inspector, connections = window.inspector, window.connections
+        window.follow('signal:Torque')
+        settle()
+        titles = [inspector.list.item(row, 0).text() for row in range(inspector.list.rowCount())]
+        self.assertEqual(titles[0], 'Inputs of ctrl (1 more connected, not read)')
+        self.assertNotIn('Speed', titles)
+        connections.show_component('ctrl')
+        self.assertIn('(1 more connected, not read)', connections.title.text())
+        self.assertNotIn('signal:Speed', connections.links)
+        window.follow('signal:Speed')
+        settle()
+        self.assertEqual(inspector.read_by.text().replace('\u200b', ''),
+                         'Read by: nobody in this composition; connected but not read by ctrl')
+        self.assertIn('Not read by any component', connections.boxes)
+
     def shown(self, name, make=None):
         from studio.model import Run
         from tests.test_studio_model import hand_made

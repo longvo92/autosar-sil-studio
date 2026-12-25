@@ -214,6 +214,31 @@ class TestModel(unittest.TestCase):
                          {'sink': ['Torque'], None: ['Mode']})
         self.assertEqual(list(run.consumers(None)), ['ctrl'])
 
+    def test_connections_leave_out_what_the_code_does_not_read(self):
+        from studio.model import UNREAD
+
+        run = self.run_data
+        speed, torque = run.signals['Speed'], run.signals['Torque']
+        speed['readers'], speed['unread'] = ['ctrl', 'sink'], ['sink']
+        torque['unread'] = ['sink']
+        self.assertEqual((run.readers('Speed'), run.readers('Torque')), (['ctrl'], []))
+        self.assertEqual(run.feeders('sink'), {})
+        self.assertEqual([item.name for item in run.unread('sink')], ['Speed', 'Torque'])
+        self.assertEqual((run.unread('ctrl'), run.unread(None)), ([], []))
+        self.assertEqual(list(run.consumers(None)), ['ctrl'])
+        # It is connected, so it does not leave the composition.
+        self.assertEqual({reader: [item.name for item in columns]
+                          for reader, columns in run.consumers('ctrl').items()},
+                         {UNREAD: ['Torque'], None: ['Mode']})
+        # An input that nobody reads is found from the signal only.
+        speed['unread'] = ['ctrl', 'sink']
+        self.assertEqual(run.consumers(None), {})
+        self.assertEqual([item.name for item in run.unread(None)], ['Speed'])
+        self.assertEqual(list(run.downstream('Speed')), [UNREAD])
+        # A component with two ports on a signal reads it with either.
+        speed['readers'], speed['unread'] = ['ctrl', 'ctrl'], ['ctrl']
+        self.assertEqual(run.readers('Speed'), ['ctrl'])
+
     def test_tree_holds_every_signal_once_under_its_writer(self):
         tree = {title: {group: [item.name for item in columns] for group, columns in groups}
                 for title, groups in self.run_data.tree()}

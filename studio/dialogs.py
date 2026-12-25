@@ -1258,8 +1258,9 @@ about timing, the target compiler or the hardware.</p>
 <h2>4. Find a fault</h2>
 <p>After FAIL or CHANGED the first difference is selected; <b>Next difference</b> walks through the others. The
 inspector on the right shows who writes the signal, and what that component reads, at the end of the tick and of the
-tick before. Where the component ran before an input was written, a note below that input says which value it used; it
-also says so where the order does not tell.
+tick before. Elements that are connected but that its code never reads are left out and only counted.
+Where the component ran before an input was written, a note below that input says which value it used; it also says so
+where the order does not tell.
 Click a wrong input to follow it; <b>Back</b> returns. If the values the component used are right and its output is
 wrong, look for the fault in that component.</p>
 <p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value

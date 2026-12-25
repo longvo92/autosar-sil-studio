@@ -4,7 +4,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainte
 from PySide6.QtWidgets import (QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem,
                                QGraphicsView, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget)
 
-from studio.model import IRVS, number_text
+from studio.model import IRVS, UNREAD, number_text
 
 
 ROW, HEADER = 20, 22
@@ -195,7 +195,9 @@ class Connections(QWidget):
             writer = self.run_data.writer(name)
             self.title.setText(f'{name}: written by {writer}' if writer else f'{name}: external input, no writer')
         else:
-            self.title.setText(f'{title}: what it reads and who reads from it')
+            unread = len(self.run_data.unread(name))
+            self.title.setText(f'{title}: what it reads and who reads from it'
+                               + (f' ({unread} more connected, not read)' if unread else ''))
 
         # The neighborhood fills the width of the view, so that no scrolling to the side is needed.
         # Room for the vertical scroll bar is kept, whether it is there yet or not.
@@ -247,6 +249,8 @@ class Connections(QWidget):
                 click = lambda: self.component_picked.emit(None)  # noqa: E731
         elif source == IRVS:
             title = 'Own IRVs'
+        elif source == UNREAD:
+            title = 'Not read by any component'
         elif source.startswith('service '):
             title = source.removeprefix('service ')
         else:

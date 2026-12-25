@@ -146,6 +146,33 @@ class TestResult(unittest.TestCase):
         self.assertIn(f'Saved result {path}', process.stdout)
         return (*read(path), process.stdout)
 
+    def test_elements_that_the_code_never_reads_are_marked(self):
+        from sil_codegen import generate_code
+
+        def unread(name, extra='', header=''):
+            folder = self.folder() / name
+            write_project(folder)
+            project = folder / 'project.json'
+            manifest = json.loads(project.read_text(encoding='utf-8'))
+            # sink is connected to In_Value as well, through an element that its code does not mention.
+            manifest['components']['sink']['sr']['In.Extra'] = port('read', 'In.Extra', 'uint16')
+            manifest['signals']['In_Value']['readers'].append('sink.In.Extra')
+            project.write_text(json.dumps(manifest), encoding='utf-8')
+            (project.parent / 'use.h').write_text(header, encoding='utf-8')
+            source = project.parent / 'sink.c'
+            source.write_text(f'#include "use.h"\n{SINK}{extra}', encoding='utf-8')
+            build = project.parent / 'generated'
+            build.mkdir()
+            signals = generate_code(project, build)[0].model['description']['signals']
+            return {signal['name']: (signal['readers'], signal['unread']) for signal in signals}
+
+        found = unread('plain', '/* Rte_Read_In_Extra */\n')
+        self.assertEqual(found, {'In_Value': (['ctrl', 'sink'], ['sink']), 'Out_Value': (['sink'], []),
+                                 'Out_Twice': ([], [])})
+        self.assertEqual(unread('header', header='#define EXTRA(p) Rte_Read_In_Extra(p)\n')['In_Value'][1], [])
+        # A name that the preprocessor puts together cannot be found, so nothing is called unread.
+        self.assertEqual(unread('paste', header='#define READ(e) Rte_Read_In_##e\n')['In_Value'][1], [])
+
     def test_pass_holds_every_value_and_the_composition(self):
         scenario = write_scenario(self.folder() / 'drive.csv', expected={})
         metadata, entries, values, _ = self.result(scenario, 0)

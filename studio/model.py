@@ -13,6 +13,8 @@ DTYPES = {'uint8': '<u1', 'boolean': '<u1', 'sint8': '<i1', 'uint16': '<u2', 'si
           'sint32': '<i4', 'float32': '<f4', 'float64': '<f8'}
 BOOLEAN_TEXTS = {0: 'FALSE', 1: 'TRUE'}
 MISMATCH, CHANGE = 'mismatch', 'change'
+# What has readers by its connection, but none whose code reads it.
+UNREAD = 'Not read'
 # The groups of the signal list: what the scenario sets, and below a component its variables and calls.
 INPUTS_OF_SCENARIO, IRVS, CALLS, STUBS = 'Scenario inputs', 'IRVs', 'Calls', 'Stub responses'
 
@@ -36,6 +38,8 @@ class Column:
     signal: str = ''
     writer: str | None = None
     readers: tuple = ()
+    # Components that are connected to the signal but have no code that reads it.
+    unread: tuple = ()
 
     @property
     def scaled(self):
@@ -225,8 +229,9 @@ class Run:
 
         for signal in self.composition['signals']:
             for name in signal['columns']:
-                apply(self.by_key[column_key('signal', name)], signal, signal['name'], signal['writer'],
-                      signal['readers'])
+                column = self.by_key[column_key('signal', name)]
+                apply(column, signal, signal['name'], signal['writer'], self.readers(signal['name']))
+                column.unread = tuple(signal.get('unread', ()))
         for irv in self.composition['irvs']:
             apply(self.by_key[column_key('irv', irv['column'])], irv, irv['column'], irv['instance'],
                   [irv['instance']])
@@ -496,7 +501,19 @@ class Run:
         return self.signals[name]['writer']
 
     def readers(self, name):
-        return list(dict.fromkeys(self.signals[name]['readers']))
+        """The components whose code reads a signal; in a result of an earlier version, all that are connected."""
+        signal = self.signals[name]
+        # A component with two ports on a signal reads it if it uses one of them.
+        ports, unread = list(signal['readers']), signal.get('unread', ())
+        return [reader for reader in dict.fromkeys(ports) if ports.count(reader) > unread.count(reader)]
+
+    def unread(self, instance):
+        """The columns that are connected to a component but not read by it; for None, the external inputs that no
+        component reads."""
+        return [self.by_key[column_key('signal', name)] for signal in self.composition['signals']
+                if (instance in signal['readers'] if instance else signal['writer'] is None)
+                and (instance not in self.readers(signal['name']) if instance else not self.readers(signal['name']))
+                for name in signal['columns']]
 
     def feeders(self, instance):
         """What a component reads as {source: [column, ...]}.
@@ -506,7 +523,7 @@ class Run:
         """
         result = {}
         for signal in self.composition['signals']:
-            if instance in signal['readers']:
+            if instance in self.readers(signal['name']):
                 result.setdefault(signal['writer'], []).extend(
                     self.by_key[column_key('signal', name)] for name in signal['columns'])
         irvs = [self.by_key[column_key('irv', irv['column'])] for irv in self.composition['irvs']
@@ -527,14 +544,20 @@ class Run:
     def consumers(self, instance, only=None):
         """Who reads what a component writes, as {reader: [column, ...]}; None is an external output.
 
-        instance None stands for the external inputs. only limits the result to one signal.
+        instance None stands for the external inputs. only limits the result to one signal. What is connected but read
+        by nobody is listed under UNREAD, except in the list of all external inputs.
         """
         result = {}
         for signal in self.composition['signals']:
             if signal['writer'] != instance or (only and signal['name'] != only):
                 continue
             columns = [self.by_key[column_key('signal', name)] for name in signal['columns']]
-            for reader in list(dict.fromkeys(signal['readers'])) or [None]:
+            readers = self.readers(signal['name'])
+            if not readers and signal['readers']:
+                if instance is None and not only:
+                    continue
+                readers = [UNREAD]
+            for reader in readers or [None]:
                 result.setdefault(reader, []).extend(columns)
         return result
 

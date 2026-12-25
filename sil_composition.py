@@ -5,7 +5,7 @@ from sil_contract import Event, ProjectCode, ReplayField, SourceGroup, check
 from sil_debug_code import RUNTIME, debug_targets, instrument
 from sil_headers import STANDARD_HEADERS, rte_type_header
 from sil_model import parse_composition
-from sil_sources import follow
+from sil_sources import follow, used_names
 from sil_types import BUILTIN_TYPES, value_leaves, value_text
 
 
@@ -226,6 +226,8 @@ def generate_typed(model, include_dirs=(), debug=False):
     fields, groups, component_headers, symbols = {}, [], {}, {}
     symbol_index = 0
     shared, unresolved = {}, []
+    # The endpoints of the read calls that the code of their component never mentions.
+    unread = set()
 
     def support(sources, folders, directory, foreign, *generated):
         """Supply the memory maps of one group and collect the includes that nothing provides."""
@@ -236,6 +238,7 @@ def generate_typed(model, include_dirs=(), debug=False):
             headers[f'{directory}/{name}'] = []
         if foreign:
             unresolved.extend(reached.unresolved)
+        return reached.files
 
     def declare(instance, name, form):
         """Give one component name its own symbol; form spells the prototype of that symbol."""
@@ -253,7 +256,12 @@ def generate_typed(model, include_dirs=(), debug=False):
                                   component.instance))
         header = ['#pragma once', '#include "Rte_Type.h"']
         headers[f'{directory}/{component.header}'] = component_headers[component.instance] = header
-        support(component.sources, component.includes, directory, component.foreign, component.header)
+        files = support(component.sources, component.includes, directory, component.foreign, component.header)
+        # An interface may have many elements of which the component uses a few.
+        used = used_names(files, 'Rte_Read_')
+        if used is not None:
+            unread.update(endpoint.name for endpoint in component.endpoints
+                          if endpoint.kind == 'read' and endpoint.c_name not in used)
         for source in component.shared:
             shared.setdefault(source.parent, {})[source] = None
         for endpoint in component.endpoints:
@@ -291,6 +299,7 @@ def generate_typed(model, include_dirs=(), debug=False):
         described.append({'name': signal.name, 'type': signal.type_name,
                           'writer': signal.writer.instance if signal.writer else None,
                           'readers': [reader.instance for reader in signal.readers],
+                          'unread': [reader.instance for reader in signal.readers if reader.name in unread],
                           'columns': [column['name'] for column in recording.columns[first:]]})
         if signal.writer:
             writer = signal.writer
