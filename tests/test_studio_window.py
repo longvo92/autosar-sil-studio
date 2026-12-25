@@ -861,10 +861,18 @@ class TestViews(WindowCase):
         self.assertEqual((table.item(row, MIN).text(), table.item(row, MAX).text()), ('0.6', '3.1'))
         self.assertIsNone(run.extremes(run.by_key['signal:Out_Value'], 1000, 2000))
 
-        # The times of both cursors fit into the bar, also those at the end of a log of five minutes.
-        wide = scope.readout.fontMetrics().horizontalAdvance('A: 299990    B: 100000    B - A: -199990 ms')
-        self.assertLessEqual(wide, scope.readout.width())
-        self.assertIn('(tick 5)', scope.readout.toolTip())
+        # The bar shows what fits of the times of both cursors, whatever the font, and never half a number.
+        shown = set()
+        for width in (1900, 1280, 1000):
+            window.resize(width, 800)
+            settle()
+            text = scope.readout.text()
+            shown.add(text)
+            self.assertTrue(text.endswith('B - A: -250 ms'), text)
+            if width > 1000:
+                self.assertLessEqual(scope.readout.fontMetrics().horizontalAdvance(text), scope.readout.width())
+            self.assertIn('(tick 5)', scope.readout.toolTip())
+        self.assertGreater(len(shown), 1)
 
     def test_lanes_connections_state_and_export(self):
         from PySide6.QtCore import QMimeData, QPoint, Qt

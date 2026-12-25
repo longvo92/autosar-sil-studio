@@ -1001,13 +1001,22 @@ class Scope(QWidget):
             lane.cursors[1].setVisible(self.second is not None)
             if self.second is not None:
                 lane.cursors[1].setPos(run.time_ms(self.second))
-        text = full = f'A: {run.time_ms(self.cursor)} ms (tick {self.cursor})'
+        self._show_readout()
+
+    def _show_readout(self):
+        """The times of the cursors, as much of them as fits; a clipped number would be read as another one."""
+        run = self.run_data
+        if run is None:
+            return
+        first = run.time_ms(self.cursor)
+        texts = [f'A: {first} ms (tick {self.cursor})', f'A: {first} ms']
         if self.second is not None:
-            difference = f'    B - A: {run.time_ms(self.second - self.cursor)} ms'
-            text = f'A: {run.time_ms(self.cursor)}    B: {run.time_ms(self.second)}{difference}'
-            full += f'    B: {run.time_ms(self.second)} ms (tick {self.second}){difference}'
-        self.readout.setText(text)
-        self.readout.setToolTip(full)
+            second, difference = run.time_ms(self.second), f'B - A: {run.time_ms(self.second - self.cursor)} ms'
+            texts = [f'{texts[0]}    B: {second} ms (tick {self.second})    {difference}',
+                     f'A: {first}    B: {second}    {difference}', difference]
+        advance, width = self.readout.fontMetrics().horizontalAdvance, self.readout.width()
+        self.readout.setText(next((text for text in texts if advance(text) <= width), texts[-1]))
+        self.readout.setToolTip(texts[0])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1015,6 +1024,7 @@ class Scope(QWidget):
         self.empty.setGeometry(self.scroll.rect())
         self._apply_range()
         self.update_curves()
+        self._show_readout()
 
     def grab_image(self):
         """The scope with its time axis, including lanes outside the visible part."""
