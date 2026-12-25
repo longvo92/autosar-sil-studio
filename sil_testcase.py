@@ -142,6 +142,8 @@ class Quantity:
         self.scaling = column['scaling']
         # Whether the physical value may differ from the raw one in a way that is not recorded.
         self.unknown = unknown and self.scaling is None
+        # A converted log repeats its values many thousand times, and exact arithmetic is slow.
+        self._known = {}
         if self.type == 'boolean' and not texts:
             self.texts = {0: 'FALSE', 1: 'TRUE'}
 
@@ -179,8 +181,37 @@ class Quantity:
             return self.texts[raw]
         return decimal(self.physical(raw))
 
+    def written(self, raw):
+        """The value that a test case writes for a raw one and that is read back as exactly the same."""
+        text = self.texts.get(raw)
+        if self.type == 'boolean' and text in (None, 'FALSE', 'TRUE'):
+            return bool(raw)
+        if text is not None and list(self.texts.values()).count(text) == 1:
+            return text
+        if self.scaling != 'unsupported' and not self.unknown:
+            n0, n1, d0 = self.factors()
+            value = (n0 + n1 * Fraction(raw)) / d0
+            shown = [int(value)] if value.denominator == 1 else \
+                [float(f'{float(value):.{digits}g}') for digits in (6, 9, 12, 17)]
+            for candidate in shown:
+                try:
+                    if self.single(candidate) == raw:
+                        return candidate
+                except ValueError:
+                    pass
+        return {'raw': raw}
+
     def single(self, value):
         """The one raw value that a written value stands for; one that the type cannot hold is an error."""
+        # True equals 1, but they do not mean the same.
+        key = type(value), value
+        if isinstance(value, (bool, int, float, str)):
+            if key not in self._known:
+                self._known[key] = self._single(value)
+            return self._known[key]
+        return self._single(value)
+
+    def _single(self, value):
         raw = self.to_raw(value)
         if self.type == 'float32':
             try:
@@ -199,6 +230,17 @@ class Quantity:
         return nearest
 
 
+def find_problems(spec, names, tick):
+    """Return [(text, place)] for a test case that is being written, by the rules of a run."""
+    reader = Reader(names.fields, names.model, tick, names=names)
+    try:
+        reader.read(spec)
+    except (ValueError, TypeError, KeyError) as exc:
+        if not reader.problems:
+            return [(str(exc), None)]
+    return list(zip(reader.problems, reader.places))
+
+
 class Names:
     """The signals of a composition as a test case names them."""
 
@@ -209,7 +251,7 @@ class Names:
                        for column in self.columns if column['role'] == 'input'}
         self.initial = {signal.get('column', f'set.{name}'): signal['initial']
                         for name, signal in [*model['signals'], *model.get('stubs', [])]}
-        self.texts, self.unknown = {}, set()
+        self.texts, self.unknown, self._quantities = {}, set(), {}
         description = model['description']
         for signal in description['signals']:
             self._texts(signal, [('signal', name) for name in signal['columns']])
@@ -231,6 +273,11 @@ class Names:
     def quantity(self, column, raw=False):
         """The units of a column; raw takes the numbers as the code holds them."""
         kind = column['kind'], column['name']
+        if (kind, raw) not in self._quantities:
+            self._quantities[kind, raw] = self._quantity(column, kind, raw)
+        return self._quantities[kind, raw]
+
+    def _quantity(self, column, kind, raw):
         if raw:
             return Quantity({**column, 'scaling': None}, {})
         # The description names an argument or a signal as a whole, a column one member of it.
@@ -254,9 +301,11 @@ class Names:
 class Reader:
     """Read the steps and collect every problem, so that one message names all of them."""
 
-    def __init__(self, fields, model, tick, tolerances=None):
-        self.names, self.tick = Names(fields, model), tick
+    def __init__(self, fields, model, tick, tolerances=None, names=None):
+        self.names, self.tick = names or Names(fields, model), tick
         self.model, self.problems, self.test = model, [], TestCase()
+        # Per problem the place that an editor marks: (number of the step, its part, signal) or None.
+        self.places, self.place = [], None
         # {replay field: (physical value, its origin)} and the same for ticks; '' stands for every signal.
         self.values, self.slacks = {}, {}
         self.outside = tolerances or Tolerances()
@@ -265,8 +314,12 @@ class Reader:
         try:
             return action(*arguments)
         except (ValueError, TypeError, OverflowError) as exc:
-            self.problems.append(f'{where}: {exc}')
+            self.problem(f'{where}: {exc}', self.place)
             return None
+
+    def problem(self, text, place=None):
+        self.problems.append(text)
+        self.places.append(place)
 
     def time(self, value, what):
         check(isinstance(value, int) and not isinstance(value, bool), f'{what} must be whole milliseconds')
@@ -282,6 +335,7 @@ class Reader:
         self.defaults(spec)
         previous, last = -1, 0
         for position, step in enumerate(spec['steps'], 1):
+            self.place = position, 'time_ms', ''
             start = self.attempt(f'step {position}', self.start, step, previous)
             if start is None:
                 continue
@@ -289,16 +343,19 @@ class Reader:
             last = max(last, start)
             where = f'step {position} ({start * self.tick} ms)'
             for name, value in step.get('set', {}).items():
+                self.place = position, 'set', name
                 self.attempt(f'{where}, set {name}', self.set, start, name, value)
             for name, value in step.get('expect', {}).items():
+                self.place = position, 'expect', name
                 found = self.attempt(f'{where}, expect {name}', self.expect, position, start, name, value)
                 if found:
                     last = max(last, found.nominal if found.slack_from == 'command line' else found.last)
+        self.place = None
         self.test.ticks = last + 1
         if 'duration_ms' in spec:
             ticks = self.attempt('duration_ms', self.time, spec['duration_ms'], 'the duration')
             if ticks is not None and ticks <= last:
-                self.problems.append(f'duration_ms: the last step or check is at {last * self.tick} ms, so the test '
+                self.problem(f'duration_ms: the last step or check is at {last * self.tick} ms, so the test '
                                      f'must last {(last + 1) * self.tick} ms at least')
             self.test.ticks = ticks or self.test.ticks
         self.separate()
@@ -365,11 +422,11 @@ class Reader:
                 other = earliest[position]
                 end = other.first - other.slack - 1
                 if item.first + item.slack > end:
-                    self.problems.append(
+                    self.problem(
                         f'expect {item.field.removeprefix("expect.")}: the time tolerances of step {item.step} '
                         f'({item.first * self.tick} ms, {item.slack * self.tick} ms) and step {other.step} '
                         f'({other.first * self.tick} ms, {other.slack * self.tick} ms) overlap; '
-                        'make one of them smaller')
+                        'make one of them smaller', (item.step, 'expect', item.field.removeprefix('expect.')))
                 item.last = min(item.last, end)
 
     def start(self, step, previous):
@@ -487,7 +544,8 @@ class Reader:
         for name in sorted(needed):
             changes = self.test.inputs.get(name)
             if not changes or changes[0][0]:
-                self.problems.append(f'{name.removeprefix("set.")} needs a value at 0 ms')
+                shown = name.removeprefix('set.')
+                self.problem(f'{shown} needs a value at 0 ms', (1, 'set', shown))
 
 
 def tolerance_notes(checks, tick_ms):

@@ -109,6 +109,6 @@ Results, on Windows with MSVC 19.44, VS Code 1.151.1 and the Microsoft C/C++ ext
 
 Test cases beside logs, written by a person or an AI, and a report per release.
 
-Implemented: the JSON format, its checks and its place in the command line, JUnit, baselines, the result file and the Studio; see [Test cases](TECHNICAL_DECISIONS.md#test-cases).
+Implemented: the JSON format, its checks and its place in the command line, JUnit, baselines, the result file and the Studio, tolerances in value and time, and a table in the Studio to write them; see [Test cases](TECHNICAL_DECISIONS.md#test-cases).
 
-Open, in this order: an Excel reader with a profile per format; cutting a span of a log into a test case, with variants of it; a suite over a folder in which one broken file does not stop the others, with a report against the last release; the signal catalog and a check without a build for an AI, with drafts that a person approves; a page of the Studio to write them; a MATLAB script that runs the same Excel file in MIL.
+Open, in this order: an Excel reader with a profile per format; cutting a span of a log into a test case, with variants of it; a suite over a folder in which one broken file does not stop the others, with a report against the last release; the signal catalog and a check without a build for an AI, with drafts that a person approves; a MATLAB script that runs the same Excel file in MIL.

@@ -215,7 +215,7 @@ class ReadyPage(QWidget):
         for row, (name, value) in enumerate((('Scenario', self.scenario), ('Compare with', self.compare_button))):
             grid.addWidget(QLabel(name), row, 0)
             grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignLeft if row else Qt.Alignment())
-        # Only there for a log scenario.
+        # Only there for a scenario that has a window of its own.
         self.edit_button = QPushButton(icon('log'), 'Edit log scenario...')
         self.edit_button.setToolTip('Change the log, DBC or definitions files (Ctrl+Shift+L)')
         self.edit_button.setAutoDefault(False)
@@ -295,6 +295,14 @@ class ReadyPage(QWidget):
         self.compare_button.setText(f'{text}  \u25be')
         self.compare_button.setEnabled(enabled)
         self.compare_button.setToolTip(tip)
+
+    def show_edit(self, action):
+        """Offer the action that edits the scenario, or nothing."""
+        self.edit_button.setVisible(action is not None)
+        if action is not None:
+            self.edit_button.setText(action.text())
+            self.edit_button.setIcon(action.icon())
+            self.edit_button.setToolTip(action.toolTip())
 
     def show_run_settings(self, summary, details):
         """summary names the settings that change build or judgement; empty while all are at their defaults."""

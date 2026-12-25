@@ -1154,11 +1154,13 @@ class TestScreens(WindowCase):
         combo.activated.emit(choices['browse'])
         with patch.object(window, 'new_log_scenario', lambda *_: asked.append('log')):
             combo.activated.emit(choices['log'])
-        self.assertEqual(asked, ['Choose a scenario', 'log'])
+        with patch.object(window, 'new_test_case', lambda *_: asked.append('test')):
+            combo.activated.emit(choices['test'])
+        self.assertEqual(asked, ['Choose a scenario', 'log', 'test'])
         self.assertEqual(window.scenario().name, 'good.csv')
 
         entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
-        self.assertEqual(entries, [window.act_edit_log, window.act_csv, window.act_png, window.act_settings])
+        self.assertEqual(entries, [window.act_edit_log, window.act_edit_test, window.act_csv, window.act_png, window.act_settings])
         self.assertIn(window.act_settings, window.more_button.menu().actions())
         window.project_menu.aboutToShow.emit()
         actions = window.project_menu.actions()
@@ -2954,7 +2956,8 @@ class TestSignalListAndDetails(WindowCase):
         window = self.shown('help')
         window.inspector.tick_section.set_open(True)
         project = window.project
-        widgets = [window, NewProjectDialog(window), LogScenarioDialog(project, window)]
+        from studio.case_editor import CaseEditor
+        widgets = [window, NewProjectDialog(window), LogScenarioDialog(project, window), CaseEditor(project)]
         for dialog in widgets[1:]:
             self.addCleanup(dialog.close)
         window.project_menu.aboutToShow.emit()

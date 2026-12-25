@@ -244,6 +244,8 @@ A JSON scenario with the key `steps`, written by a person or a program. It needs
 - An input that is first set after 0 ms is held at its initial value until then, which is an assumption. An answer without a default needs a value at 0 ms.
 - Every problem of a file is reported at once, with its step and signal, before the build. An unknown key is a problem too.
 
+The test case window of the Studio (`studio/case_editor.py`) shows one row per step and one column per chosen signal. It lets the engine read the project (`--stage generate` in a work directory of its own) and then marks a cell by the rules of a run, `sil_testcase.find_problems`, so that window and command line cannot disagree. A cell has its own notation, for example `80 ± 0.5, ± 20 ms`, `<= 80, until 490 ms`, `0, within 20 ms`, `5 .. 80` and `raw 7`; what has none is shown as JSON. Saving writes a few lines per step, keeps everything the table does not show, and never writes over a file that was changed elsewhere. Take over outputs fills the selected Expect cells from the last run, only while time and inputs are still those of that run, with values that are read back as exactly the same raw value.
+
 The native program applies the inputs and records every value. Python judges the checks on that record (`sil_testcase.py`), because a check over a span of time does not fit the comparison of one tick. A run that crashes or has no complete record fails. A test case without `expect` is NOT CHECKED. The console lists up to 20 failed checks by time, and unlike a CSV scenario it does not stop at the first one.
 
 ## Recording and baselines

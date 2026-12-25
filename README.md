@@ -63,6 +63,8 @@ A test case sets inputs in steps and says what the outputs must be, in physical 
 
 `"tolerance": 0.5` and `"time_tolerance_ms": 20` beside `equals` let the value be a little off, early or late. `--tolerance SpeedLimit=0.5` and `--time-tolerance-ms 20` do so for checks that say nothing; the report names every tolerance that was used.
 
+The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). It marks wrong cells while you type, runs the file and shows which checks failed.
+
 A log scenario is a JSON file next to the log:
 
 ```json
