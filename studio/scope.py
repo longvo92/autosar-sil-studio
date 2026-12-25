@@ -4,12 +4,13 @@ import math
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QMimeData, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QDrag, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
-                               QVBoxLayout, QWidget)
+                               QToolTip, QVBoxLayout, QWidget)
 
 from studio.model import CHANGE, MISMATCH, decimate, merge_spans, spans
+from studio.values import converted, enum_text
 
 
 KEYS_MIME = 'application/x-aswsil-keys'
@@ -192,6 +193,10 @@ class LaneViewBox(pg.ViewBox):
         self.scope.zoom_at(self._time(event.scenePos()), 0.8 ** (event.delta() / 120))
 
 
+class Fixed(tuple):
+    """A value range that the user has set for a lane: neither Fit nor the zoom box changes it."""
+
+
 class ScopeView(pg.GraphicsLayoutWidget):
     """The lanes; signals from the list and lanes can be dropped onto them."""
 
@@ -201,6 +206,18 @@ class ScopeView(pg.GraphicsLayoutWidget):
         self.setAcceptDrops(True)
         self.ci.setContentsMargins(0, 0, RIGHT_MARGIN, 0)
         self.ci.setSpacing(2)
+
+    def viewportEvent(self, event):
+        if event.type() != QEvent.Type.ToolTip:
+            return super().viewportEvent(event)
+        text = self.scope.value_text(self.mapToScene(event.pos()))
+        if text:
+            # The text belongs to this place only; a few pixels further there may be another value.
+            QToolTip.showText(event.globalPos(), text, self.viewport(),
+                              QRect(event.pos() - QPoint(2, 2), event.pos() + QPoint(2, 2)))
+        else:
+            QToolTip.hideText()
+        return True
 
     def dragEnterEvent(self, event):
         # A lane is known by its position, which means nothing in another window.
@@ -241,7 +258,7 @@ class ScopeView(pg.GraphicsLayoutWidget):
 class Lane:
     def __init__(self, scope, index, columns, y_range=None):
         self.columns = columns
-        # A range that the user chose with the zoom box; None fits the whole run.
+        # A range chosen with the zoom box or Fit values, or a Fixed one; None fits the whole run.
         self.y_range = y_range
         self.axis = LaneAxis(scope)
         self.axis.index = index
@@ -269,6 +286,8 @@ class Scope(QWidget):
     cursor_changed = Signal()
     lanes_changed = Signal()
     column_picked = Signal(str)
+    # Another range of time is shown.
+    range_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -280,6 +299,8 @@ class Scope(QWidget):
         self.x_range = (0.0, 1.0)
         self.cursor, self.second = 0, None
         self.physical = True
+        # The key of the selected signal, whose changes the buttons look for, or None.
+        self.current = None
         # The open menu of a lane, or None.
         self._menu = None
         self.view = ScopeView(self)
@@ -316,6 +337,15 @@ class Scope(QWidget):
         self.fit_button = self._button('Fit', 'Show the whole run (F)', self.fit)
         self.fit_cursors_button = self._button('Fit cursors', 'Show the range between the cursors (C)',
                                                self.fit_cursors)
+        self.fit_time_button = self._button('Fit time', 'Show the whole time and keep the value ranges (T)',
+                                            self.fit_time)
+        self.fit_values_button = self._button('Fit values', 'Fit the values to the shown time (V)', self.fit_values)
+        self.previous_button, self.next_button = (
+            self._button(text, f'{text} of the selected signal ({keys})', lambda way=way: self.go_to_change(way))
+            for text, keys, way in (('Previous change', 'Ctrl+Left', -1), ('Next change', 'Ctrl+Right', 1)))
+        for button, arrow in ((self.previous_button, Qt.ArrowType.LeftArrow),
+                              (self.next_button, Qt.ArrowType.RightArrow)):
+            button.setArrowType(arrow)
         self.zoom_box = self._button('Zoom box', 'Drag a rectangle to zoom (Z); Shift+drag does the same', None, True)
         self.second_button = self._button('Cursor B', 'Second cursor for differences (B); Ctrl+click sets it', None,
                                           True)
@@ -328,7 +358,8 @@ class Scope(QWidget):
         self.readout.setTextFormat(Qt.TextFormat.PlainText)
         self.readout.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        for widget in (self.fit_button, self.fit_cursors_button, self.zoom_box, self.second_button, self.units):
+        for widget in (self.fit_button, self.fit_time_button, self.fit_values_button, self.fit_cursors_button,
+                       self.zoom_box, self.second_button, self.previous_button, self.next_button, self.units):
             bar.addWidget(widget)
         bar.addWidget(self.readout, 1)
 
@@ -341,6 +372,9 @@ class Scope(QWidget):
         self.empty_hint = pg.TextItem('', color='#5c5c59')
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         for keys, action in (('F', self.fit), ('C', self.fit_cursors), ('Z', self.zoom_box.toggle),
+                             ('T', self.fit_time), ('V', self.fit_values),
+                             ('Ctrl+Left', lambda: self.go_to_change(-1)),
+                             ('Ctrl+Right', lambda: self.go_to_change(1)),
                              ('B', self.second_button.toggle), ('Left', lambda: self.step(-1)),
                              ('Right', lambda: self.step(1)), ('Shift+Left', lambda: self.step(-10)),
                              ('Shift+Right', lambda: self.step(10))):
@@ -364,8 +398,11 @@ class Scope(QWidget):
 
     # -- lanes ------------------------------------------------------------------------
 
-    def set_run(self, run, lanes, x_range=None, cursor=0):
-        """Show a result with lanes given as lists of column keys; unknown keys are left out."""
+    def set_run(self, run, lanes, x_range=None, cursor=0, ranges=None):
+        """Show a result with lanes given as lists of column keys; unknown keys are left out.
+
+        ranges holds the fixed value range of every lane, or None for one without.
+        """
         self.run_data = run
         self.lanes = []
         self.preview = None
@@ -379,13 +416,67 @@ class Scope(QWidget):
             if not (0 <= low < high <= run.duration_ms):
                 low, high = 0, run.duration_ms
             self.x_range = (float(low), float(high))
-        self._rebuild([[run.by_key[key] for key in lane if key in run.by_key] for lane in lanes] if run else [])
+        if not run or not ranges or len(ranges) != len(lanes):
+            ranges = [None] * len(lanes)
+        self._rebuild([[run.by_key[key] for key in lane if key in run.by_key] for lane in lanes] if run else [],
+                      [Fixed(item) if item else None for item in ranges])
 
     def clear(self):
         self.set_run(None, [])
 
     def lane_keys(self):
         return [[column.key for column in lane.columns] for lane in self.lanes]
+
+    def fixed_ranges(self):
+        """The fixed value range of every lane, or None for one without."""
+        return [list(lane.y_range) if isinstance(lane.y_range, Fixed) else None for lane in self.lanes]
+
+    def set_current(self, key):
+        """The selected signal, to whose changes the cursor can go."""
+        self.current = key
+        self._offer_changes()
+
+    def _changes(self):
+        """(last change before the cursor, first one after it) of the selected signal; None where there is none."""
+        run = self.run_data
+        column = run.by_key.get(self.current) if run else None
+        if column is None:
+            return None, None
+        ticks = run.change_ticks(column)
+        before = int(np.searchsorted(ticks, self.cursor, side='left')) - 1
+        after = int(np.searchsorted(ticks, self.cursor, side='right'))
+        return (int(ticks[before]) if before >= 0 else None), (int(ticks[after]) if after < len(ticks) else None)
+
+    def _offer_changes(self):
+        for button, tick in zip((self.previous_button, self.next_button), self._changes()):
+            button.setEnabled(tick is not None)
+
+    def go_to_change(self, way):
+        """Move the cursor to the change of the selected signal before (-1) or after (1) it."""
+        tick = self._changes()[0 if way < 0 else 1]
+        if tick is not None:
+            self.set_cursor(tick, follow=True)
+
+    def value_text(self, position):
+        """The time and the values under a place of the scene, or an empty text beside the curves."""
+        run = self.run_data
+        lane = next((lane for lane in self.lanes if lane.box.sceneBoundingRect().contains(position)), None)
+        if run is None or lane is None:
+            return ''
+        tick = run.tick_at(lane.box.mapSceneToView(position).x())
+        lines = [f'{run.time_ms(tick)} ms']
+        for column in lane.columns:
+            sample = run.sample(column, tick)
+            unit = f' {column.unit}' if column.unit and self.physical else ''
+            if column.kind == 'logged':
+                value = converted(column, sample.logged, self.physical)
+            else:
+                value = sample.physical if self.physical else sample.raw
+            text = f'{column.label}: ' + ('no value' if value is None else enum_text(column, value) + unit)
+            if sample.expected is not None:
+                text += f', expected {enum_text(column, converted(column, sample.expected, self.physical))}{unit}'
+            lines.append(text)
+        return '\n'.join(lines)
 
     def shown_columns(self):
         return [column for lane in self.lanes for column in lane.columns]
@@ -412,7 +503,7 @@ class Scope(QWidget):
         else:
             self._pin_if_held(lane)
             content[lane].append(column)
-            ranges[lane] = None
+            ranges[lane] = ranges[lane] if isinstance(ranges[lane], Fixed) else None
         self._rebuild(content, ranges)
 
     def show_preview(self, key):
@@ -463,7 +554,7 @@ class Scope(QWidget):
         content = [list(lane.columns) for lane in self.lanes]
         ranges = [lane.y_range for lane in self.lanes]
         content[target] += content[source]
-        ranges[target] = None
+        ranges[target] = ranges[target] if isinstance(ranges[target], Fixed) else None
         content[source] = []
         self._rebuild(content, ranges)
 
@@ -524,12 +615,32 @@ class Scope(QWidget):
         menu.addAction('Move down', lambda: self.move_lane(index, 1)).setEnabled(index < len(self.lanes) - 1)
         menu.addAction('Merge into the lane above', lambda: self.merge(index, index - 1)).setEnabled(index > 0)
         menu.addAction('Separate the signals', lambda: self.split(index)).setEnabled(len(lane.columns) > 1)
+        menu.addAction('Fixed value range...', lambda: self.ask_range(lane))
+        menu.addAction('Automatic value range', lambda: self.set_range(lane, None)) \
+            .setEnabled(lane.y_range is not None)
         for column in lane.columns:
             menu.addAction(f'Connections of {column.label}', lambda key=column.key: self.column_picked.emit(key))
         menu.addSeparator()
         for column in lane.columns:
             menu.addAction(f'Remove {column.label}', lambda key=column.key: self.remove_column(key))
         menu.popup(position)
+
+    def ask_range(self, lane):
+        from studio.dialogs import ValueRangeDialog
+
+        units = {column.unit for column in lane.columns}
+        dialog = ValueRangeDialog(*lane.box.viewRange()[1],
+                                  units.pop() if len(units) == 1 and self.physical else '', self)
+        physical = self.physical
+        if dialog.exec() and physical == self.physical:
+            self.set_range(lane, Fixed(dialog.values))
+        dialog.deleteLater()
+
+    def set_range(self, lane, values):
+        # A run that ended while the dialog was open has replaced the lanes.
+        if lane in self.lanes:
+            lane.y_range = values
+            self.update_curves()
 
     def _close_menu(self):
         """The entries of the menu mean the lanes as they were when it was opened."""
@@ -674,10 +785,16 @@ class Scope(QWidget):
             plot.addItem(line, ignoreBounds=True)
             lane.cursors.append(line)
 
-    def lane_extent(self, lane):
-        """The smallest and largest value that a lane shows anywhere in the run."""
+    def lane_extent(self, lane, shown=False):
+        """The smallest and largest value that a lane shows anywhere in the run, or in the shown time."""
         low, high = math.inf, -math.inf
         arrays = [data for _, _, data, _ in lane.curves] + [logged[1] for _, logged, _ in lane.scatters]
+        if shown:
+            # The value of the tick before the left edge reaches into the view.
+            first, last = (int(time // self.run_data.tick_ms) for time in self.x_range)
+            arrays = [data[first:last + 1] for _, _, data, _ in lane.curves] + [
+                values[(times >= self.x_range[0]) & (times <= self.x_range[1])]
+                for _, (times, values), _ in lane.scatters]
         for data in arrays:
             finite = data[np.isfinite(data)]
             if len(finite):
@@ -685,9 +802,10 @@ class Scope(QWidget):
         return (low, high) if low <= high else (0.0, 1.0)
 
     def _y_range(self, lane):
-        if lane.y_range:
-            return lane.y_range
-        low, high = self.lane_extent(lane)
+        return lane.y_range or self._around(lane, *self.lane_extent(lane))
+
+    def _around(self, lane, low, high):
+        """A value range with some room around the values and for the legend."""
         height = max(lane.box.height(), MIN_LANE_HEIGHT - 8)
         if lane.axis.enum:
             if set(lane.axis.enum) <= {0, 1}:
@@ -714,6 +832,7 @@ class Scope(QWidget):
         self.x_range = (float(low), float(low + width))
         self._apply_range()
         self.update_curves()
+        self.range_changed.emit()
 
     def _apply_range(self):
         for lane in self.lanes:
@@ -733,7 +852,7 @@ class Scope(QWidget):
         self.set_x_range(time - share * new, time - share * new + new)
 
     def zoom_box_to(self, lane, times, values):
-        if values[1] > values[0]:
+        if values[1] > values[0] and not isinstance(lane.y_range, Fixed):
             lane.y_range = tuple(values)
         self.set_x_range(*times)
 
@@ -741,8 +860,23 @@ class Scope(QWidget):
         if self.run_data is None:
             return
         for lane in self.lanes:
-            lane.y_range = None
-        self.set_x_range(0, self.run_data.duration_ms)
+            if not isinstance(lane.y_range, Fixed):
+                lane.y_range = None
+        self.fit_time()
+
+    def fit_time(self):
+        if self.run_data is not None:
+            self.set_x_range(0, self.run_data.duration_ms)
+
+    def fit_values(self):
+        """Fit every lane without a fixed range to the values of the shown time."""
+        if self.run_data is None:
+            return
+        whole = self.x_range == (0, self.run_data.duration_ms)
+        for lane in self.lanes:
+            if not isinstance(lane.y_range, Fixed):
+                lane.y_range = None if whole else self._around(lane, *self.lane_extent(lane, True))
+        self.update_curves()
 
     def fit_cursors(self):
         if self.run_data is None or self.second is None or self.second == self.cursor:
@@ -840,6 +974,7 @@ class Scope(QWidget):
         if run is None:
             self.readout.setText('')
             return
+        self._offer_changes()
         for lane in self.lanes:
             lane.cursors[0].setPos(run.time_ms(self.cursor))
             lane.cursors[1].setVisible(self.second is not None)

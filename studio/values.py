@@ -9,8 +9,8 @@ from studio.model import CHANGE, MISMATCH, number_text
 from studio.names import shorten
 
 
-HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A')
-RAW, PHYSICAL, TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA = range(len(HEADERS))
+HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A', 'Min', 'Max')
+RAW, PHYSICAL, TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA, MIN, MAX = range(len(HEADERS))
 MISMATCH_COLOR, CHANGE_COLOR = QColor('#fbdcd7'), QColor('#fdeccb')
 ROW_HEIGHT = 21
 # The space on each side of the text of a cell.
@@ -289,7 +289,9 @@ class AllValues(QWidget):
                 self.table.setSpan(2 * position, 0, 1, len(HEADERS))
         self.keys = listed[0]
         unit = 'physical' if scope.physical else 'raw'
-        self.title.setText(f'Values at {run.time_ms(tick)} ms; expected, baseline and logged are {unit}')
+        span = 'in the shown time' if other is None else 'between the cursors'
+        self.title.setText(f'Values at {run.time_ms(tick)} ms; expected, baseline and logged are {unit}; '
+                           f'min and max {span}')
         shown = {TEXT: False, EXPECTED: False, BASELINE: False, LOGGED: False,
                  AT_B: other is not None, DELTA: other is not None}
         for position, column in enumerate(columns):
@@ -332,6 +334,19 @@ class AllValues(QWidget):
         if rebuilt:
             self.table.set_names({2 * position: self.table.item(2 * position, 0).text()
                                   for position in range(len(columns))})
+        self.update_extremes(scope)
+
+    def update_extremes(self, scope):
+        """The smallest and largest value of every signal between the cursors, or in the shown time."""
+        run, columns = scope.run_data, scope.shown_columns()
+        if run is None or [column.key for column in columns] != self.keys:
+            return
+        low, high = scope.x_range if scope.second is None else \
+            sorted((run.time_ms(scope.cursor), run.time_ms(scope.second)))
+        for position, column in enumerate(columns):
+            found = run.extremes(column, low, high, scope.physical) or (None, None)
+            for index, value in zip((MIN, MAX), found):
+                fill(self.table, 2 * position + 1, index, number_text(value), align_right=True)
         self.table.fit()
 
 

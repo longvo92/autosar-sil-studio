@@ -735,6 +735,91 @@ class TestViews(WindowCase):
         QTest.keyClick(scope.view, Qt.Key.Key_B)
         self.assertIsNone(scope.second)
 
+    def test_change_fit_fixed_range_tooltip_and_extremes(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from studio.dialogs import ValueRangeDialog
+        from studio.scope import Fixed
+        from studio.values import MAX, MIN
+
+        # Out_High is written with value > 20: it changes at tick 21 only.
+        window, _ = self.shown('navigation')
+        scope, run = window.scope, window.run_data
+        window.follow('signal:Out_High')
+        scope.set_cursor(0)
+        self.assertEqual((scope.previous_button.isEnabled(), scope.next_button.isEnabled()), (False, True))
+        scope.set_x_range(0, 100)
+        QTest.keyClick(scope.view, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(scope.cursor, 21)
+        self.assertTrue(scope.x_range[0] <= 210 <= scope.x_range[1], 'the cursor left the view')
+        self.assertEqual((scope.previous_button.isEnabled(), scope.next_button.isEnabled()), (False, False))
+        scope.next_button.click()
+        self.assertEqual(scope.cursor, 21)
+        scope.set_cursor(30)
+        scope.previous_button.click()
+        self.assertEqual(scope.cursor, 21)
+
+        # The value ranges and the time are fitted apart; a fixed range stays.
+        lane = scope.lanes[scope.lane_of('signal:Out_Value')]
+        scope.set_x_range(100, 200)
+        scope.fit_values()
+        low, high = lane.box.viewRange()[1]
+        self.assertTrue(0.9 < low < 1.2 and 2.0 < high < 3.0, (low, high))
+        scope.fit_time()
+        self.assertEqual(scope.x_range, (0, 400))
+        self.assertAlmostEqual(lane.box.viewRange()[1][0], low)
+        scope.fit()
+        self.assertIsNone(lane.y_range)
+
+        dialog = ValueRangeDialog(0, 1, 'V', window)
+        self.addCleanup(dialog.close)
+        for texts in (('5', '5'), ('6', '5'), ('x', '5'), ('nan', '5'), ('0', 'inf')):
+            dialog.low.setText(texts[0]), dialog.high.setText(texts[1])
+            dialog.accept()
+            self.assertIsNone(dialog.values, texts)
+            self.assertTrue(dialog.problem.text())
+        dialog.low.setText('-2'), dialog.high.setText('8.5')
+        dialog.accept()
+        self.assertEqual(dialog.values, (-2.0, 8.5))
+        scope.set_range(lane, Fixed(dialog.values))
+        scope.fit()
+        scope.fit_values()
+        scope.zoom_box_to(lane, (100, 200), (0, 1))
+        self.assertEqual(scope.x_range, (100, 200))
+        self.assertEqual([round(end, 6) for end in lane.box.viewRange()[1]], [-2, 8.5])
+        # It is kept by the next run, and by the window that opens the project later.
+        self.run_scenario(window, 'good.csv')
+        lane = scope.lanes[scope.lane_of('signal:Out_Value')]
+        self.assertEqual(lane.y_range, (-2, 8.5))
+        window._save_state()
+        self.assertIn([-2.0, 8.5], json.loads(window.settings.value(window._key('lane_ranges'))))
+        scope.set_physical(False)
+        self.assertIsNone(scope.lanes[scope.lane_of('signal:Out_Value')].y_range, 'a range in other units')
+        scope.set_physical(True)
+
+        # Resting the mouse reads the values of the lane; beside the lanes there is nothing to read.
+        run, scope.cursor = window.run_data, 0
+        scope.fit()
+        index = scope.lane_of('signal:Out_Value')
+        text = scope.value_text(scope.view.mapToScene(self.point(window, index, 105)))
+        self.assertEqual(text, '100 ms\nOut_Value: 1.1, expected 1.1')
+        self.assertEqual(scope.value_text(scope.view.mapToScene(QPoint(2, 2))), '')
+
+        # Smallest and largest value of the shown time, or between the cursors.
+        window.inspector.values_section.set_open(True)
+        table, row = window.inspector.values.table, 2 * window.inspector.values.keys.index('signal:Out_Value') + 1
+        scope.set_x_range(100, 200)
+        for _ in range(100):
+            settle()
+            if table.item(row, MAX).text() == '2.1':
+                break
+            QTest.qWait(10)
+        self.assertEqual((table.item(row, MIN).text(), table.item(row, MAX).text()), ('1.1', '2.1'))
+        scope.set_cursor(30)
+        scope.set_second(5)
+        self.assertEqual((table.item(row, MIN).text(), table.item(row, MAX).text()), ('0.6', '3.1'))
+        self.assertIsNone(run.extremes(run.by_key['signal:Out_Value'], 1000, 2000))
+
     def test_lanes_connections_state_and_export(self):
         from PySide6.QtCore import QMimeData, QPoint, Qt
         from PySide6.QtTest import QTest
@@ -3163,7 +3248,7 @@ class TestReviewFindings(WindowCase):
             window.open_project(project)
             self.assertEqual(window.run_settings, RunSettings())
             self.assertEqual((window.extra_scenarios, window.baseline_folders), ([], []))
-            self.assertEqual(window.view_state, {'lanes': None, 'range': None, 'cursor': 0})
+            self.assertEqual(window.view_state, {'lanes': None, 'ranges': [], 'range': None, 'cursor': 0})
             self.assertEqual(window.recent_projects(), [str(project)])
             self.assertEqual(window.inspector.open_sections(), [])
 
@@ -3317,7 +3402,8 @@ class TestInputFaults(TestViews):
         window = self.window()
         self.assertEqual([action.text() for action in window._tips if action.autoRepeat()], ['Next difference'])
         self.assertEqual({shortcut.key().toString() for shortcut in window.findChildren(QShortcut)
-                          if shortcut.autoRepeat()}, {'Left', 'Right', 'Shift+Left', 'Shift+Right'})
+                          if shortcut.autoRepeat()}, {'Left', 'Right', 'Shift+Left', 'Shift+Right',
+                                                        'Ctrl+Left', 'Ctrl+Right'})
         for _ in range(3):
             window.act_help.trigger()
         self.assertEqual(sum(isinstance(widget, HelpDialog) and widget.isVisible()

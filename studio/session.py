@@ -575,6 +575,10 @@ def lanes(value):
     return value is None or isinstance(value, list) and all(texts(lane) for lane in value)
 
 
+def lane_ranges(value):
+    return isinstance(value, list) and all(time_range(item) for item in value)
+
+
 def time_range(value):
     return value is None or (isinstance(value, list) and len(value) == 2
                              and all(type(item) in (int, float) and math.isfinite(item) for item in value)
