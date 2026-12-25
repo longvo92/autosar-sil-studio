@@ -170,13 +170,19 @@ def ctest_outcomes(result, directory, scenarios):
             for index, scenario in enumerate(scenarios)]
 
 
-def run_prefixed(command, directory, env, prefix):
+def shown_output(text, test):
+    """Whether a line of the program is printed: it cannot know that a test case is judged after it ended."""
+    return not (test and text.strip() == 'NOT CHECKED')
+
+
+def run_prefixed(command, directory, env, prefix, test=False):
     """Run the replay and number its lines as they arrive; only the last lines are kept for a report."""
     tail, count = deque(maxlen=REPORTED_LINES), 0
     with subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True) as process:
         for line in process.stdout:
-            sys.stdout.write(prefix + line)
+            if shown_output(line, test):
+                sys.stdout.write(prefix + line)
             tail.append(line)
             count += 1
     sys.stdout.flush()
@@ -185,12 +191,12 @@ def run_prefixed(command, directory, env, prefix):
 
 
 def replay_direct(executable, directory, scenarios, report, profile_directory=None, *, assumptions, quiet=False,
-                  numbered=False, prefixed=False, judged=None, arguments=None, comparer=None, outcomes=None):
+                  numbered=False, prefixed=False, judged=None, arguments=None, comparer=None, outcomes=None, tests=None):
     """Start the executable per scenario and return the last failed native run, if any.
 
     judged says per scenario whether it has expected values to compare, arguments are extra ones of the executable,
     and comparer(index, expected verdict) returns (baseline verdict or None, lines to report). The verdicts are
-    appended to outcomes.
+    appended to outcomes. tests is a TestJudge if there is a test case, whose expected values it judges.
     """
     suite = ET.Element('testsuite', name='asw-sil', tests=str(len(scenarios)), errors='0')
     counts, failure = {'failure': 0, 'error': 0, 'skipped': 0}, None
@@ -202,44 +208,54 @@ def replay_direct(executable, directory, scenarios, report, profile_directory=No
             env['LLVM_PROFILE_FILE'] = str(profile_directory / f'scenario-{index + 1}-%p.profraw')
         print_assumptions(scenario, assumptions[index])
         checked = judged is None or judged[index]
+        test = tests is not None and tests.datasets[index].checks is not None
         start = time.perf_counter()
         # Quiet output does not name the scenario, so the lines of a batch are numbered as CTest does.
         prefix = f'{index + 1}: ' if numbered or ((quiet or prefixed) and len(scenarios) > 1) else ''
         if report.path is None and not prefix and checked:
             result = subprocess.run(command, cwd=directory, env=env)
         elif report.path is None or numbered:
-            result = run_prefixed(command, directory, env, prefix)
+            result = run_prefixed(command, directory, env, prefix, test)
         else:
             result = subprocess.run(command, cwd=directory, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            print(''.join(prefix + line for line in result.stdout.splitlines(True)), end='', flush=True)
+            print(''.join(prefix + line for line in result.stdout.splitlines(True) if shown_output(line, test)),
+                  end='', flush=True)
         seconds = time.perf_counter() - start
         outcome = Outcome(scenario, native_verdict(result, checked))
         lines = []
         if outcome.expected == 'FAIL' and not checked:
             lines.append(f'FAIL the native replay ended with code {result.returncode} and without a verdict')
+        crashed = outcome.expected == 'FAIL' and bool(result.returncode)
+        if test:
+            outcome.expected, more = tests.process(index, outcome.expected)
+            lines.extend(more)
+        reasons = list(lines)
         if comparer is not None:
             outcome.compared, more = comparer(index, outcome.expected)
             lines.extend(more)
+            # What a comparison says is the reason if it decides; a test case has a line of its own before it.
+            reasons = more if outcome.verdict != outcome.expected else reasons
         for line in lines:
             console(prefix + line)
         if outcomes is not None:
             outcomes.append(outcome)
-        if outcome.expected == 'FAIL' and result.returncode:
+        if crashed:
             failure = result
         if report.path is None:
             continue
         testcase = ET.SubElement(suite, 'testcase', name=test_name(index, len(scenarios)), time=f'{seconds:.6f}')
         scenario_properties(testcase, scenario, assumptions[index])
-        output = result.stdout + ''.join(f'{line}\n' for line in lines)
+        output = ''.join([*(line for line in result.stdout.splitlines(True) if shown_output(line, test)),
+                          *(f'{line}\n' for line in lines)])
         ET.SubElement(testcase, 'system-out').text = output
         kind = None
         if outcome.expected == 'FAIL':
-            kind, message = 'failure', f'Native replay returned {result.returncode}'
+            kind, message = 'failure', reasons[0] if test else f'Native replay returned {result.returncode}'
         elif outcome.verdict == 'CHANGED':
-            kind, message = 'failure', lines[0]
+            kind, message = 'failure', reasons[0]
         elif outcome.verdict == 'ERROR':
-            kind, message = 'error', lines[0]
+            kind, message = 'error', reasons[0]
         elif outcome.verdict == 'NOT CHECKED':
             kind, message = 'skipped', 'NOT CHECKED: nothing was compared'
         if kind:
@@ -273,7 +289,8 @@ def llvm_coverage(executable, profile_directory, output, profdata, cov, scenario
 
 
 def replay_workspace(executable, directory, state, scenarios, report, assumptions, coverage_dir=None,
-                     profdata='llvm-profdata', cov='llvm-cov', quiet=False, judged=None, arguments=None, comparer=None):
+                     profdata='llvm-profdata', cov='llvm-cov', quiet=False, judged=None, arguments=None, comparer=None,
+                     tests=None):
     """Replay all scenarios and return their verdicts; a failed native run raises after they are reported."""
     numbered = prefixed = False
     if state['settings']['backend'] == 'cmake':
@@ -299,7 +316,7 @@ def replay_workspace(executable, directory, state, scenarios, report, assumption
     outcomes = []
     failure = replay_direct(executable, directory, scenarios, report, raw, assumptions=assumptions, quiet=quiet,
                             numbered=numbered, prefixed=prefixed, judged=judged, arguments=arguments,
-                            comparer=comparer, outcomes=outcomes)
+                            comparer=comparer, outcomes=outcomes, tests=tests)
     if raw is not None:
         llvm_coverage(executable, raw, coverage_dir, profdata, cov, len(scenarios))
     print_summary(outcomes)

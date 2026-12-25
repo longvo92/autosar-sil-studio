@@ -436,6 +436,12 @@ class TestSession(unittest.TestCase):
         self.assertEqual(rows[:3], [('A.B', 'the composition has no external input A_B', 'A_C, A_D'),
                                     ('', 'Cannot read DBC v.dbc: the file does not exist', ''),
                                     ('S', 'has no response; add it', '')])
+        headline, rows = scenario_problems('FAIL C:\\t.json: 2 problems in the test case\n'
+                                           '  step 1 (0 ms), set A: 300 is outside the range 0 to 255\n'
+                                           '  step 2: time_ms 5 is not a multiple of the base tick of 10 ms\n')
+        self.assertEqual((headline, rows), ('2 problems in the test case', [
+            ('step 1 (0 ms), set A', '300 is outside the range 0 to 255', ''),
+            ('step 2', 'time_ms 5 is not a multiple of the base tick of 10 ms', '')]))
         for other in ('FAIL x.csv: Empty scenario\n', 'ctrl.c(3): error C2065: x\nFAIL Command returned\n', ''):
             self.assertIsNone(scenario_problems(other))
 

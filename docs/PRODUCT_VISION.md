@@ -22,7 +22,7 @@ A feature that serves none of these four needs a strong reason to be added.
 ## Main workflow
 
 1. Import the composition ARXML and the Embedded Coder output folder of each SWC.
-2. Choose a log (BLF or CSV), its DBC and the mapping file.
+2. Choose a log (BLF or CSV), its DBC and the mapping file, or a written test case.
 3. Run. Read the verdict and the list of assumptions.
 4. Look at the signals in the scope and find the first wrong or changed tick.
 5. Select **Debug here**. VS Code opens the C source, stopped at that tick.
@@ -39,6 +39,7 @@ The tool finds and explains problems. It never edits application code.
 | Editing values or parameters | Not offered | Users change the source and rebuild |
 | Calibration | `const volatile` and `#define` need no manifest support | Both take effect on rebuild |
 | Regression | Compare with a baseline run of the previous release | Expected values rarely exist, and it avoids CAN timing and resolution noise |
+| Test cases | Written as steps by a person or an AI, next to logs (decided on 2026-12-25) | A log shows what was driven, a test case what a requirement demands. The tool calls no AI itself, because it works offline |
 | Signal mapping | Reuse the CAN Toolbox signal definitions file | Port names differ from DBC names, and the team already produces this format |
 | Definitions reader | Copy it into `vendor/` with a sync check; no shared package | The tool stays self-contained, the reader changes rarely, and only log scenarios need its third-party packages |
 | Inputs missing from the log | Constants from the mapping file | Nearly all inputs are on CAN |

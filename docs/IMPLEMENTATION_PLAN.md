@@ -104,3 +104,11 @@ Results, on Windows with MSVC 19.44, VS Code 1.151.1 and the Microsoft C/C++ ext
 
 - Seeded fault of M7 in `SilControl_SWC`: from the first mismatch at 3410 ms, VS Code showed `SilControl_SWC.c` at the statement that writes `P_Status_DE_OverTemp`, with all locals and `TEMP_LIMIT_C` = 1500. For `IRV_OverTemp`, last written at 3400 ms, the locals 106 and 110 degrees C showed the wrong hysteresis. Step Over went on in the C source. An extension script pressed the keys; no person has used it yet.
 - The tests run the sessions under a small debugger and check file, line and number of stops, also for two instances of one source file.
+
+## M9 · Written test cases
+
+Test cases beside logs, written by a person or an AI, and a report per release.
+
+Implemented: the JSON format, its checks and its place in the command line, JUnit, baselines, the result file and the Studio; see [Test cases](TECHNICAL_DECISIONS.md#test-cases).
+
+Open, in this order: an Excel reader with a profile per format; cutting a span of a log into a test case, with variants of it; a suite over a folder in which one broken file does not stop the others, with a report against the last release; the signal catalog and a check without a build for an AI, with drafts that a person approves; a page of the Studio to write them; a MATLAB script that runs the same Excel file in MIL.

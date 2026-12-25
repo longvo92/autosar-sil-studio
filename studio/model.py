@@ -361,8 +361,35 @@ class Run:
         key = 'expected', column.index, physical
         if key not in self._cache:
             raw = np.frombuffer(self.entries[item['data']], dtype=DTYPES[column.type])
-            self._cache[key] = self._shown(column, raw, physical)
+            available = None
+            if 'judged' in item:
+                available = np.zeros(self.ticks, dtype=bool)
+                available[np.frombuffer(self.entries[item['judged']], dtype='<u4')] = True
+            self._cache[key] = self._shown(column, raw, physical, available)
         return self._cache[key]
+
+    def limits(self, column, physical=True):
+        """(smallest, largest) accepted value of every tick, NaN where there is no such limit; None without any."""
+        item = self._expected.get(column.index)
+        if item is None or 'low' not in item:
+            return None
+        key = 'limits', column.index, physical
+        if key not in self._cache:
+            low, high = (np.frombuffer(self.entries[item[side]], dtype='<f8') for side in ('low', 'high'))
+            if not physical and isinstance(column.scaling, list):
+                low, high = raw_values(column.scaling, low), raw_values(column.scaling, high)
+                if float(column.scaling[1]) / float(column.scaling[2]) < 0:
+                    low, high = high, low
+            self._cache[key] = None if np.isnan(low).all() and np.isnan(high).all() else (low, high)
+        return self._cache[key]
+
+    def limit_text(self, column, tick, physical=True):
+        """The limits of one tick in words, or an empty text."""
+        found = self.limits(column, physical)
+        low, high = (None, None) if found is None else (float(side[tick]) for side in found)
+        words = [f'at {word} {number_text(value)}' for word, value in (('least', low), ('most', high))
+                 if value is not None and not np.isnan(value)]
+        return ' and '.join(words)
 
     def tolerance(self, column):
         item = self._expected.get(column.index)

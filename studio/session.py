@@ -112,8 +112,8 @@ def check_arguments(project, scenario, report, work, cflags=()):
 def run_arguments(project, scenario, result, settings, *, baseline=None, save_baseline=None):
     """The arguments of one run of the command line."""
     folder = project_folder(project)
-    if Path(scenario).suffix.lower() == '.json' and is_log_scenario(Path(scenario)):
-        # It takes its warm-up from its own file; the command line rejects the option.
+    if not takes_warmup(Path(scenario)):
+        # The command line rejects the option.
         settings = RunSettings('', settings.policy, settings.cflags)
     if settings.policy and not Path(settings.policy).is_absolute():
         # A relative path means the project folder, not wherever the application was started.
@@ -188,7 +188,7 @@ def is_project_data(data):
 
 
 def is_scenario_data(data):
-    return isinstance(data, dict) and ('log' in data or 'blf' in data)
+    return isinstance(data, dict) and ('log' in data or 'blf' in data or 'steps' in data)
 
 
 def is_scenario_header(header):
@@ -241,6 +241,17 @@ def is_log_scenario(path):
     except (OSError, ValueError):
         return False
     return isinstance(data, dict) and 'log' in data
+
+
+def takes_warmup(path):
+    """Whether the warm-up of the run settings applies: a log scenario has its own, a test case needs none."""
+    if path.suffix.lower() != '.json':
+        return True
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(data, dict) and ('log' in data or 'steps' in data))
 
 
 def is_scenario(path):
@@ -305,6 +316,7 @@ def error_summary(output):
 
 SCENARIO_PROBLEM = re.compile(r'(?:^FAIL |: )(?:Unknown field (?P<field>.+)|(?P<fields>[0-9]+) unknown fields'
                               r'|(?P<count>[0-9]+) problems found in the log scenario'
+                              r'|(?P<test>[0-9]+) problems? in the test case'
                               r'|Missing service response: (?P<responses>.+)|(?P<input>Input \S+: .+))$')
 
 
@@ -324,6 +336,11 @@ def scenario_problems(output):
         if found['responses']:
             rows = [(name, 'service response is missing', '') for name in found['responses'].split(', ')]
             return f'{len(rows)} service response{"s are" if len(rows) > 1 else " is"} missing in the scenario', rows
+        if found['test']:
+            count = int(found['test'])
+            rows = [(where, problem, '') if problem else ('', where, '')
+                    for where, _, problem in (text.partition(': ') for text in details)]
+            return f'{count} problem{"s" if count != 1 else ""} in the test case', rows
         if found['field'] or found['fields']:
             rows = []
             for text in [found['field']] if found['field'] else details:

@@ -24,7 +24,7 @@ from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, b
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
                             home_folder, is_log_scenario, lane_ranges, lanes, milliseconds, newest_log_inputs, open_vscode,
                             project_folder, project_id, project_title, read_project, replace_file, run_arguments,
-                            run_phase, scenario_problems, settings_summary, stored, texts, tick_number, time_range, valid_log_inputs,
+                            run_phase, scenario_problems, settings_summary, stored, takes_warmup, texts, tick_number, time_range, valid_log_inputs,
                             viewable, writable_folder)
 from studio.signals import SignalList
 from studio.start import OneClick, ReadyPage, StartPage
@@ -526,8 +526,7 @@ class MainWindow(QMainWindow):
     def _show_run_settings(self):
         """Name on the ready page the settings that are not at their defaults."""
         settings, scenario = self.run_settings, self.scenario()
-        log = bool(settings.warmup_ms and scenario is not None and scenario.suffix.lower() == '.json'
-                   and is_log_scenario(scenario))
+        log = bool(settings.warmup_ms and scenario is not None and not takes_warmup(scenario))
         details = [f'warm-up: {settings.warmup_ms} ms' if settings.warmup_ms and not log else '',
                    f'comparison policy: {settings.policy}' if settings.policy else '',
                    *(f'compiler argument: {flag}' for flag in settings.cflags)]
@@ -1207,8 +1206,9 @@ class MainWindow(QMainWindow):
             tick, column = first
             sample = run.sample(column, tick)
             actual = 'has no value' if sample.physical is None else f'is {sample.text or number_text(sample.physical)}'
-            wanted = '' if sample.expected is None else \
-                f', expected {column.enum.get(int(sample.expected), number_text(sample.expected))}'
+            limits = run.limit_text(column, tick)
+            wanted = f', expected {column.enum.get(int(sample.expected), number_text(sample.expected))}' \
+                if sample.expected is not None else f', expected {limits}' if limits else ''
             writer = f'; written by {column.writer}' if column.writer else ''
             return f'At {run.time_ms(tick)} ms {column.label} {actual}{wanted}{writer}.'
         if verdict == 'CHANGED':
@@ -1230,6 +1230,8 @@ class MainWindow(QMainWindow):
         if verdict == 'PASS':
             count = len(run.metadata['expected'])
             text = f'All {count} expected signals match on every judged tick'
+            if any('judged' in item for item in run.metadata['expected']):
+                text = f'All checks of {count} signal{"s" if count != 1 else ""} passed'
             if run.warmup_ms:
                 text += f'; ticks before {run.warmup_ms} ms are not judged'
             if baseline.get('verdict') == 'UNCHANGED':

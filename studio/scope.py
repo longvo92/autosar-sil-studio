@@ -480,6 +480,9 @@ class Scope(QWidget):
             text = f'{column.label}: ' + ('no value' if value is None else enum_text(column, value) + unit)
             if sample.expected is not None:
                 text += f', expected {enum_text(column, converted(column, sample.expected, self.physical))}{unit}'
+            limits = run.limit_text(column, tick, self.physical)
+            if limits:
+                text += f', expected {limits}{unit}'
             lines.append(text)
         return '\n'.join(lines)
 
@@ -688,6 +691,12 @@ class Scope(QWidget):
         self._update_cursors()
         self.lanes_changed.emit()
 
+    def _limit(self, side):
+        def source(column, physical):
+            found = self.run_data.limits(column, physical)
+            return None if found is None or np.isnan(found[side]).all() else found[side]
+        return source
+
     def _fill(self, lane):
         """Create the items of one lane; update_curves gives them their points."""
         run, plot = self.run_data, lane.plot
@@ -726,6 +735,10 @@ class Scope(QWidget):
                       ('baseline', run.baseline, pg.mkPen(light('#222222', 190), width=1,
                                                           style=Qt.PenStyle.DashLine),
                        pg.mkPen(light('#222222', 150), width=1, style=Qt.PenStyle.DotLine), 4),
+                      ('low', self._limit(0), pg.mkPen(light(color, 150), width=1), pg.mkPen(light(color, 110), width=1),
+                       2),
+                      ('high', self._limit(1), pg.mkPen(light(color, 150), width=1),
+                       pg.mkPen(light(color, 110), width=1), 2),
                       ('actual', run.series, pg.mkPen(column_color, width=1.6), pg.mkPen(column_color, width=1), 3))
             for role, source, pen, thin, z in styles:
                 data = source(column, self.physical)
@@ -738,6 +751,7 @@ class Scope(QWidget):
                 lane.curves.append((role, column, data, curve))
                 if np.isnan(data).any():
                     symbol, size, color_ = {'expected': ('o', 9, light(color, 90)), 'baseline': ('x', 8, '#333333'),
+                                            'low': ('t1', 9, light(color, 150)), 'high': ('t', 9, light(color, 150)),
                                             'actual': ('o', 4, column_color)}[role]
                     dots = pg.ScatterPlotItem(symbol=symbol, size=size, pen=pg.mkPen(color_), brush=pg.mkBrush(color_),
                                               pxMode=True)
@@ -760,6 +774,8 @@ class Scope(QWidget):
         roles = {role for role, *_ in lane.curves}
         keys = [text for role, text in (('expected', 'thick: expected'), ('baseline', 'dashed: baseline'))
                 if role in roles]
+        if roles & {'low', 'high'}:
+            keys.append('triangles: limits')
         if lane.scatters:
             keys.append('points: logged')
         if keys:

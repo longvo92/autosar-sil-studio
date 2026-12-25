@@ -26,4 +26,7 @@ Run it with `python sil.py examples/mapping/project.json --scenario examples/map
 `project.json` in the Studio. The log lasts one second: the car drives, the I/O driver reports a fault from 400 to 500 ms, and
 a plug is detected from 700 ms. The run ends as NOT CHECKED, because nothing is compared.
 
+`plug.json` is a test case for the same project: it sets speed, limit and plug in steps and expects the allowed speed. Run it
+with `--scenario examples/mapping/plug.json`; it passes without a log or a DBC.
+
 `python scripts/make_mapping_example.py` writes `mapping.xlsx` and `drive.blf` again after a change of `mapping.csv`.

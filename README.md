@@ -15,7 +15,7 @@
 | Inspector | Which component wrote a signal, what it read now and one tick before, and who reads it |
 | Debug here | VS Code stops in the C code where the selected signal is written, at the tick of the cursor |
 | Projects | Created from Embedded Coder folders, with a proposed schedule |
-| Inputs | CSV scenarios, or a BLF log with DBC and a CAN Toolbox definitions file |
+| Inputs | Test cases in JSON, CSV scenarios, or a BLF log with DBC and a CAN Toolbox definitions file |
 
 ## Install
 
@@ -52,6 +52,14 @@ python sil.py my/project.json --work-dir work --scenario drive.json --debug Spee
 ```
 
 Exit code 0 means passed or unchanged, 1 failed, changed or an error, 3 nothing compared. `python sil.py --help` lists batches, stages, caching, JUnit, policies and coverage.
+
+A test case sets inputs in steps and says what the outputs must be, in physical values ([format](docs/TECHNICAL_DECISIONS.md#test-cases), [example](examples/mapping/plug.json)):
+
+```json
+{"steps": [
+  {"time_ms": 0, "set": {"Speed": 95.5}, "expect": {"SpeedLimit": {"max": 80, "until_ms": 490}}},
+  {"time_ms": 500, "set": {"Plug": true}, "expect": {"SpeedLimit": {"equals": 0, "within_ms": 20}}}]}
+```
 
 A log scenario is a JSON file next to the log:
 

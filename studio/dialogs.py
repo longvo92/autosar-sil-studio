@@ -1242,7 +1242,8 @@ the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
 <p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log, and
 <b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
-where every input gets its values, before anything is built. Then <b>Run</b>.</p>
+where every input gets its values, before anything is built. A test case is a JSON file of steps that set inputs and say
+what the outputs must be; docs/TECHNICAL_DECISIONS.md describes it. Then <b>Run</b>.</p>
 <h2>3. Read the verdict</h2>
 <table cellpadding="2">
 <tr><td>PASS</td><td>All expected values match.</td></tr>
@@ -1273,8 +1274,9 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 <b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
 <b>Cursor B</b> measures differences. Rest the mouse on a curve to read its value. <b>Previous change</b> and
 <b>Next change</b> move the cursor to where the selected signal changes. <b>Fit time</b> and <b>Fit values</b>, in
-the menu of <b>Fit</b>, leave the other axis alone; the menu of a lane (right click) fixes its value range. <b>Values of all shown signals</b> has
-the smallest and largest value between the cursors, or in the shown time. Thick line: expected; dashed: baseline; points: logged. Red: mismatch; orange:
+the menu of <b>Fit</b>, leave the other axis alone; the menu of a lane (right click) fixes its value range.
+<b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in the shown time.
+Thick line: expected; triangles: limits of a test case; dashed: baseline; points: logged. Red: mismatch; orange:
 changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
 <b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>

@@ -6,6 +6,10 @@ import re
 import struct
 
 
+INTEGER_RANGES = {'uint8': (0, 255), 'uint16': (0, 65535), 'uint32': (0, 4294967295), 'sint8': (-128, 127),
+                  'sint16': (-32768, 32767), 'sint32': (-2147483648, 2147483647), 'boolean': (0, 1)}
+
+
 def check(ok, message):
     if not ok:
         raise ValueError(message)

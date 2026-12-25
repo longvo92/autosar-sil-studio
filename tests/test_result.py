@@ -491,6 +491,10 @@ class TestDescriptionFromArxml(unittest.TestCase):
                        'schedule': [{'instance': 'one', 'event': 'Step', 'order': 0}]}
             (folder / 'project.json').write_text(json.dumps(project), encoding='utf-8')
             model = generate_code(folder / 'project.json', folder / 'out')[0].model
+            (folder / 'types.arxml').write_text(types.replace('LINEAR', 'RAT_FUNC'), encoding='utf-8')
+            other = generate_code(folder / 'project.json', folder / 'other')[0].model
+        # Not read is not the same as equal to the raw value.
+        self.assertEqual(other['irv_columns'][0]['scaling'], 'unsupported')
         signals = {signal['name']: signal for signal in model['description']['signals']}
         self.assertEqual(signals['Veh_Switch']['enum'], [[0, 'OFF'], [1, 'ON'], [255, 'NOT_AVAILABLE']])
         self.assertNotIn('unit', signals['Veh_Switch'])
