@@ -337,9 +337,14 @@ class Scope(QWidget):
         self.fit_button = self._button('Fit', 'Show the whole run (F)', self.fit)
         self.fit_cursors_button = self._button('Fit cursors', 'Show the range between the cursors (C)',
                                                self.fit_cursors)
-        self.fit_time_button = self._button('Fit time', 'Show the whole time and keep the value ranges (T)',
-                                            self.fit_time)
-        self.fit_values_button = self._button('Fit values', 'Fit the values to the shown time (V)', self.fit_values)
+        # In a menu, because the bar has to leave room for the times of both cursors.
+        menu = QMenu(self.fit_button)
+        menu.setToolTipsVisible(True)
+        for text, tip, action in (('Fit time', 'Show the whole time and keep the value ranges (T)', self.fit_time),
+                                  ('Fit values', 'Fit the values to the shown time (V)', self.fit_values)):
+            menu.addAction(text, action).setToolTip(tip)
+        self.fit_button.setMenu(menu)
+        self.fit_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.previous_button, self.next_button = (
             self._button(text, f'{text} of the selected signal ({keys})', lambda way=way: self.go_to_change(way))
             for text, keys, way in (('Previous change', 'Ctrl+Left', -1), ('Next change', 'Ctrl+Right', 1)))
@@ -358,8 +363,8 @@ class Scope(QWidget):
         self.readout.setTextFormat(Qt.TextFormat.PlainText)
         self.readout.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        for widget in (self.fit_button, self.fit_time_button, self.fit_values_button, self.fit_cursors_button,
-                       self.zoom_box, self.second_button, self.previous_button, self.next_button, self.units):
+        for widget in (self.fit_button, self.fit_cursors_button, self.zoom_box, self.second_button,
+                       self.previous_button, self.next_button, self.units):
             bar.addWidget(widget)
         bar.addWidget(self.readout, 1)
 
@@ -980,11 +985,13 @@ class Scope(QWidget):
             lane.cursors[1].setVisible(self.second is not None)
             if self.second is not None:
                 lane.cursors[1].setPos(run.time_ms(self.second))
-        text = f'A: {run.time_ms(self.cursor)} ms (tick {self.cursor})'
+        text = full = f'A: {run.time_ms(self.cursor)} ms (tick {self.cursor})'
         if self.second is not None:
-            text += (f'    B: {run.time_ms(self.second)} ms (tick {self.second})'
-                     f'    B - A: {run.time_ms(self.second - self.cursor)} ms')
+            difference = f'    B - A: {run.time_ms(self.second - self.cursor)} ms'
+            text = f'A: {run.time_ms(self.cursor)}    B: {run.time_ms(self.second)}{difference}'
+            full += f'    B: {run.time_ms(self.second)} ms (tick {self.second}){difference}'
         self.readout.setText(text)
+        self.readout.setToolTip(full)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

@@ -1272,8 +1272,8 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 <p>A click plots a signal in a preview lane that the next click replaces; its check box keeps it. The list shows
 <b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
 <b>Cursor B</b> measures differences. Rest the mouse on a curve to read its value. <b>Previous change</b> and
-<b>Next change</b> move the cursor to where the selected signal changes. <b>Fit time</b> and <b>Fit values</b> leave
-the other axis alone; the menu of a lane (right click) fixes its value range. <b>Values of all shown signals</b> has
+<b>Next change</b> move the cursor to where the selected signal changes. <b>Fit time</b> and <b>Fit values</b>, in
+the menu of <b>Fit</b>, leave the other axis alone; the menu of a lane (right click) fixes its value range. <b>Values of all shown signals</b> has
 the smallest and largest value between the cursors, or in the shown time. Thick line: expected; dashed: baseline; points: logged. Red: mismatch; orange:
 changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
 <b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>

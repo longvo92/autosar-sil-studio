@@ -820,6 +820,11 @@ class TestViews(WindowCase):
         self.assertEqual((table.item(row, MIN).text(), table.item(row, MAX).text()), ('0.6', '3.1'))
         self.assertIsNone(run.extremes(run.by_key['signal:Out_Value'], 1000, 2000))
 
+        # The times of both cursors fit into the bar, also those at the end of a log of five minutes.
+        wide = scope.readout.fontMetrics().horizontalAdvance('A: 299990    B: 100000    B - A: -199990 ms')
+        self.assertLessEqual(wide, scope.readout.width())
+        self.assertIn('(tick 5)', scope.readout.toolTip())
+
     def test_lanes_connections_state_and_export(self):
         from PySide6.QtCore import QMimeData, QPoint, Qt
         from PySide6.QtTest import QTest
