@@ -4,7 +4,7 @@ What it shows is what Debug here stops at. It names the writing component only: 
 runnable wrote a value. The values of a tick are those at its end; where the schedule shows that a component read a
 signal before it was written, a note says so.
 """
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout,
                                QWidget)
@@ -159,6 +159,12 @@ class Inspector(QWidget):
 
         self.values = AllValues()
         self.values.picked.connect(self.followed.emit)
+        # Panning and zooming change the range many times a second; the table follows when that pauses.
+        self._range_timer = QTimer(self)
+        self._range_timer.setSingleShot(True)
+        self._range_timer.setInterval(60)
+        self._range_timer.timeout.connect(self._refresh_extremes)
+        self.scope.range_changed.connect(self._range_timer.start)
         self.ticks = TickTables()
         self.ticks.debug.connect(self.debug.emit)
         self.values_section = Section('Values of all shown signals', self.values)
@@ -305,6 +311,10 @@ class Inspector(QWidget):
             self.values.update_values(self.scope)
         else:
             self.ticks.update_tick(self.run_data, self.scope.cursor)
+
+    def _refresh_extremes(self):
+        if self.run_data is not None and self.scope.run_data is self.run_data and self.values_section.open:
+            self.values.update_extremes(self.scope)
 
     def refresh(self):
         """Show the values at the cursor; the lists are changed in place."""

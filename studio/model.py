@@ -3,6 +3,7 @@
 The application judges and compares nothing itself; mismatching and changed ticks come from the result file.
 """
 from dataclasses import dataclass, field
+import math
 
 import numpy as np
 
@@ -330,6 +331,28 @@ class Run:
         invalid = ~np.isfinite(self.values(column))
         available = self.available(column)
         return np.flatnonzero(invalid if available is None else invalid & np.asarray(available, dtype=bool))
+
+    def change_ticks(self, column):
+        """The ticks in which a value differs from that of the tick before; to have none is a value of its own."""
+        data = self.series(column, False)
+        if data is None:
+            return np.empty(0, dtype=np.int64)
+        key = 'changes', column.index
+        if key not in self._cache:
+            before, after = data[:-1], data[1:]
+            self._cache[key] = np.flatnonzero((after != before) & ~(np.isnan(after) & np.isnan(before))) + 1
+        return self._cache[key]
+
+    def extremes(self, column, low, high, physical=True):
+        """(smallest, largest) finite value between two times in ms, both included, or None without any."""
+        if column.kind == 'logged':
+            times, data = self.logged(column, physical)
+            data = np.asarray(data)[(np.asarray(times) >= low) & (np.asarray(times) <= high)]
+        else:
+            data = self.series(column, physical)[max(math.ceil(low / self.tick_ms), 0):
+                                                 math.floor(high / self.tick_ms) + 1]
+        data = data[np.isfinite(data)]
+        return (float(data.min()), float(data.max())) if len(data) else None
 
     def expected(self, column, physical=True):
         item = self._expected.get(column.index)

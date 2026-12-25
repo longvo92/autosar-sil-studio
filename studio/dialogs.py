@@ -1,6 +1,7 @@
 """New project, new log scenario, settings of a run and help."""
 from dataclasses import replace
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -1270,7 +1271,10 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 <h2>Signals and scope</h2>
 <p>A click plots a signal in a preview lane that the next click replaces; its check box keeps it. The list shows
 <b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
-<b>Cursor B</b> measures differences. Thick line: expected; dashed: baseline; points: logged. Red: mismatch; orange:
+<b>Cursor B</b> measures differences. Rest the mouse on a curve to read its value. <b>Previous change</b> and
+<b>Next change</b> move the cursor to where the selected signal changes. <b>Fit time</b> and <b>Fit values</b>, in
+the menu of <b>Fit</b>, leave the other axis alone; the menu of a lane (right click) fixes its value range. <b>Values of all shown signals</b> has
+the smallest and largest value between the cursors, or in the shown time. Thick line: expected; dashed: baseline; points: logged. Red: mismatch; orange:
 changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
 <b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>
@@ -1284,11 +1288,49 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>
 <tr><td>Escape</td><td>Close the area below the scope</td></tr>
 <tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>
+<tr><td>Ctrl+Left / Ctrl+Right</td><td>Previous / next change of the selected signal</td></tr>
 <tr><td>F / C / Z / B</td><td>Fit the run / fit the cursors / zoom box / cursor B</td></tr>
+<tr><td>T / V</td><td>Fit time / fit values</td></tr>
 <tr><td>Ctrl+E / Ctrl+Shift+E</td><td>Export CSV / picture</td></tr>
 <tr><td>Ctrl+, / F1</td><td>Run settings / this help</td></tr>
 </table>
 """
+
+
+class ValueRangeDialog(Dialog):
+    """The smallest and largest value that the axis of a lane shows."""
+
+    def __init__(self, low, high, unit='', parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Fixed value range')
+        self.low, self.high = QLineEdit(f'{low:.6g}'), QLineEdit(f'{high:.6g}')
+        self.problem = QLabel()
+        self.problem.setStyleSheet('color: #a3180e;')
+        self.values = None
+        form = QFormLayout()
+        suffix = f' [{unit}]' if unit else ''
+        form.addRow(f'Smallest value{suffix}', self.low)
+        form.addRow(f'Largest value{suffix}', self.high)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.problem)
+        layout.addWidget(buttons)
+        self.low.selectAll()
+
+    def accept(self):
+        try:
+            low, high = float(self.low.text()), float(self.high.text())
+        except ValueError:
+            self.problem.setText('Enter two numbers, such as -12.5 and 40.')
+            return
+        if not (math.isfinite(low) and math.isfinite(high) and low < high):
+            self.problem.setText('The largest value must be above the smallest one.')
+            return
+        self.values = low, high
+        super().accept()
 
 
 class HelpDialog(Dialog):

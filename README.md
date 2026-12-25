@@ -11,7 +11,7 @@
 | Feature | What you get |
 |---|---|
 | Verdict | PASS, FAIL, UNCHANGED, CHANGED or NOT CHECKED, always with the assumptions behind it |
-| Scope | Every RTE signal, with expected, baseline and logged values; one click to the first wrong tick |
+| Scope | Every RTE signal, with expected, baseline and logged values; one click to the first wrong tick or the next change |
 | Inspector | Which component wrote a signal, what it read now and one tick before, and who reads it |
 | Debug here | VS Code stops in the C code where the selected signal is written, at the tick of the cursor |
 | Projects | Created from Embedded Coder folders, with a proposed schedule |

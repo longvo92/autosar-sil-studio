@@ -22,7 +22,7 @@ from studio.scope import MIN_LANE_HEIGHT, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, debug_arguments,
                             debug_workspace, default_baseline_folder, drop_kind, elapsed_text, error_locations,
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
-                            home_folder, is_log_scenario, lanes, milliseconds, newest_log_inputs, open_vscode,
+                            home_folder, is_log_scenario, lane_ranges, lanes, milliseconds, newest_log_inputs, open_vscode,
                             project_folder, project_id, project_title, read_project, replace_file, run_arguments,
                             run_phase, scenario_problems, settings_summary, stored, texts, tick_number, time_range, valid_log_inputs,
                             viewable, writable_folder)
@@ -651,6 +651,7 @@ class MainWindow(QMainWindow):
             self._remember_folder(self.baseline_folder)
         self.extra_scenarios = stored(value('extra_scenarios'), [], texts)
         self.view_state = {'lanes': stored(value('lanes'), None, lanes),
+                           'ranges': stored(value('lane_ranges'), [], lane_ranges),
                            'range': stored(value('range'), None, time_range),
                            'cursor': stored(value('cursor'), 0, tick_number)}
         self.scope.set_physical(value('units') != 'raw')
@@ -669,6 +670,7 @@ class MainWindow(QMainWindow):
                   'compare': 'yes' if self.comparing else 'no',
                   'baseline_folders': json.dumps(self.baseline_folders),
                   'extra_scenarios': json.dumps(self.extra_scenarios), 'lanes': json.dumps(self.view_state['lanes']),
+                  'lane_ranges': json.dumps(self.view_state.get('ranges') or []),
                   'range': json.dumps(self.view_state['range']), 'cursor': json.dumps(self.view_state['cursor']),
                   'units': 'physical' if self.scope.physical else 'raw',
                   'scenario': str(self.scenario() or '')}
@@ -1150,6 +1152,9 @@ class MainWindow(QMainWindow):
             # What was only looked at is not part of the view that is stored.
             preview = self.scope.preview
             self.view_state = {'lanes': [lane for lane in self.scope.lane_keys() if preview not in lane],
+                               'ranges': [y_range for lane, y_range in zip(self.scope.lane_keys(),
+                                                                           self.scope.fixed_ranges())
+                                          if preview not in lane],
                                'range': list(self.scope.x_range), 'cursor': self.scope.cursor, 'preview': preview}
 
     def show_run(self, run, context):
@@ -1172,7 +1177,7 @@ class MainWindow(QMainWindow):
         self.assumptions.set_run(run)
         self.connections.set_run(run)
         self.scope.set_run(run, lanes if known or lanes == [] else self.default_lanes(run), x_range,
-                           self.view_state['cursor'])
+                           self.view_state['cursor'], self.view_state.get('ranges') if known else None)
         self.inspector.set_run(run)
         self.scope.show_preview(self.view_state.get('preview'))
         self._cursor_changed()
@@ -1370,6 +1375,7 @@ class MainWindow(QMainWindow):
         else:
             self.connections.show_component(name)
         self.signals.highlight(name if kind == 'column' else None)
+        self.scope.set_current(name if kind == 'column' else None)
         self.connections.set_travel(self.inspector.can_travel(-1), self.inspector.can_travel(1))
         self._follow_position()
         self._enable()

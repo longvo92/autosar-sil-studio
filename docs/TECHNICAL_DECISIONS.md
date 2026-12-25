@@ -275,6 +275,7 @@ Not supported: GCC or Clang builds; components that declare an RTE API themselve
 
 - Work directory, build cache and settings are below `%LOCALAPPDATA%\AswSilStudio` (`ASW_SIL_STUDIO_HOME` overrides it). Visible signals, lanes, zoom, cursor, units, scenario, run settings and the baseline folder are kept per project, never in the project file.
 - **Three screens.** Start and Ready have no panels; signals, scope and inspector appear with a result. The details below the scope stay closed until they are asked for.
+- **A fixed value range is a choice of the user.** Fit, Fit values and the zoom box leave it alone, and it is stored with the lanes. It belongs to the shown unit, so that switching between physical and raw drops it.
 - **The inspector is the only selection.** Signal list, scope, connections and differences move it, and Debug here stops at what it shows. The result file does not say which runnable wrote a signal, so only the component is named. "end of tick" and "tick before" are two samples of the record, not what a runnable read.
 - **Reader order.** A note below an input names the earlier value only if every runnable of the reading component that ran in the tick ran before every runnable of the writing one; a mixed order is named as such, and so is a call in the tick to a server function of either component, whose time the schedule does not show; anything else gets no note.
 - **A FAIL or CHANGED result** opens at its first difference. Next difference counts one entry per differing value, in the order of the first tick.
