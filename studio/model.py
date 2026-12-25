@@ -13,9 +13,9 @@ DTYPES = {'uint8': '<u1', 'boolean': '<u1', 'sint8': '<i1', 'uint16': '<u2', 'si
           'sint32': '<i4', 'float32': '<f4', 'float64': '<f8'}
 BOOLEAN_TEXTS = {0: 'FALSE', 1: 'TRUE'}
 MISMATCH, CHANGE = 'mismatch', 'change'
-# The groups of the signal list: what the scenario sets, and below a component its variables and calls.
 # What has readers by its connection, but none whose code reads it.
 UNREAD = 'Not read'
+# The groups of the signal list: what the scenario sets, and below a component its variables and calls.
 INPUTS_OF_SCENARIO, IRVS, CALLS, STUBS = 'Scenario inputs', 'IRVs', 'Calls', 'Stub responses'
 
 
