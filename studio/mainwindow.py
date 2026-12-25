@@ -1139,7 +1139,7 @@ class MainWindow(QMainWindow):
             written = [column for column in signals if column.role == 'output']
             # What the scenario judges, what was logged, what leaves the composition, and otherwise any output.
             for candidates in (run.judged_columns(), [column for column in written if run.logged(column)],
-                               [column for column in written if not column.readers], written, signals):
+                               [column for column in written if not column.readers and not column.unread], written, signals):
                 if candidates:
                     chosen = candidates[:MARKED_LANES if candidates is not signals else DEFAULT_LANES]
                     break

@@ -251,7 +251,7 @@ The file is a ZIP with `metadata.json` and little-endian binary entries, each wi
 - per expected column its values and tolerance, and the ticks from the warm-up on that fail it, by the rule of the native program. The first of them is the failing line of the trace;
 - with `--baseline` the entry of `changes.json`, the baseline values of the compared columns and the differing ticks;
 - logged outputs with time stamps, and per external input and stub response the spans in which it is held for lack of samples: before the first sample, in a gap of more than three usual sample periods, or, for an input, the whole run if the scenario does not set it;
-- the composition: components, writers and readers, inter-runnable variables, services with their clients, the schedule, and units and enumeration texts from the CompuMethods and data types of an ARXML project (not part of an exported manifest);
+- the composition: components, writers and readers (`unread` names the connected readers whose code, with the headers it includes, never mentions the `Rte_Read` call of the element; if a macro pastes such a name together, none of that component), inter-runnable variables, services with their clients, the schedule, and units and enumeration texts from the CompuMethods and data types of an ARXML project (not part of an exported manifest);
 - verdict, assumptions, messages, tick, warm-up, scenario, creation time, hashes of project, scenario, sources and log files, taken before the files are read, and the path and SHA-256 of every input file relative to the project folder.
 
 A damaged file, a changed entry or another format version is an error, never an empty result.

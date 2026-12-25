@@ -32,6 +32,17 @@ def code_text(path):
     return LITERAL_OR_COMMENT.sub(blank, path.read_text(encoding='utf-8-sig', errors='replace'))
 
 
+def used_names(files, prefix):
+    """The identifiers with a prefix in the code of the files, or None if the preprocessor may put them together."""
+    found = set()
+    for path in files:
+        text = code_text(path)
+        if re.search(rf'\b{prefix}\w*\s*##', text):
+            return None
+        found.update(re.findall(rf'\b{prefix}\w*', text))
+    return found
+
+
 def memory_map(name):
     return '/' not in name and '\\' not in name and (name == 'MemMap.h' or name.endswith('_MemMap.h'))
 

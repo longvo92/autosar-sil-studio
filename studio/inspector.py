@@ -40,6 +40,12 @@ def once(groups):
     return list(dict.fromkeys(column for columns in groups.values() for column in columns))
 
 
+def left_out(run, instance):
+    """The end of the title of a list of inputs: how many are connected to the component but not read by its code."""
+    count = len(run.unread(instance))
+    return f' ({count} more connected, not read)' if count else ''
+
+
 def same(first, second):
     # A NaN that stays a NaN has not changed.
     return first == second or (first != first and second != second)
@@ -438,7 +444,7 @@ class Inspector(QWidget):
         if column is None:
             instance = self.target[1]
             if instance is None:
-                return [('External inputs', once(run.consumers(None)), None)]
+                return [('External inputs' + left_out(run, None), once(run.consumers(None)), None)]
         else:
             instance = column.writer if column.kind != 'logged' else None
             if column.kind == 'call':
@@ -448,8 +454,9 @@ class Inspector(QWidget):
             return groups
         listed = {other for _, columns, _ in groups for other in columns}
         feeders = run.feeders(instance)
-        groups.append((f'Inputs of {instance}', [other for source, columns in feeders.items() if source != IRVS
-                                                 for other in columns if other not in listed], instance))
+        inputs = [other for source, columns in feeders.items() if source != IRVS
+                  for other in columns if other not in listed]
+        groups.append((f'Inputs of {instance}{left_out(run, instance)}', inputs, instance))
         if IRVS in feeders:
             groups.append(('Own variables, at the end of the tick', feeders[IRVS], None))
         if column is None:
@@ -575,5 +582,10 @@ class Inspector(QWidget):
             text = ', '.join(readers[:NAMED_READERS]) or 'nobody in this composition'
             if len(readers) > NAMED_READERS:
                 text += f' and {len(readers) - NAMED_READERS} more'
+            unread = [instance for instance in dict.fromkeys(column.unread) if instance not in readers]
+            if unread:
+                text += f'; connected but not read by {", ".join(unread[:NAMED_READERS])}'
+                if len(unread) > NAMED_READERS:
+                    text += f' and {len(unread) - NAMED_READERS} more'
             self.read_by.setText(f'Read by: {text}'.replace('_', '_\u200b'))
-            self.read_by.setToolTip('\n'.join(readers))
+            self.read_by.setToolTip('\n'.join([*readers, *(f'{instance} (not read)' for instance in unread)]))
