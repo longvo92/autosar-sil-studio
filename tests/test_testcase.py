@@ -1,5 +1,6 @@
 """Test cases: steps, expected values judged on the record, problems of a file, and what a result keeps of them."""
 import json
+import re
 from pathlib import Path
 import shutil
 import tempfile
@@ -9,7 +10,7 @@ import xml.etree.ElementTree as ET
 from sil_codegen import generate_code
 from sil_result import dataset_columns, unpack
 from sil_scenarios import prepare_replay
-from sil_testcase import Names, Quantity, Reader, judge
+from sil_testcase import Quantity, Reader, judge
 from tests.test_result import read, run
 
 
@@ -142,6 +143,20 @@ class TestReading(unittest.TestCase):
                               'expect': {'Out_Ratio': {'max': 10**400}, 'Out_Level': {'equals': 1, 'tolerance': -1}}})
         self.assertIn('3 problems in the test case', text)
 
+    def test_raw_values(self):
+        data, columns = self.encode({'time_ms': 10, 'set': {'In_Level': {'raw': 7}, 'In_Cold': {'raw': 40}},
+                                     'expect': {'Out_Level': {'equals': 7, 'raw': True},
+                                                'Out_Cold': {'max': 40, 'raw': True}}})
+        self.assertEqual((columns['set.In_Level'][1], columns['set.In_Cold'][1]), (7, 40))
+        level, cold = data.checks
+        self.assertEqual((level.low, level.high, level.text), (7, 7, '7 (raw)'))
+        # A raw value of 40 at most is a temperature of 80 at least, which is what the scope draws.
+        self.assertEqual((cold.low, cold.high, cold.limits), (None, 40, (80.0, None)))
+        text = self.problems({'time_ms': 10, 'set': {'In_Level': {'raw': 7.5}, 'In_Cold': {'physical': 1}},
+                              'expect': {'Out_Level': {'max': 1, 'raw': 1}}})
+        for part in ('7.5 cannot be represented', 'unknown physical; allowed are raw', 'raw must be true or false'):
+            self.assertIn(part, text)
+
     def test_every_problem_is_named(self):
         text = self.problems(
             {'time_ms': 10, 'set': {'In_Levle': 1, 'Out_Level': 1, 'In_Level': 0.05, 'In_Cold': 101, 'In_On': 2}},
@@ -191,7 +206,7 @@ class TestReading(unittest.TestCase):
                                   start=START if start else {**START, 'expect': {'Out_Level': spec}}, duration_ms=80)
             for item in data.checks:
                 item.index = 0
-            return judge(data.checks, rows, 8, columns, 10, Names(self.fields, self.model))
+            return judge(data.checks, rows, 8, columns, 10)
 
         self.assertEqual(failed(1), ({}, []))
         ticks, lines = failed(2)
@@ -206,6 +221,50 @@ class TestReading(unittest.TestCase):
         self.assertIn('expected 3 within 20 ms, never reached', lines[0])
         # Reached is judged from its own step on, not from an earlier time.
         self.assertEqual(failed({'equals': 3, 'within_ms': 30}, start=40)[0], {0: [7]})
+
+
+class TestUnknownScaling(unittest.TestCase):
+    """A number is never taken as physical where the import does not record how it relates to the raw value."""
+
+    def problems(self, folder, *steps):
+        project, _, tick = generate_code(folder / 'project.json', folder / 'out')[:3]
+        path = folder / 'case.json'
+        path.write_text(json.dumps({'steps': steps}), encoding='utf-8')
+        try:
+            data, = prepare_replay([path], folder / 'data', project.fields, 5, model=project.model,
+                                   require_expected=False)
+        except ValueError as exc:
+            return str(exc)
+        return data.checks
+
+    def test_members_and_arguments_of_an_arxml_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / 'arxml'
+            shutil.copytree(ROOT / 'examples' / 'arxml', folder)
+            types = folder / 'types.arxml'
+            text = types.read_text(encoding='utf-8')
+            start = text.index('<SW-BASE-TYPE-REF', text.index('<SHORT-NAME>Small<')) if '<SW-BASE-TYPE-REF' in text \
+                else text.index('<BASE-TYPE-REF', text.index('<SHORT-NAME>Small<'))
+            method = ('<COMPU-METHOD><SHORT-NAME>Tens</SHORT-NAME><CATEGORY>LINEAR</CATEGORY><COMPU-INTERNAL-TO-PHYS>'
+                      '<COMPU-SCALES><COMPU-SCALE><COMPU-RATIONAL-COEFFS><COMPU-NUMERATOR><V>0</V><V>10</V>'
+                      '</COMPU-NUMERATOR><COMPU-DENOMINATOR><V>1</V></COMPU-DENOMINATOR></COMPU-RATIONAL-COEFFS>'
+                      '</COMPU-SCALE></COMPU-SCALES></COMPU-INTERNAL-TO-PHYS></COMPU-METHOD>')
+            text = text[:start] + '<COMPU-METHOD-REF DEST="COMPU-METHOD">/Types/Tens</COMPU-METHOD-REF>' + text[start:]
+            types.write_text(text.replace('<ELEMENTS>', '<ELEMENTS>' + method, 1), encoding='utf-8')
+            whole = {'Input_Data.code': 7, 'Input_Data.readings[0]': 1, 'Input_Data.readings[1]': 1}
+            expected = {'cluster__source_Link_Data.code': {'max': 7},
+                        'in.cluster__consumer.Remote.Adjust.sample.code': {'max': 10},
+                        'out.cluster__consumer.Local.Adjust.state': {'max': 10}}
+            answers = {'status.Remote_Adjust': 0, 'out.Remote_Adjust.state': 20,
+                       'out.Remote_Adjust.result[0]': {'raw': 1}, 'out.Remote_Adjust.result[1]': {'raw': 1}}
+            found = self.problems(folder, {'time_ms': 0, 'set': {**whole, **answers}, 'expect': expected})
+            for name in [*whole, *expected]:
+                self.assertRegex(found, rf'{re.escape(name)}: its physical scaling is not recorded; write the raw')
+            self.assertIn('6 problems', found)
+            checks = self.problems(folder, {
+                'time_ms': 0, 'set': {**{name: {'raw': value} for name, value in whole.items()}, **answers},
+                'expect': {name: {**spec, 'raw': True} for name, spec in expected.items()}})
+            self.assertEqual([item.high for item in checks], [7, 10, 10], checks)
 
 
 class TestRuns(unittest.TestCase):
@@ -265,6 +324,33 @@ class TestRuns(unittest.TestCase):
         self.assertEqual(saved.returncode, 0, saved.stdout)
         same = self.run_cases('plug.json', options=('--baseline', self.folder / 'base'))
         self.assertIn('UNCHANGED', same.stdout)
+
+    def test_junit_names_the_reason_of_the_comparison(self):
+        """The test case passes and says so first; what decides is the comparison after it."""
+        base = self.folder.parent / 'reasons'
+        saved = self.run_cases('plug.json', options=('--save-baseline', base))
+        self.assertEqual(saved.returncode, 0, saved.stdout)
+        for name, tag, reason in (('slower', 'error', 'ERROR: cannot compare with the baseline'),
+                                  ('lower', 'failure', 'CHANGED: first difference')):
+            folder, junit = self.folder.parent / name, self.folder.parent / f'{name}.xml'
+            shutil.copytree(EXAMPLE, folder)
+            if name == 'slower':
+                # Another input value, which the maximum of 80 allows as well.
+                spec = json.loads((folder / 'plug.json').read_text(encoding='utf-8'))
+                spec['steps'][2]['set']['RP_Vehicle_Speed'] = 90
+                (folder / 'plug.json').write_text(json.dumps(spec), encoding='utf-8')
+            else:
+                # One bit less, which the tolerance allows but the baseline does not.
+                code = (folder / 'control.c').read_text(encoding='utf-8')
+                self.assertIn('? speed : limit)', code)
+                (folder / 'control.c').write_text(code.replace('? speed : limit)', '? speed : limit - 1u)'),
+                                                  encoding='utf-8')
+            result = run(folder / 'project.json', '--quiet', '--scenario', folder / 'plug.json', '--baseline', base,
+                         '--junit', junit)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('PASS 4 checks', result.stdout)
+            message = ET.parse(junit).getroot().find(f'.//{tag}').get('message')
+            self.assertTrue(message.startswith(reason), message)
 
     def test_the_warm_up_of_csv_scenarios_does_not_apply(self):
         result = self.run_cases('plug.json', options=('--warmup-ms', '100'))

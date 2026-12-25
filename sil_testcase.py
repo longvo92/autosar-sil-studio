@@ -8,12 +8,13 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 import json
 import math
+import re
 
 from sil_contract import INTEGER_RANGES, check, float32_number, number
 
 
 LAST_TICK_MS = 2147483647
-CHECK_KEYS = ('equals', 'tolerance', 'min', 'max', 'until_ms', 'within_ms')
+CHECK_KEYS = ('equals', 'tolerance', 'min', 'max', 'until_ms', 'within_ms', 'raw')
 # Failed checks that are printed; the number of the others is given.
 LISTED = 20
 
@@ -38,8 +39,9 @@ class Check:
     # The accepted raw values, both included; None is open.
     low: object
     high: object
-    # The words for a report, in physical units.
+    # The words for a report, and what puts the value of the run into the same units.
     text: str
+    quantity: object
     # For the display: the raw value of an equality, or the physical limits.
     equals: object = None
     limits: tuple = (None, None)
@@ -87,14 +89,18 @@ def decimal(value):
 class Quantity:
     """The unit of one column: turns written values into raw ones and raw ones into text."""
 
-    def __init__(self, column, texts):
+    def __init__(self, column, texts, unknown=False):
         self.type, self.texts = column['type'], texts
         self.scaling = column['scaling']
+        # Whether the physical value may differ from the raw one in a way that is not recorded.
+        self.unknown = unknown and self.scaling is None
         if self.type == 'boolean' and not texts:
             self.texts = {0: 'FALSE', 1: 'TRUE'}
 
     def factors(self):
-        check(self.scaling != 'unsupported', 'its CompuMethod is not supported')
+        reason = 'its CompuMethod is not supported' if self.scaling == 'unsupported' else \
+            'its physical scaling is not recorded' if self.unknown else ''
+        check(not reason, f'{reason}; write the raw value: {{"raw": 7}} in set, "raw": true in expect')
         return (Fraction(0), Fraction(1), Fraction(1)) if self.scaling is None else tuple(map(Fraction, self.scaling))
 
     def to_raw(self, value):
@@ -112,7 +118,7 @@ class Quantity:
         return (exact(value) * d0 - n0) / n1
 
     def physical(self, raw):
-        if self.scaling is None or self.scaling == 'unsupported':
+        if not isinstance(self.scaling, (list, tuple)):
             return raw
         n0, n1, d0 = self.factors()
         return float((n0 + n1 * Fraction(raw)) / d0)
@@ -155,7 +161,7 @@ class Names:
                        for column in self.columns if column['role'] == 'input'}
         self.initial = {signal.get('column', f'set.{name}'): signal['initial']
                         for name, signal in [*model['signals'], *model.get('stubs', [])]}
-        self.texts = {}
+        self.texts, self.unknown = {}, set()
         description = model['description']
         for signal in description['signals']:
             self._texts(signal, [('signal', name) for name in signal['columns']])
@@ -169,11 +175,20 @@ class Names:
                                            ('stub', f'out.{service["name"]}.{argument["name"]}')])
 
     def _texts(self, entry, names):
+        if entry.get('raw_only'):
+            self.unknown.update(names)
         if entry.get('enum'):
             self.texts.update({name: {int(raw): text for raw, text in entry['enum']} for name in names})
 
-    def quantity(self, column):
-        return Quantity(column, self.texts.get((column['kind'], column['name']), {}))
+    def quantity(self, column, raw=False):
+        """The units of a column; raw takes the numbers as the code holds them."""
+        kind = column['kind'], column['name']
+        if raw:
+            return Quantity({**column, 'scaling': None}, {})
+        # The description names an argument or a signal as a whole, a column one member of it.
+        ends = [found.start() for found in re.finditer(r'[.\[]', column['name'])]
+        unknown = kind in self.unknown or any((kind[0], column['name'][:end]) in self.unknown for end in ends)
+        return Quantity(column, self.texts.get(kind, {}), unknown)
 
     def find(self, name, prefix):
         from sil_scenarios import unknown_fields
@@ -254,16 +269,20 @@ class Reader:
             check(isinstance(value, int) and not isinstance(value, bool), 'a status must be a whole number')
             raw = number(value, field.limit)
         else:
-            raw = self.names.quantity(self.names.inputs[full]).single(value)
+            given = isinstance(value, dict)
+            if given:
+                only(value, ('raw',), ('raw',))
+            raw = self.names.quantity(self.names.inputs[full], given).single(value['raw'] if given else value)
         self.test.inputs.setdefault(full, []).append((start, raw))
 
     def expect(self, position, start, name, value):
         full = self.names.find(name, 'expect.')
         index = self.model['expected'][full]
         column = self.names.columns[index]
-        quantity = self.names.quantity(column)
         spec = value if isinstance(value, dict) else {'equals': value}
         only(spec, CHECK_KEYS)
+        check(isinstance(spec.get('raw', True), bool), 'raw must be true or false')
+        quantity = self.names.quantity(column, spec.get('raw', False))
         check(('equals' in spec) != bool({'min', 'max'} & spec.keys()), 'give either equals, or min and max')
         check('tolerance' not in spec or 'equals' in spec, 'tolerance belongs to equals')
         check(not {'until_ms', 'within_ms'} <= spec.keys(), 'give either until_ms or within_ms')
@@ -295,8 +314,16 @@ class Reader:
             low, high = self.between(quantity, *limits)
             text = ' and '.join(f'at {word} {decimal(value)}' for word, value in zip(('least', 'most'), limits)
                                 if value is not None)
+            if spec.get('raw'):
+                # The display has physical limits; a falling scaling turns them around.
+                shown = self.names.quantity(column)
+                limits = [None if value is None else shown.physical(value) for value in limits]
+                if isinstance(shown.scaling, (list, tuple)) and shown.factors()[1] * shown.factors()[2] < 0:
+                    limits.reverse()
             limits = tuple(None if value is None else float(value) for value in limits)
-        result = Check(full, index, column, position, start, last, reach, low, high, text, equals, limits)
+        if spec.get('raw'):
+            text += ' (raw)'
+        result = Check(full, index, column, position, start, last, reach, low, high, text, quantity, equals, limits)
         self.test.checks.append(result)
         return result
 
@@ -331,7 +358,9 @@ def write_test_dataset(spec, dataset, fields, model, tick, hashes):
     from sil_logs import write_rows
     from sil_scenarios import ScenarioData
 
-    check(model is not None and 'description' in model, 'A test case needs a composition project')
+    check(model is not None, 'A test case needs a composition project')
+    check(model.get('test_cases'), 'This work directory was generated by an older version that cannot run test cases; '
+                                   'regenerate it')
     reader = Reader(fields, model, tick)
     test = reader.read(spec)
     columns, changes, notes = {}, {}, []
@@ -352,7 +381,7 @@ def write_test_dataset(spec, dataset, fields, model, tick, hashes):
     return ScenarioData(list(columns), test.ticks, expected=False, notes=notes, hashes=hashes, checks=test.checks)
 
 
-def judge(checks, rows, ticks, columns, tick_ms, names):
+def judge(checks, rows, ticks, columns, tick_ms):
     """Return ({position of a check: its failing ticks}, the lines of a report) for the record of a run."""
     from sil_result import available_ticks, column_bytes, column_offsets, unpack
 
@@ -376,7 +405,7 @@ def judge(checks, rows, ticks, columns, tick_ms, names):
         if available is not None and not available[tick]:
             value = 'has no value'
         else:
-            value = f'is {names.quantity(item.column).show(values[tick])}'
+            value = f'is {item.quantity.show(values[tick])}'
         line = f'FAIL {tick * tick_ms} ms {name} {value}, expected {item.text}'
         if item.reach:
             line += f' within {(item.last - item.first) * tick_ms} ms, never reached'
@@ -411,8 +440,7 @@ class TestJudge:
             check(ticks == data.ticks, 'The record of the replay is incomplete')
         except (OSError, ValueError) as exc:
             return 'FAIL', [f'FAIL {exc}']
-        names = Names({}, model)
-        data.failed, lines = judge(data.checks, rows, ticks, columns, self.state['tick'], names)
+        data.failed, lines = judge(data.checks, rows, ticks, columns, self.state['tick'])
         if data.failed:
             return 'FAIL', lines
         count = len(data.checks)

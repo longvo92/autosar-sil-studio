@@ -230,9 +230,12 @@ def replay_direct(executable, directory, scenarios, report, profile_directory=No
         if test:
             outcome.expected, more = tests.process(index, outcome.expected)
             lines.extend(more)
+        reasons = list(lines)
         if comparer is not None:
             outcome.compared, more = comparer(index, outcome.expected)
             lines.extend(more)
+            # What a comparison says is the reason if it decides; a test case has a line of its own before it.
+            reasons = more if outcome.verdict != outcome.expected else reasons
         for line in lines:
             console(prefix + line)
         if outcomes is not None:
@@ -248,11 +251,11 @@ def replay_direct(executable, directory, scenarios, report, profile_directory=No
         ET.SubElement(testcase, 'system-out').text = output
         kind = None
         if outcome.expected == 'FAIL':
-            kind, message = 'failure', lines[0] if test else f'Native replay returned {result.returncode}'
+            kind, message = 'failure', reasons[0] if test else f'Native replay returned {result.returncode}'
         elif outcome.verdict == 'CHANGED':
-            kind, message = 'failure', lines[0]
+            kind, message = 'failure', reasons[0]
         elif outcome.verdict == 'ERROR':
-            kind, message = 'error', lines[0]
+            kind, message = 'error', reasons[0]
         elif outcome.verdict == 'NOT CHECKED':
             kind, message = 'skipped', 'NOT CHECKED: nothing was compared'
         if kind:

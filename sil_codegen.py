@@ -93,6 +93,8 @@ def generate_code(path, build, policy=None, cflags=(), ldflags=(), debug=False):
     project.tolerances = comparison
     if project.model:
         add_details(project.model, details)
+        # The description names the values whose physical meaning is not known, which test cases rely on.
+        project.model['test_cases'] = True
         # Where the record holds the value that each expected field compares.
         positions = {storage: index for index, (storage, _) in enumerate(project.records)}
         project.model['expected'] = {name: positions[field.storage] for name, field in fields.items()

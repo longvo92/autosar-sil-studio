@@ -855,8 +855,8 @@ class Importer:
         if self.details is not None:
             self.describe_item('irvs', f'{instance}.{node.name}', node)
             scaling = self.scaling(node, type_name)
-            if scaling not in (None, 'unsupported'):
-                texts = [*scaling['numerator'], scaling['denominator']]
+            if scaling is not None:
+                texts = scaling if scaling == 'unsupported' else [*scaling['numerator'], scaling['denominator']]
                 self.details.setdefault('irvs', {}).setdefault(f'{instance}.{node.name}', {})['scaling'] = texts
         value = node.one('INIT-VALUE', required=False)
         if value is None:
@@ -1058,8 +1058,19 @@ class Importer:
             else:
                 spec['cs'][name] = {'api': f'Rte_Call_{port.node.name}_{member.name}', 'arguments': detail}
                 if self.details is not None:
-                    for argument in member.items('ARGUMENTS'):
-                        self.describe_item('arguments', f'{port.instance}.{name}.{argument.name}', argument)
+                    for argument, (_, _, type_name) in zip(member.items('ARGUMENTS'), detail):
+                        full = f'{port.instance}.{name}.{argument.name}'
+                        self.describe_item('arguments', full, argument)
+                        self.mark_raw('arguments', full, argument, type_name)
+
+    def mark_raw(self, kind, name, node, type_name, recorded=False):
+        """Note that the physical value may differ from the raw one although no scaling is recorded for the item.
+
+        That holds for the members of records and arrays, whose CompuMethods are not read, and for an argument with
+        a scaling, which the manifest keeps for some arguments only.
+        """
+        if self.values.scalar(type_name)[1] is None or not recorded and self.scaling(node, type_name) is not None:
+            self.details.setdefault(kind, {}).setdefault(name, {})['raw_only'] = True
 
     def describe_item(self, kind, name, node):
         """A description that cannot be read is kept as a problem and never fails the import."""
@@ -1217,6 +1228,7 @@ class Importer:
                     spec['scaling'] = scaling
                 if self.details is not None:
                     self.describe_item('signals', name, member)
+                    self.mark_raw('signals', name, member, detail, recorded=True)
                 target = self.manifest['signals']
             else:
                 spec = {'clients': [port.endpoint(member) for port in requesters]}
