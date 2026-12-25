@@ -391,6 +391,52 @@ class Run:
                  if value is not None and not np.isnan(value)]
         return ' and '.join(words)
 
+    def _allowed(self, column):
+        """(value tolerance, time tolerance in ms, time of a check that asks to be reached in ms) of every tick."""
+        key = 'allowed', column.index
+        if key not in self._cache:
+            result = tuple(np.zeros(self.ticks) for _ in range(3))
+            for item in self._expected.get(column.index, {}).get('checks', ()):
+                first = item['last'] if item['reach'] else item['first']
+                for series, amount in zip(result, (item['tolerance'], item['slack'] * self.tick_ms,
+                                                   (item['last'] - item['first']) * self.tick_ms * item['reach'])):
+                    part = series[first:item['last'] + 1]
+                    np.maximum(part, amount, out=part)
+            self._cache[key] = result
+        return self._cache[key]
+
+    def with_tolerance(self, column, tick, text, physical=True, unit=''):
+        """Add to an expected value in words how far and how long the actual one may differ from it."""
+        value, slack, reach = (float(series[tick]) for series in self._allowed(column))
+        if value and not physical and isinstance(column.scaling, list):
+            value *= abs(float(column.scaling[2]) / float(column.scaling[1]))
+        return (text + (f' \u00b1 {number_text(value)}' if value else '') + unit
+                + (f', \u00b1 {number_text(slack)} ms' if slack else '')
+                + (f', within {number_text(reach)} ms' if reach else ''))
+
+    def bands(self, column, physical=True):
+        """(smallest, largest) value that a tolerance accepts, NaN where there is none; None without any."""
+        value = self._allowed(column)[0]
+        if not value.any():
+            return None
+        wanted = self.expected(column, True)
+        value = np.where(value > 0, value, np.nan)
+        low, high = wanted - value, wanted + value
+        if not physical and isinstance(column.scaling, list):
+            low, high = raw_values(column.scaling, low), raw_values(column.scaling, high)
+            low, high = np.minimum(low, high), np.maximum(low, high)
+        return low, high
+
+    def time_windows(self, column):
+        """The spans in ms in which an expected value may come true, in the order of time."""
+        result = []
+        for item in self._expected.get(column.index, {}).get('checks', ()):
+            first, last = (item['first'], item['last']) if item['reach'] else \
+                (max(item['first'] - item['slack'], 0), min(item['first'] + item['slack'], self.ticks - 1))
+            if last > first:
+                result.append((first * self.tick_ms, last * self.tick_ms))
+        return sorted(result)
+
     def tolerance(self, column):
         item = self._expected.get(column.index)
         return None if item is None else item['tolerance']

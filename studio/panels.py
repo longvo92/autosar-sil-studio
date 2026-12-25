@@ -71,12 +71,13 @@ class MismatchPanel(QWidget):
                 actual += f' {sample.text}'
             if other is not None and column.enum and int(other) in column.enum:
                 wanted += f' {column.enum[int(other)]}'
+            unit = f'  [{column.unit}]' if column.unit else ''
+            wanted = run.with_tolerance(column, tick, wanted, unit=unit) if kind == MISMATCH else wanted + unit
             fill(self.table, row, 0, column.label, tooltip=column.name)
             fill(self.table, row, 1, kind, foreground='#b3261e' if kind == MISMATCH else '#8a5200')
             fill(self.table, row, 2, f'{run.time_ms(tick)} ms', align_right=True)
             fill(self.table, row, 3, str(count), align_right=True)
-            fill(self.table, row, 4, f'now {actual}, {label} {wanted}'
-                 + (f'  [{column.unit}]' if column.unit else ''))
+            fill(self.table, row, 4, f'now {actual}, {label} {wanted}')
         self.has_notes = bool(notes)
         if run is None:
             text = 'Run a scenario to see its differences.'

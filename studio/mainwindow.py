@@ -24,7 +24,7 @@ from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, b
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
                             home_folder, is_log_scenario, lane_ranges, lanes, milliseconds, newest_log_inputs, open_vscode,
                             project_folder, project_id, project_title, read_project, replace_file, run_arguments,
-                            run_phase, scenario_problems, settings_summary, stored, takes_warmup, texts, tick_number, time_range, valid_log_inputs,
+                            run_phase, scenario_problems, settings_summary, stored, takes_tolerances, takes_warmup, texts, tick_number, time_range, valid_log_inputs,
                             viewable, writable_folder)
 from studio.signals import SignalList
 from studio.start import OneClick, ReadyPage, StartPage
@@ -530,7 +530,11 @@ class MainWindow(QMainWindow):
         details = [f'warm-up: {settings.warmup_ms} ms' if settings.warmup_ms and not log else '',
                    f'comparison policy: {settings.policy}' if settings.policy else '',
                    *(f'compiler argument: {flag}' for flag in settings.cflags)]
-        self.ready.show_run_settings(settings_summary(settings, log), '\n'.join(filter(None, details)))
+        test = scenario is None or takes_tolerances(scenario)
+        if test:
+            details += [f'tolerance: {text}' for text in settings.tolerances]
+            details.append(f'time tolerance: {settings.time_tolerance_ms} ms' if settings.time_tolerance_ms else '')
+        self.ready.show_run_settings(settings_summary(settings, log, test), '\n'.join(filter(None, details)))
 
     # -- messages ---------------------------------------------------------------------
 
@@ -642,7 +646,8 @@ class MainWindow(QMainWindow):
 
         warmup = text('warmup')
         self.run_settings = RunSettings(warmup if milliseconds(warmup) else '', text('policy'),
-                                        stored(value('cflags'), [], texts))
+                                        stored(value('cflags'), [], texts), stored(value('tolerances'), [], texts),
+                                        text('time_tolerance') if milliseconds(text('time_tolerance')) else '')
         self.baseline_folder = text('baseline')
         self.comparing = value('compare') == 'yes' and bool(self.baseline_folder)
         self.baseline_folders = stored(value('baseline_folders'), [], texts)
@@ -665,7 +670,9 @@ class MainWindow(QMainWindow):
             return
         self._keep_view()
         values = {'warmup': self.run_settings.warmup_ms, 'policy': self.run_settings.policy,
-                  'cflags': json.dumps(self.run_settings.cflags), 'baseline': self.baseline_folder,
+                  'cflags': json.dumps(self.run_settings.cflags),
+                  'tolerances': json.dumps(self.run_settings.tolerances),
+                  'time_tolerance': self.run_settings.time_tolerance_ms, 'baseline': self.baseline_folder,
                   'compare': 'yes' if self.comparing else 'no',
                   'baseline_folders': json.dumps(self.baseline_folders),
                   'extra_scenarios': json.dumps(self.extra_scenarios), 'lanes': json.dumps(self.view_state['lanes']),
@@ -956,7 +963,8 @@ class MainWindow(QMainWindow):
             self.message(f'{exc}. The debug session is ready in {workspace}')
 
     def _settings_key(self):
-        return (self.run_settings.warmup_ms, self.run_settings.policy, tuple(self.run_settings.cflags))
+        return (self.run_settings.warmup_ms, self.run_settings.policy, tuple(self.run_settings.cflags),
+                tuple(self.run_settings.tolerances), self.run_settings.time_tolerance_ms)
 
     def _output(self, text):
         self.output.append_output(text)
@@ -1207,8 +1215,9 @@ class MainWindow(QMainWindow):
             sample = run.sample(column, tick)
             actual = 'has no value' if sample.physical is None else f'is {sample.text or number_text(sample.physical)}'
             limits = run.limit_text(column, tick)
-            wanted = f', expected {column.enum.get(int(sample.expected), number_text(sample.expected))}' \
-                if sample.expected is not None else f', expected {limits}' if limits else ''
+            wanted = column.enum.get(int(sample.expected), number_text(sample.expected)) \
+                if sample.expected is not None else limits
+            wanted = f', expected {run.with_tolerance(column, tick, wanted)}' if wanted else ''
             writer = f'; written by {column.writer}' if column.writer else ''
             return f'At {run.time_ms(tick)} ms {column.label} {actual}{wanted}{writer}.'
         if verdict == 'CHANGED':

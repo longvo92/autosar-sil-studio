@@ -1203,7 +1203,7 @@ class RunSettingsDialog(Dialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Settings of a run')
-        self.resize(560, 320)
+        self.resize(560, 460)
         self.warmup = QLineEdit(settings.warmup_ms)
         digits_only(self.warmup)
         self.warmup.setPlaceholderText('none')
@@ -1211,18 +1211,37 @@ class RunSettingsDialog(Dialog):
         self.policy.setPlaceholderText('exact comparison')
         self.cflags = QPlainTextEdit('\n'.join(settings.cflags))
         self.cflags.setPlaceholderText('One argument per line, for example /DTEST_MODE=1')
+        self.tolerances = QPlainTextEdit('\n'.join(settings.tolerances))
+        self.tolerances.setPlaceholderText('One signal per line, for example PP_Control_SpeedLimit=0.5')
+        self.time_tolerance = QLineEdit(settings.time_tolerance_ms)
+        digits_only(self.time_tolerance)
+        self.time_tolerance.setPlaceholderText('none')
         form = QFormLayout()
         form.addRow('Warm-up of CSV scenarios, ms', self.warmup)
         form.addRow('Comparison policy file', self.path_row(self.policy, self._browse_policy))
         form.addRow('Extra compiler arguments', self.cflags)
-        note = QLabel('A log scenario takes its warm-up from its own file.')
+        form.addRow('Tolerances of test cases', self.tolerances)
+        form.addRow('Time tolerance of test cases, ms', self.time_tolerance)
+        note = QLabel('A log scenario takes its warm-up from its own file. The tolerances are physical and hold where a '
+                      'test case gives none.')
+        note.setWordWrap(True)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(note)
         layout.addWidget(buttons)
+
+    def _accept(self):
+        from sil_testcase import parse_tolerances
+
+        try:
+            parse_tolerances(self.settings().tolerances, None)
+        except ValueError as exc:
+            self.message(str(exc).replace('--tolerance', 'Tolerances:', 1))
+            return
+        self.accept()
 
     def _browse_policy(self):
         path = self.ask_file('Comparison policy', self.policy.text(), 'JSON files (*.json);;All files (*)')
@@ -1231,7 +1250,9 @@ class RunSettingsDialog(Dialog):
 
     def settings(self):
         return RunSettings(self.warmup.text().strip(), self.policy.text().strip(),
-                           [line.strip() for line in self.cflags.toPlainText().splitlines() if line.strip()])
+                           [line.strip() for line in self.cflags.toPlainText().splitlines() if line.strip()],
+                           [line.strip() for line in self.tolerances.toPlainText().splitlines() if line.strip()],
+                           self.time_tolerance.text().strip())
 
 
 # Bold names are those of buttons and entries of the window; a test holds them and the shortcuts against it.
@@ -1276,7 +1297,8 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 <b>Next change</b> move the cursor to where the selected signal changes. <b>Fit time</b> and <b>Fit values</b>, in
 the menu of <b>Fit</b>, leave the other axis alone; the menu of a lane (right click) fixes its value range.
 <b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in the shown time.
-Thick line: expected; triangles: limits of a test case; dashed: baseline; points: logged. Red: mismatch; orange:
+Thick line: expected; thin lines beside it: tolerance; blue: time in which the value may come; triangles: limits of a
+test case; dashed: baseline; points: logged. Red: mismatch; orange:
 changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
 <b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>

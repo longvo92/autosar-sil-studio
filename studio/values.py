@@ -318,7 +318,9 @@ class AllValues(QWidget):
                     text = run.limit_text(column, tick, scope.physical)
                 if value is not None and column.enum and float(value).is_integer() and int(value) in column.enum:
                     text = f'{text} {column.enum[int(value)]}'
-                tooltip = None
+                if index == EXPECTED and text:
+                    text = run.with_tolerance(column, tick, text, scope.physical)
+                tooltip = text if index == EXPECTED else None
                 if index == LOGGED and sample.logged_ms is not None:
                     tooltip = f'{text}, last sample at {number_text(sample.logged_ms)} ms'
                 fill(self.table, row, index, text, align_right=True, tooltip=tooltip)

@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from sil_codegen import generate_code
 from sil_result import dataset_columns, unpack
 from sil_scenarios import prepare_replay
-from sil_testcase import Quantity, Reader, judge
+from sil_testcase import Quantity, Reader, judge, parse_tolerances
 from tests.test_result import read, run
 
 
@@ -81,11 +81,12 @@ class TestReading(unittest.TestCase):
         entry = next(item for item in cls.model['description']['signals'] if item['name'] == 'In_On')
         entry['enum'] = [[0, 'Off'], [1, 'On']]
 
-    def encode(self, *steps, start=START, **more):
+    def encode(self, *steps, start=START, outside=None, **more):
         path = self.folder / 'case.json'
         path.write_text(json.dumps({'steps': [*([start] if start else []), *steps], **more}), encoding='utf-8')
         out = self.folder / 'data'
-        data, = prepare_replay([path], out, self.fields, 10, model=self.model, require_expected=False)
+        data, = prepare_replay([path], out, self.fields, 10, model=self.model, require_expected=False,
+                               tolerances=outside)
         columns = {name: unpack(values, 'float32' if 'Ratio' in name else 'uint16')
                    for name, (values, _) in dataset_columns(out / 'scenario-1.bin', self.fields).items()}
         return data, columns
@@ -142,6 +143,90 @@ class TestReading(unittest.TestCase):
         text = self.problems({'time_ms': 10, 'set': {'In_Ratio': 10**400},
                               'expect': {'Out_Ratio': {'max': 10**400}, 'Out_Level': {'equals': 1, 'tolerance': -1}}})
         self.assertIn('3 problems in the test case', text)
+
+    def test_a_value_may_come_early_or_late_but_has_to_stay(self):
+        def failing(spec, *values):
+            data, _ = self.encode({'time_ms': 30, 'expect': {'Out_Level': spec}})
+            return data.checks[0].failing(values, None)
+
+        late = {'equals': 1, 'time_tolerance_ms': 20}
+        self.assertEqual(self.encode({'time_ms': 30, 'expect': {'Out_Level': late}})[0].ticks, 6)
+        for values, bad in (((0, 10, 10, 10, 10, 10), []), ((10,) * 6, []), ((0, 0, 0, 0, 0, 10), []),
+                            ((0, 0, 0, 0, 0, 0), [5]),
+                            # Touched in time, but gone again.
+                            ((0, 0, 0, 10, 10, 0), [5]),
+                            # Bouncing is allowed as long as the time for it lasts.
+                            ((0, 0, 10, 0, 10, 10), [])):
+            self.assertEqual(failing(late, *values), bad, values)
+        self.assertEqual(failing({**late, 'until_ms': 70}, 0, 0, 0, 0, 10, 10, 0, 10), [6])
+        self.assertEqual(failing({**late, 'until_ms': 70}, 0, 0, 0, 0, 0, 0, 10, 10), [5])
+        # At the start there is no time before the first tick.
+        data, _ = self.encode(start={**START, 'expect': {'Out_Level': late}})
+        self.assertEqual([data.checks[0].failing(values, None) for values in ((0, 0, 10), (0, 0, 0))], [[], [2]])
+
+    def test_the_check_before_a_change_ends_early(self):
+        old = {'equals': 8, 'until_ms': 40}
+        data, _ = self.encode({'time_ms': 10, 'expect': {'Out_Level': old, 'Out_Ratio': {'max': 9, 'until_ms': 90}}},
+                              {'time_ms': 50, 'expect': {'Out_Level': {'equals': 0, 'time_tolerance_ms': 20},
+                                                         'Out_Ratio': {'equals': 1, 'time_tolerance_ms': 20}}})
+        level, limit, change, _ = data.checks
+        # 30 ms may already hold the new value.
+        self.assertEqual((level.first, level.last, change.first, change.last), (1, 2, 5, 7))
+        # A limit for the whole run holds during a change as well.
+        self.assertEqual((limit.first, limit.last), (1, 9))
+        text = self.problems({'time_ms': 10, 'expect': {'Out_Level': {'equals': 8, 'time_tolerance_ms': 20}}},
+                             {'time_ms': 50, 'expect': {'Out_Level': {'equals': 0, 'time_tolerance_ms': 20}}})
+        self.assertIn('expect Out_Level: the time tolerances of step 2 (10 ms, 20 ms) and step 3 (50 ms, 20 ms) overlap',
+                      text)
+        # A check at one tick inside the time of the next one contradicts it.
+        self.assertIn('overlap', self.problems(
+            {'time_ms': 40, 'expect': {'Out_Level': 8}},
+            {'time_ms': 50, 'expect': {'Out_Level': {'equals': 0, 'time_tolerance_ms': 20}}}))
+
+    def test_where_a_tolerance_comes_from(self):
+        steps = ({'time_ms': 20, 'expect': {'Out_Level': 5, 'Out_Cold': 90, 'Out_Ratio': {'max': 3}}},
+                 {'time_ms': 90, 'expect': {'Out_Level': {'equals': 5, 'tolerance': 0, 'time_tolerance_ms': 0}}})
+        outside = parse_tolerances(['Out_Level=0.5', 'Out_Cold = 1'], '20')
+        file = {'tolerances': {'Out_Level': {'value': 0.2, 'time_ms': 10}}}
+
+        def found(**options):
+            data, _ = self.encode(*steps, **options)
+            return [(item.tolerance, item.slack) for item in data.checks], data
+
+        plain, data = found()
+        self.assertEqual(plain, [(0, 0)] * 4)
+        self.assertFalse([note for note in data.notes if 'tolerance' in note])
+        self.assertEqual(found(outside=outside)[0], [(0.5, 2), (1, 2), (0, 2), (0, 0)])
+        checks, data = found(outside=outside, **file)
+        self.assertEqual(checks, [(0.2, 1), (1, 2), (0, 2), (0, 0)])
+        self.assertIn('tolerance of Out_Level: value +/- 0.2 (test case); time +/- 10 ms (test case)', data.notes)
+        self.assertIn('tolerance of Out_Cold: value +/- 1 (command line); time +/- 20 ms (command line)', data.notes)
+        self.assertEqual(found(outside=outside, time_tolerance_ms=0)[0], [(0.5, 0), (1, 0), (0, 0), (0, 0)])
+        # The command line does not change the length of the run, a test case does.
+        last = {'time_ms': 20, 'expect': {'Out_Level': 5}}
+        data, _ = self.encode(last, outside=outside)
+        self.assertEqual((data.ticks, data.checks[0].last), (3, 2))
+        self.assertEqual(data.checks[0].failing((0, 0, 0), None), [2])
+        self.assertEqual(self.encode(last, time_tolerance_ms=20)[0].ticks, 5)
+        # A text and a time of its own are not touched by a default.
+        data, _ = self.encode({'time_ms': 20, 'expect': {'Out_Level': {'equals': 5, 'within_ms': 30}}}, outside=outside)
+        self.assertEqual((data.checks[0].slack, data.checks[0].last), (0, 5))
+
+    def test_wrong_tolerances(self):
+        step = {'time_ms': 20, 'expect': {'Out_Level': {'equals': 5, 'within_ms': 20, 'time_tolerance_ms': 10}}}
+        text = self.problems(step, outside=parse_tolerances(['Out_Levle=1'], '15'))
+        for part in ('--tolerance Out_Levle: unknown signal', '--time-tolerance-ms: the time tolerance 15 is not a '
+                     'multiple', 'within_ms already gives the time'):
+            self.assertIn(part, text)
+        raw = {'time_ms': 20, 'expect': {'Out_Level': {'equals': 5, 'raw': True}}}
+        self.assertIn('the tolerance of the command line is physical',
+                      self.problems(raw, outside=parse_tolerances(['Out_Level=1'], None)))
+        raw['expect']['Out_Level']['tolerance'] = 2
+        self.assertEqual(self.encode(raw)[0].checks[0].tolerance, 0.2)
+        for texts, part in ((['X'], 'write SIGNAL=VALUE'), (['X=a'], 'a is not a number'), (['X=nan'], 'not a number'),
+                            (['X=-1'], 'negative'), (['X=1', 'X=2'], 'twice')):
+            with self.assertRaisesRegex(ValueError, part):
+                parse_tolerances(texts, None)
 
     def test_raw_values(self):
         data, columns = self.encode({'time_ms': 10, 'set': {'In_Level': {'raw': 7}, 'In_Cold': {'raw': 40}},
@@ -324,6 +409,31 @@ class TestRuns(unittest.TestCase):
         self.assertEqual(saved.returncode, 0, saved.stdout)
         same = self.run_cases('plug.json', options=('--baseline', self.folder / 'base'))
         self.assertIn('UNCHANGED', same.stdout)
+
+    def test_tolerances_of_the_command_line(self):
+        spec = json.loads((self.folder / 'plug.json').read_text(encoding='utf-8'))
+        # The plug is seen after the debounce time of the component, and the limit is a little off.
+        spec['steps'][3]['expect']['PP_Control_SpeedLimit'] = 0
+        spec['steps'][1]['expect']['PP_Control_SpeedLimit'] = 50.4
+        (self.folder / 'close.json').write_text(json.dumps(spec), encoding='utf-8')
+        strict = self.run_cases('close.json')
+        self.assertEqual(strict.returncode, 1, strict.stdout)
+        junit = self.folder / 'close.xml'
+        options = ('--tolerance', 'PP_Control_SpeedLimit=0.5', '--time-tolerance-ms', '20', '--junit', junit)
+        passed = self.run_cases('close.json', options=options)
+        self.assertEqual(passed.returncode, 0, passed.stdout)
+        # Whoever reads the report sees that it passed with a tolerance, and whose.
+        for text in (passed.stdout, junit.read_text(encoding='utf-8')):
+            self.assertIn('value +/- 0.5 (command line)', text)
+            self.assertIn('value +/- 0.1 (step 5)', text)
+            self.assertIn('time +/- 20 ms (command line)', text)
+        narrow = self.run_cases('close.json', options=('--tolerance', 'PP_Control_SpeedLimit=0.3',
+                                                       '--time-tolerance-ms', '20'))
+        self.assertIn('is 50, expected 50.4 +/- 0.3, time +/- 20 ms', narrow.stdout)
+        (self.folder / 'inputs.csv').write_text('time_ms,set.RP_Vehicle_Speed,out.RP_Nv_ReadLimit.Limit,'
+                                                'out.RP_IoHwAb_DIO_Get.Level\n0,1,1,0\n', encoding='utf-8')
+        refused = self.run_cases('inputs.csv', options=('--time-tolerance-ms', '20'))
+        self.assertIn('apply to test cases', refused.stdout)
 
     def test_junit_names_the_reason_of_the_comparison(self):
         """The test case passes and says so first; what decides is the comparison after it."""
