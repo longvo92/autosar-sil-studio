@@ -3092,7 +3092,17 @@ class TestDialogs(WindowCase):
 
         settings = RunSettingsDialog(RunSettings('10', 'p.json', ['/DA=1', '/DB=2'], ['A=1'], '20'), window).settings()
         self.assertEqual(settings.arguments(),
-                         ['--warmup-ms', '10', '--policy', 'p.json', '--cflag=/DA=1', '--cflag=/DB=2'])
+                         ['--warmup-ms', '10', '--policy', 'p.json', '--cflag=/DA=1', '--cflag=/DB=2',
+                          '--tolerance=A=1', '--time-tolerance-ms', '20'])
+        # A line that the engine cannot read keeps the dialog open.
+        dialog = RunSettingsDialog(RunSettings(tolerances=['Speed 0.5']), window)
+        dialog.message = lambda text: self.messages.append(text)
+        dialog._accept()
+        self.assertIn('write SIGNAL=VALUE', self.messages.pop())
+        self.assertEqual(dialog.result(), 0)
+        dialog.tolerances.setPlainText('Speed=0.5')
+        dialog._accept()
+        self.assertEqual(dialog.result(), 1)
         self.assertTrue(HelpDialog(window).windowTitle())
 
 
