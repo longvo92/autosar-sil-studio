@@ -412,7 +412,7 @@ class TestSession(unittest.TestCase):
         self.root = Path(temp.name).resolve()
 
     def test_scenarios_of_a_project(self):
-        from studio.session import find_scenarios, read_project
+        from studio.session import find_scenarios, is_log_scenario, is_test_case, read_project
 
         codegen = self.root / 'code gen'
         codegen.mkdir()
@@ -426,6 +426,19 @@ class TestSession(unittest.TestCase):
         data = read_project(self.root / 'project.json')
         found = find_scenarios(self.root / 'project.json', data)
         self.assertEqual([path.name for path in found], ['base.csv', 'drive.json', 'Sample_scenario.csv'])
+        # A test case that was made from a log is long, unlike every other scenario.
+        from sil_testcase import case_text
+
+        steps = [{'time_ms': 10 * tick, 'set': {'Signal': tick}} for tick in range(4000)]
+        (self.root / 'long.json').write_text(case_text({'description': 'x', 'steps': steps}), encoding='utf-8')
+        (self.root / 'other-long.json').write_text(json.dumps({'steps': list(range(40000))}), encoding='utf-8')
+        self.assertGreater((self.root / 'long.json').stat().st_size, 100_000)
+        self.assertEqual([path.name for path in find_scenarios(self.root / 'project.json', {})
+                          if 'long' in path.name], ['long.json'])
+        self.assertTrue(is_test_case(self.root / 'long.json'))
+        # What a file is follows its content.
+        (self.root / 'long.json').write_text('{"log": "d.blf"}', encoding='utf-8')
+        self.assertEqual((is_test_case(self.root / 'long.json'), is_log_scenario(self.root / 'long.json')), (False, True))
         with self.assertRaisesRegex(ValueError, 'is not a project file'):
             read_project(self.root / 'other.json')
         (self.root / 'broken.json').write_text('{', encoding='utf-8')
