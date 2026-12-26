@@ -272,13 +272,16 @@ class SuitePanel(QWidget):
         self.filter()
 
     def filter(self):
-        words = self.search.text().casefold().split()
+        # A hidden field filters nothing: nobody could see why, or change it.
+        shown = not self.search.isHidden()
+        words = self.search.text().casefold().split() if shown else ()
+        only_bad = shown and self.only_bad.isChecked()
         for name, item in self.items.items():
             test = self.tests.get(name) or self.files[name]
             result = test.result or {}
             text = ' '.join([name, result.get('description', ''), result.get('requirement', ''),
                              *(mark['name'] for mark in result.get('marks', ()))]).casefold()
-            item.setHidden(self.search.isVisibleTo(self) and self.only_bad.isChecked() and test.good or not all(word in text for word in words))
+            item.setHidden(only_bad and test.good or not all(word in text for word in words))
         if self.others is not None:
             self.others.setHidden(all(self.items[name].isHidden() for name in self.files))
         for key, folder in self.folders.items():
@@ -341,7 +344,8 @@ class SuiteController(QObject):
             if not quiet:
                 self.window.message(str(exc))
             return False
-        self.close()
+        if not self.close():
+            return False
         self.folder, self.tests = folder, tests
         self.panel.title.set_text(str(folder))
         self.set_files(self.window.scenario_paths)
@@ -350,7 +354,11 @@ class SuiteController(QObject):
         return True
 
     def close(self):
-        """Leave the folder; the scenarios of the project stay in the list."""
+        """Leave the folder; the scenarios of the project stay in the list. Whether the user let the test case go that is
+        edited, if it is one of the folder."""
+        editor = self.window.case_editor
+        if editor is not None and self.test_of(editor.path) is not None and not self.window._close_editor():
+            return False
         self.folder, self.tests, self.report, self.views = None, {}, None, {}
         if self.window.scenario() is not None and self.window.scenario() not in self.window.scenario_paths:
             # A test of the folder; without a result on the screen the window goes back to a scenario of the project.
@@ -360,6 +368,7 @@ class SuiteController(QObject):
             self.set_files(self.window.scenario_paths)
         self.window.enable()
         self.remove_results()
+        return True
 
     def forget(self):
         """Drop everything that belongs to the open project."""
@@ -574,6 +583,7 @@ class SuiteController(QObject):
         """Show the result of a test, at a signal that differs if one is given."""
         window, test = self.window, self.tests.get(name) or self.files.get(name)
         if test is None or window.engine.running and not self.active:
+            self.mark(window.scenario())
             return
         if self.active:
             if test.result is None:

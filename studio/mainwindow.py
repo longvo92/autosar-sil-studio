@@ -993,7 +993,7 @@ class MainWindow(QMainWindow):
         self._update_ready()
 
     def run(self, save_baseline=None):
-        if self.engine.running or self.project is None or self.scenario() is None:
+        if self.engine.running or self.project is None or not self.save_edited() or self.scenario() is None:
             return False
         scenario = self.scenario()
         if save_baseline is None and self._baseline_is_missing():
@@ -1182,6 +1182,8 @@ class MainWindow(QMainWindow):
                 self.show_error(pending['scenario'], problem)
             elif 'save' in pending and run.verdict == 'FAIL' and 'saved' not in pending:
                 self.message('No baseline was saved, because the run failed: it would hold the fault.')
+        # A test that was clicked meanwhile was not selected.
+        self.suite.mark(self.scenario())
         self.enable()
         self.run_finished.emit()
 
@@ -1582,6 +1584,9 @@ class MainWindow(QMainWindow):
     def _cursor_changed(self):
         if self.scope.run_data is None:
             return
+        if self.scope.band and self.scope.isAncestorOf(QApplication.focusWidget()):
+            # The user moves the cursor in the drawing; the table goes along.
+            self.case_editor.show_time(self.scope.run_data.time_ms(self.scope.cursor))
         self.inspector.refresh()
         self.connections.refresh(self.scope.cursor, self.scope.physical)
 
@@ -1724,6 +1729,8 @@ class MainWindow(QMainWindow):
         """Compare runs with the baseline in a folder and run with that choice, or with nothing for None."""
         if self.engine.running or self.project is None:
             return False
+        if folder is not None and not self.save_edited():
+            return False
         self.comparing = folder is not None
         if folder is not None:
             self.baseline_folder = str(folder)
@@ -1736,7 +1743,7 @@ class MainWindow(QMainWindow):
         return self.run()
 
     def choose_baseline(self):
-        if self.project is None or self.scenario() is None:
+        if self.project is None or self.engine.running or not self.save_edited() or self.scenario() is None:
             return False
         folder = self.ask_folder('Folder with the baseline to compare with',
                                  self.baseline_folder or str(self.project.parent))
@@ -1749,7 +1756,7 @@ class MainWindow(QMainWindow):
 
     def save_baseline(self):
         """Run again and record the outputs as the baseline of the scenario, next to the project if possible."""
-        if self.engine.running or self.project is None or self.scenario() is None:
+        if self.engine.running or self.project is None or not self.save_edited() or self.scenario() is None:
             return False
         scenario = self.scenario()
         self.check_outdated()
@@ -1842,7 +1849,7 @@ class MainWindow(QMainWindow):
                                'Test cases (*.json)')
         if not chosen:
             return False
-        target = Path(chosen)
+        target = Path(chosen).resolve()
         if target.suffix.lower() != '.json':
             target = target.with_name(f'{target.name}.json')
         if target.exists():
@@ -1918,7 +1925,18 @@ class MainWindow(QMainWindow):
     def leave_editor(self, path):
         """Before another scenario is shown: close the test case that is edited; whether the user let it."""
         editor = self.case_editor
-        return editor is None or editor.path is not None and editor.path == Path(path) or self._close_editor()
+        same = editor is not None and editor.path is not None and editor.path.resolve() == Path(path).resolve()
+        return same or self._close_editor()
+
+    def save_edited(self):
+        """Before a run or a baseline: they take the test case as it is shown; whether it could be saved."""
+        if not self.editing:
+            return True
+        if not self.case_editor.ready_to_run():
+            return False
+        if self.scenario() != self.case_editor.path:
+            self.add_scenario(self.case_editor.path)
+        return True
 
     def _editor_closed(self):
         editor, self.case_editor = self.case_editor, None
@@ -1947,7 +1965,7 @@ class MainWindow(QMainWindow):
             return
         start, end, time = place
         self.scope.set_band(start, run.duration_ms if end is None else end)
-        if look:
+        if look and not self.scope.isAncestorOf(QApplication.focusWidget()):
             self.scope.set_cursor(run.tick_at(time))
 
     def _run_pressed(self):

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import random
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from sil_codegen import generate_code
 from sil_testcase import Names, Quantity, find_problems
 from studio.testcase import EXPECT, SET, CaseDocument, format_cell, parse_cell, with_value
-from tests.test_studio_window import HAVE_QT, WindowCase, settle, wait
+from tests.test_studio_window import HAVE_QT, WindowCase, settle, wait, wait_until
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -301,7 +302,84 @@ class TestEditor(WindowCase):
         settle()
         self.assertEqual((window.scenario(), window.case_editor, window.scope.band), (other, None, None))
         self.assertTrue(window.signal_dock.isVisible() and window.inspector_dock.isVisible())
-        self.assertGreater(window.inspector_dock.width(), 300)
+        # The docks slide to their size.
+        wait_until(lambda: window.inspector_dock.width() > 300, 10)
+
+    def test_every_way_to_run_takes_the_test_case_as_it_is_shown(self):
+        window, editor = self.editor('ways')
+        path, folder = editor.path, editor.path.parent
+
+        def on_disk():
+            return json.loads(path.read_text(encoding='utf-8'))['description']
+
+        editor.save_and_run()
+        wait(window.run_finished)
+        for text, action in (('again', lambda: window.verdict.action_button.click()), ('record', window.save_baseline),
+                             ('compare', lambda: window.compare_with(folder / 'baselines'))):
+            editor.document.set_head('description', text)
+            editor._show_state()
+            self.assert_state(window, 'OUTDATED')
+            action()
+            self.assertTrue(window.engine.running, text)
+            self.assertEqual(on_disk(), text)
+            wait(window.run_finished)
+            settle()
+            self.assertNotEqual(window.verdict.state, 'OUTDATED', text)
+        # What cannot run is no baseline either, and the file on the disk is not taken in its place.
+        self.put(editor, 0, SET, SPEED, 'fast')
+        for action in (window.save_baseline, window.run, lambda: window.compare_with(folder / 'baselines')):
+            self.assertFalse(action())
+            self.assertIn('cannot run yet', self.messages.pop())
+        self.assertEqual(on_disk(), 'compare')
+
+    def test_the_cursor_of_the_drawing_goes_to_the_step(self):
+        window, editor = self.editor('follow')
+        editor.save_and_run()
+        wait(window.run_finished)
+        settle()
+        editor.show_cell(1, SET, SPEED)
+        window.activateWindow()
+        window.scope.view.setFocus()
+        settle()
+        window.scope.set_cursor(55)
+        index = editor.view.currentIndex()
+        self.assertEqual((index.row(), editor.table.columns[index.column()]), (3, (SET, SPEED)))
+        self.assertEqual((window.scope.cursor, window.scope.band), (55, (500, 700)))
+
+    def test_leaving_the_folder_of_the_test_case(self):
+        window, editor = self.editor('leave')
+        folder = window.project.parent / 'cases'
+        folder.mkdir()
+        test = folder / 'one.json'
+        shutil.copy(editor.path, test)
+        window._close_editor()
+        self.assertTrue(window.suite.open(folder))
+        window.suite.show('one.json')
+        window.edit_test_case()
+        editor = window.case_editor
+        editor.ask_to_save = lambda: 'cancel'
+        wait(editor.loaded)
+        self.put(editor, 0, SET, SPEED, '40')
+        window.act_suite_close.trigger()
+        self.assertFalse(window.suite.open(window.project.parent))
+        self.assertEqual((window.suite.folder, window.scenario(), window.case_editor), (folder, test, editor))
+        editor.ask_to_save = lambda: 'discard'
+        # A search that nobody can see any more hides nothing.
+        window.suite.panel.search.setText('one.json')
+        window.act_suite_close.trigger()
+        self.assertIsNone(window.case_editor)
+        self.assertFalse([item.text(0) for item in window.suite.panel.items.values() if item.isHidden()])
+
+    @unittest.skipUnless(os.name == 'nt', 'A junction of Windows')
+    def test_a_file_saved_through_another_name_of_its_folder(self):
+        window, editor = self.editor('alias')
+        folder = window.project.parent
+        link = folder.with_name('alias link')
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(folder)], check=True, capture_output=True)
+        editor.ask_save = lambda *_: str(link / 'other.json')
+        self.assertTrue(editor.save_as())
+        self.assertIs(window.case_editor, editor)
+        self.assertEqual((editor.path, window.scenario()), (folder / 'other.json', folder / 'other.json'))
 
     def test_a_new_test_case(self):
         window, editor = self.editor('new', None)
@@ -572,7 +650,10 @@ class TestEditor(WindowCase):
         editor.save_and_run()
         self.assertIn('changed outside this window', self.messages.pop())
         self.assertFalse(window.engine.running)
-        window.run()
+        self.assertFalse(window.run())
+        self.assertIn('changed outside this window', self.messages.pop())
+        with patch.object(window, 'save_edited', lambda: True):
+            window.run()
         wait(window.run_finished)
         settle()
         self.assertFalse(ready())

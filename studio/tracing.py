@@ -9,7 +9,7 @@ import numpy as np
 
 from studio import theme
 from studio.model import CHANGE, decimate, spans
-from studio.trace import CLEAN, GIVEN, LOOP, OPEN, PASSED, SEEN, STARTS
+from studio.trace import CLEAN, GIVEN, LATE, LOOP, OPEN, PASSED, SEEN, STARTS
 from studio.values import converted, enum_text
 
 
@@ -20,7 +20,7 @@ HEAD, ROW, FLAG_ROW, PAD = 26, 62, 42, 8
 RAIL = 22
 # state: (words, tone)
 WORDS = {STARTS: ('Starts here', 'bad'), SEEN: ('First seen here', 'bad'), LOOP: ('Part of a loop', 'bad'),
-         PASSED: ('Got a wrong value', 'bad'), CLEAN: ('Matches so far', 'ok'), OPEN: ('Not compared', 'warn'),
+         PASSED: ('Got a wrong value', 'bad'), CLEAN: ('Matches so far', 'ok'), OPEN: ('Not compared', 'warn'), LATE: ('Differs later', 'change'),
          GIVEN: ('Set by the scenario', 'soft')}
 
 
@@ -148,7 +148,7 @@ class Board(QWidget):
         painter.setPen(theme.qcolor('line'))
         painter.drawLine(QPointF(0, rectangle.bottom()), QPointF(self.width(), rectangle.bottom()))
         above = 'line' if stage.state != PASSED else 'bad'
-        below = 'bad' if stage.tick is not None else 'line'
+        below = 'bad' if stage.state in (STARTS, SEEN, LOOP, PASSED) else 'line'
         if not first:
             painter.setPen(QPen(theme.qcolor(above), 3))
             painter.drawLine(QPointF(RAIL, rectangle.top()), QPointF(RAIL, middle))

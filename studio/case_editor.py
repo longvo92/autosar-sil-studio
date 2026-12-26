@@ -936,6 +936,13 @@ class CaseEditor(Dialog):
         later = next((step.time for step in steps[row + 1:] if step.time > start), None)
         return start, later, self.failed_ms.get(cell, start)
 
+    def show_time(self, ms):
+        """Go to the step that holds at a time, in the same column."""
+        steps, current = self.document.steps, self.view.currentIndex()
+        row = max((row for row in self.table.rows if steps[row].time <= ms), default=None)
+        if row is not None and (not current.isValid() or self.table.rows[current.row()] != row):
+            self.view.setCurrentIndex(self.table.index(list(self.table.rows).index(row), max(current.column(), 0)))
+
     def next_problem(self):
         """Go to the next marked cell after the current one, also if its column is not shown."""
         self._commit()
@@ -1116,7 +1123,8 @@ class CaseEditor(Dialog):
         if path.exists():
             self.message(f'{path.name} exists already; choose another name.')
             return False
-        return self._write(path)
+        # As the list of scenarios names it, so that both mean the same file.
+        return self._write(path.resolve())
 
     def _write(self, path):
         data = self.document.dumps().encode('utf-8')
@@ -1132,14 +1140,18 @@ class CaseEditor(Dialog):
         return True
 
     def save_and_run(self):
+        if self.ready_to_run():
+            self.run_requested.emit(self.path)
+
+    def ready_to_run(self):
+        """Save the test case if it has changes; whether the file is what is shown and can run."""
         self._commit()
         self.check()
         if self.table.problems or self.general:
             self.next_problem()
             self.message('This test case cannot run yet. ' + self.status.text())
-            return
-        if self.save():
-            self.run_requested.emit(self.path)
+            return False
+        return self.save()
 
     def ask_to_save(self):
         """'save', 'discard' or 'cancel'."""

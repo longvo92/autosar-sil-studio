@@ -1,5 +1,6 @@
 """Where a difference begins, on hand-made results: what is compared, what is not, loops, servers and the order."""
 from pathlib import Path
+import random
 import tempfile
 import unittest
 
@@ -87,7 +88,7 @@ class TestTrace(unittest.TestCase):
 
     def test_a_later_wrong_input_is_not_the_reason(self):
         trace = self.trace('C', 'abc', CHAIN, {'B': 5, 'C': 3})
-        self.assertEqual(self.states(trace), [('b', 'clean'), ('c', 'starts')])
+        self.assertEqual(self.states(trace), [('b', 'late'), ('c', 'starts')])
 
     def test_what_was_not_compared_is_never_called_good(self):
         trace = self.trace('C', 'abc', CHAIN, {'C': 3}, compared={'C'})
@@ -100,7 +101,7 @@ class TestTrace(unittest.TestCase):
     def test_the_order_of_a_tick_decides_whether_a_value_arrived(self):
         # c runs before b, so what b writes in tick 3 reaches c in tick 4.
         trace = self.trace('C', 'abc', CHAIN, {'B': 3, 'C': 3}, order='acb')
-        self.assertEqual(trace.stage_of('c').state, 'starts')
+        self.assertEqual(self.states(trace), [('b', 'late'), ('c', 'starts')])
         trace = self.trace('C', 'abc', CHAIN, {'B': 3, 'C': 4}, order='acb')
         self.assertEqual((trace.stage_of('b').state, trace.stage_of('c').state), ('starts', 'passed'))
 
@@ -114,11 +115,46 @@ class TestTrace(unittest.TestCase):
         # Another start on the way hides no loop.
         trace = self.trace('D', 'abcd', loop, {'A': 2, 'B': 2, 'C': 1, 'D': 4}, order='ababcd')
         self.assertEqual((trace.stage_of('a').state, trace.stage_of('c').state), ('loop', 'starts'))
+        # What nobody compared may be the reason of a loop.
+        fed = (('A', 'a', ['b']), ('B', 'b', ['a']), ('C', 'c', ['a']))
+        trace = self.trace('B', 'abc', fed, {'A': 2, 'B': 2}, order='cabab', compared={'A', 'B'})
+        self.assertEqual(trace.stage_of('c').state, 'open')
+        self.assertIn('not compared: C', trace.sentence())
         # A loop with a reason from outside is not the start.
         loop = (('A', 'a', ['b']), ('B', 'b', ['a']), ('C', 'c', ['a']))
         trace = self.trace('B', 'abc', loop, {'A': 2, 'B': 2, 'C': 1}, order='cabab')
         self.assertEqual(self.states(trace)[0], ('c', 'starts'))
         self.assertEqual({trace.stage_of('a').state, trace.stage_of('b').state}, {'passed'})
+
+    def test_each_output_has_its_own_reason(self):
+        signals = (('Z', 'a', ['b']), ('X', 'b', []), ('Y', 'b', []))
+        # X is a fault of b; Y differs only after a wrong input, but b was wrong before as well.
+        trace = self.trace('Y', 'ab', signals, {'X': 1, 'Z': 5, 'Y': 6})
+        self.assertEqual(self.states(trace), [('a', 'starts'), ('b', 'starts')])
+        self.assertIn('begin in 2 components on this way: b at 10 ms, a at 50 ms', trace.sentence())
+        trace = self.trace('X', 'ab', signals, {'X': 1, 'Z': 5, 'Y': 6})
+        self.assertEqual(self.states(trace), [('a', 'late'), ('b', 'starts')])
+        # A later fault of the same component is no reason.
+        trace = self.trace('Y', 'ab', signals, {'X': 8, 'Z': 5, 'Y': 6})
+        self.assertEqual(self.states(trace), [('a', 'starts'), ('b', 'passed')])
+
+    def test_no_component_that_differs_is_called_matching(self):
+        signals = (('S', 's', ['a', 'b']), ('A', 'a', ['b']), ('B', 'b', []))
+        generator = random.Random(4)
+        for _ in range(60):
+            wrong = {name: generator.randrange(TICKS) for name in 'SAB' if generator.random() < 0.7}
+            compared = {name for name in 'SAB' if name in wrong or generator.random() < 0.6}
+            order = ''.join(generator.sample('sab', 3))
+            for target in wrong:
+                trace = self.trace(target, 'sab', signals, wrong, compared=compared, order=order)
+                self.assertTrue(trace.origins)
+                for stage in trace.stages:
+                    if stage.state == 'clean':
+                        self.assertFalse([c.name for c in stage.columns if c.name in wrong or c.name not in compared])
+                    if stage.state == 'starts':
+                        given = {'s': '', 'a': 'S', 'b': 'SA'}[stage.instance]
+                        self.assertTrue(all(name in compared for name in given), (wrong, compared, order))
+                        self.assertFalse([name for name in given if wrong.get(name, TICKS) < stage.tick])
 
     def test_against_a_baseline(self):
         trace = self.trace('C', 'abc', CHAIN, {'B': 3, 'C': 3}, against='baseline')

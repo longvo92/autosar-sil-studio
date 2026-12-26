@@ -1305,6 +1305,14 @@ class TestScreens(WindowCase):
         self.run_scenario(window, 'good.csv')
         self.assert_state(window, 'PASS')
         self.assertEqual(rows(), {'good.csv': 'PASS', 'open.csv': '', 'wrong.csv': 'FAIL'})
+        # A click during a run selects nothing, and the list does not pretend that it did.
+        window.run()
+        panel.tree.setCurrentItem(panel.items[str(window.project.parent / 'open.csv')])
+        self.assertEqual(stopped(), ('good.csv', 'good.csv'))
+        window.act_stop.trigger()
+        wait(window.run_finished)
+        self.assertEqual(stopped(), ('good.csv', 'good.csv'))
+        self.run_scenario(window)
         # An earlier result is a click away, and one without a result does not look like the shown one.
         wrong = panel.items[str(window.project.parent / 'wrong.csv')]
         panel.tree.setCurrentItem(wrong)
