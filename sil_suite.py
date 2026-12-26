@@ -143,7 +143,7 @@ class Suite:
                   'verdict': 'ERROR', 'expected': 'ERROR', 'baseline': None, 'lines': [], 'notes': [],
                   'sha256': digest_of(path), 'files': {},
                   'duration_ms': None, 'checks': None, 'failed_checks': None, 'seconds': 0}
-        self.saved = {'result': None, 'marks': []}
+        self.saved = {'result': None, 'marks': [], 'files_used': self.used({path: result['sha256']})}
         start = time.perf_counter()
         try:
             check(not problem, problem)
@@ -161,6 +161,7 @@ class Suite:
                              tolerances=options['tolerances'])
         # The bytes that were read decide what was tested, not those of a moment before.
         result['sha256'] = data.hashes[path]
+        self.saved['files_used'] = self.used(data.hashes)
         # A log, a DBC or a mapping decides the inputs as well.
         result['files'] = {file.name: digest for file, digest in sorted(data.hashes.items()) if file != path}
         if options['warmup'] and not data.log and data.checks is None:
@@ -170,6 +171,8 @@ class Suite:
         result['notes'] = [*assumption_lines(self.state.get('assumptions', []), data.columns), *data.notes,
                            *([f'warm-up: ticks before {data.warmup} ms are not judged'] if data.warmup else [])]
         baselines, missing = self.baselines(result['name'], path)
+        if baselines is not None and baselines.loaded is not None:
+            self.saved['files_used'] = self.used({**data.hashes, **baselines.hashes})
         result['notes'] += self.policy_notes(data, baselines is not None and baselines.loaded is not None)
         command = [executable, dataset.name, '--quiet', *(['--warmup', str(data.warmup)] if data.warmup else []),
                    *(['--record', record.name] if baselines or data.checks or options['results'] else [])]
@@ -206,6 +209,11 @@ class Suite:
                     raise
         result.update(verdict=outcome.verdict, expected=outcome.expected, baseline=outcome.compared, lines=lines)
 
+    def used(self, hashes):
+        """The files that decide the result of a test beside those of the program, with their digests."""
+        folder = Path(self.state['project']).parent
+        return [{'path': relative(path, folder), 'sha256': digest} for path, digest in sorted(hashes.items())]
+
     def save(self, path, record, outcome, data, notes, dataset, lines, baselines):
         """Write the values of one test for the Studio, as --save-result does for a scenario."""
         folder = self.options['results']
@@ -214,7 +222,7 @@ class Suite:
         writer = ResultWriter(target, self.state, self.work, path, self.hashed)
         writer.sources = self.sources
         writer.process(record, outcome, data, notes, dataset, lines, baselines)
-        self.saved = {'result': target.name, 'marks': writer.marks}
+        self.saved.update(result=target.name, marks=writer.marks)
 
     def baselines(self, name, path):
         """Return (the baseline files of one test or None, what to say about a missing one)."""

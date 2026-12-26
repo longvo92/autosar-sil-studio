@@ -513,9 +513,10 @@ def baseline_file(folder, scenario):
     return Path(folder) / f'{Path(scenario).stem}{BASELINE_SUFFIX}'
 
 
-def find_baselines(project, scenario, used=()):
+def find_baselines(project, scenario, used=(), below=''):
     """The folders that hold a baseline of a scenario: the folder next to the project, its own subfolders, and the
-    folders used before. No tree is walked deeper than that."""
+    folders used before. No tree is walked deeper than that. below is the folder of a test inside its suite, which the
+    baselines of a suite repeat."""
     base = default_baseline_folder(project)
     folders = [base]
     if base.is_dir():
@@ -525,7 +526,7 @@ def find_baselines(project, scenario, used=()):
             raise ValueError(f'Cannot read {base}: {exc}') from exc
     folders += [Path(folder) for folder in used]
     unique = {os.path.normcase(os.path.abspath(folder)): Path(os.path.abspath(folder)) for folder in folders}
-    return [folder for folder in unique.values() if baseline_file(folder, scenario).is_file()]
+    return [folder for folder in unique.values() if baseline_file(folder / below, scenario).is_file()]
 
 
 def writable_folder(folder):

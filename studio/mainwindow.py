@@ -116,6 +116,8 @@ class MainWindow(QMainWindow):
         self.error = None
         # Whether runs compare with a baseline, the folder of it, and the folders that were used in this project.
         self.comparing, self.baseline_folders = False, []
+        # The scenario that the kept lanes, time range and cursor were chosen for.
+        self.view_owner = None
         # A test of the suite that is in the list of scenarios while it is selected.
         self._suite_scenario = ''
         # What the button of the verdict bar does.
@@ -541,12 +543,15 @@ class MainWindow(QMainWindow):
     def _baseline_is_missing(self):
         """The comparison is on and its folder has nothing for the selected scenario."""
         return bool(self.comparing and self.scenario() is not None
-                    and not baseline_file(self._compared_folder(), self.scenario()).is_file())
+                    and not self._baseline_file(self.baseline_folder, self.scenario()).is_file())
 
-    def _compared_folder(self):
-        """Where the baseline of the selected scenario is; a suite keeps those of a subfolder in one of that name."""
-        test = self.suite.test_of(self.scenario())
-        return str(Path(self.baseline_folder, test.name).parent) if test else self.baseline_folder
+    def _below(self, scenario):
+        """The folder of a test inside its suite, which the baselines of a suite repeat; '' for any other scenario."""
+        test = self.suite.test_of(scenario)
+        return str(Path(test.name).parent) if test else ''
+
+    def _baseline_file(self, folder, scenario):
+        return baseline_file(Path(folder, self._below(scenario)), scenario)
 
     def _show_comparison(self):
         """The choice of Compare with, as the text of its button in the toolbar."""
@@ -972,12 +977,13 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.message(f'Cannot prepare the run in {folder}: {exc}')
             return False
-        baseline = self._compared_folder() if self.comparing and not save_baseline else None
+        below = self._below(scenario)
+        baseline = Path(self.baseline_folder, below) if self.comparing and not save_baseline else None
         arguments = run_arguments(self.project, scenario, result, self.run_settings, baseline=baseline,
-                                  save_baseline=save_baseline)
+                                  save_baseline=save_baseline and Path(save_baseline, below))
         pending = {'scenario': scenario, 'result': result, 'settings': self.settings_key()}
         if save_baseline:
-            pending['save'] = baseline_file(save_baseline, scenario)
+            pending['save'], pending['save_folder'] = self._baseline_file(save_baseline, scenario), Path(save_baseline)
         self.start_engine(arguments, pending)
         return True
 
@@ -1076,8 +1082,8 @@ class MainWindow(QMainWindow):
         saved = pending.get('save')
         if saved is not None and saved.is_file():
             # Saving compares with nothing; the folder is offered for the next comparison.
-            self.baseline_folder, self.comparing = str(saved.parent), False
-            self._remember_folder(saved.parent)
+            self.baseline_folder, self.comparing = str(pending['save_folder']), False
+            self._remember_folder(pending['save_folder'])
             self.save_state()
             pending['saved'] = saved
         if 'debug' in pending:
@@ -1366,7 +1372,7 @@ class MainWindow(QMainWindow):
         self._keep_view()
         self._differences, self._position = run.differences(), 0
         self.run_data, self.error = run, None
-        self.run_context = context
+        self.run_context, self.view_owner = context, context['scenario']
         self.watch = InputWatch(self.project, run.metadata['inputs'])
         lanes = self.view_state['lanes']
         known = lanes and any(key in run.by_key for lane in lanes for key in lane)
@@ -1481,7 +1487,8 @@ class MainWindow(QMainWindow):
         if run.verdict != 'NOT CHECKED' or run.baseline_info:
             return None
         try:
-            found = find_baselines(self.project, self.run_context['scenario'], self.baseline_folders)
+            found = find_baselines(self.project, self.run_context['scenario'], self.baseline_folders,
+                                   self._below(self.run_context['scenario']))
         except ValueError as exc:
             self.output.append_output(f'\nERROR: {exc}\n')
             return None
@@ -1509,7 +1516,7 @@ class MainWindow(QMainWindow):
             tip = f'{saved}\n{sentence}'
         self._set_state(run.verdict, name, sentence, self._next_step(run, offered), run.assumptions, tip)
 
-    def _refresh_verdict(self):
+    def refresh_verdict(self):
         """Offer what fits now, after the choice of Compare with changed."""
         if self.run_data is not None and not self.engine.running:
             self._show_verdict()
@@ -1653,7 +1660,7 @@ class MainWindow(QMainWindow):
         found, problem = [], None
         if scenario is not None:
             try:
-                found = find_baselines(self.project, scenario, self.baseline_folders)
+                found = find_baselines(self.project, scenario, self.baseline_folders, self._below(scenario))
             except ValueError as exc:
                 problem = str(exc)
         chosen = Path(self.baseline_folder).resolve() if self.comparing else None
@@ -1686,7 +1693,7 @@ class MainWindow(QMainWindow):
         self.save_state()
         self.enable()
         if folder is None:
-            self._refresh_verdict()
+            self.refresh_verdict()
             return True
         return self.run()
 
@@ -1697,7 +1704,7 @@ class MainWindow(QMainWindow):
                                  self.baseline_folder or str(self.project.parent))
         if not folder:
             return False
-        if not baseline_file(folder, self.scenario()).is_file():
+        if not self._baseline_file(folder, self.scenario()).is_file():
             self.message(f'{folder} holds no baseline of {self.scenario().name}.')
             return False
         return self.compare_with(folder)
@@ -1716,7 +1723,7 @@ class MainWindow(QMainWindow):
             return False
         folder = default_baseline_folder(self.project)
         while True:
-            if baseline_file(folder, scenario).exists():
+            if self._baseline_file(folder, scenario).exists():
                 why = f'{baseline_file(folder, scenario).name} is there already and is never replaced'
             elif not writable_folder(folder):
                 why = f'nothing can be written to {folder}'

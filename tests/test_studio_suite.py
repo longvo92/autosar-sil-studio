@@ -1,5 +1,6 @@
 """The list of tests in the window: real runs of a folder, each result opened, debugged, repaired and run again."""
 import json
+import os
 import unittest
 from unittest.mock import patch
 
@@ -76,11 +77,12 @@ class TestSuiteWindow(WindowCase):
         window.scope.set_cursor(0)
         self.pick(window, twice)
         self.assertEqual((window.inspector.column.name, window.scope.cursor), ('Out_Twice', 10))
-        with patch('studio.mainwindow.find_vscode', return_value='code'), \
-                patch('studio.mainwindow.open_vscode') as opened:
-            window.act_debug.trigger()
-            wait(window.run_finished)
-        opened.assert_called_once()
+        if os.name == 'nt':
+            with patch('studio.mainwindow.find_vscode', return_value='code'), \
+                    patch('studio.mainwindow.open_vscode') as opened:
+                window.act_debug.trigger()
+                wait(window.run_finished)
+            opened.assert_called_once()
         self.assert_state(window, 'FAIL')
         self.pick(window, panel.items['good.json'])
         self.assert_state(window, 'PASS')
@@ -178,8 +180,17 @@ class TestSuiteWindow(WindowCase):
         window.suite.rescan()
         base = self.folder / 'baselines'
         window.choose_scenario(self.tests / 'sub' / 'same.json')
-        self.run_scenario(window, save_baseline=str(base / 'sub'))
-        window.baseline_folder, window.comparing = str(base), True
+        self.assertTrue(window.save_baseline())
+        wait(window.run_finished)
+        saved = base / 'sub' / 'same.silbase'
+        self.assertTrue(saved.is_file())
+        self.assertEqual(window.baseline_folder, str(base))
+        with patch.object(window, 'ask_folder', return_value=str(base)):
+            self.assertTrue(window.choose_baseline(), self.messages)
+        wait(window.run_finished)
+        self.assertEqual(window.run_data.baseline_info['verdict'], 'UNCHANGED')
+        window._fill_compare_menu()
+        self.assertIn(str(base), [action.data() for action in window.compare_menu.actions()])
         self.run_suite(window)
         self.assertEqual(self.verdicts(window), {'good.json': 'PASS', 'sub/same.json': 'PASS'})
         same = window.suite.tests['sub/same.json']
@@ -189,3 +200,62 @@ class TestSuiteWindow(WindowCase):
         self.assertFalse(window._baseline_is_missing())
         self.assertEqual(self.run_scenario(window), 'PASS')
         self.assertEqual(window.run_data.baseline_info['verdict'], 'UNCHANGED')
+        # Another baseline is another judgement.
+        self.run_suite(window)
+        self.assertTrue(window.suite.tests['sub/same.json'].good)
+        saved.write_bytes(b'x' + saved.read_bytes())
+        window.suite.check()
+        self.assertIn('same.silbase changed', window.suite.tests['sub/same.json'].outdated)
+        self.assertTrue(window.suite.tests['good.json'].good)
+
+    def test_a_test_that_is_opened_during_the_run(self):
+        window = self.open('during')
+        window.suite.open(self.tests)
+        self.run_suite(window)
+        for number in range(12):
+            test_case(self.tests / f'more {number}.json', {'Out_Value': 2.1})
+        self.assertTrue(window.suite.run())
+        test = window.suite.tests['good.json']
+        wait_until(lambda: test.result is not None)
+        self.assertTrue(window.engine.running)
+        window.suite.panel.select('good.json')
+        window.suite.show('good.json')
+        self.assertEqual((window.run_context['file'], window.verdict.state), (test.file, 'RUNNING'))
+        # After the run the bar tells the result of the shown test.
+        wait(window.run_finished)
+        settle()
+        self.assert_state(window, 'PASS')
+
+    def test_every_test_keeps_its_own_view(self):
+        window = self.open('views')
+        (self.tests / 'broken.json').write_text('{', encoding='utf-8')
+        window.suite.open(self.tests)
+        self.run_suite(window)
+        show = window.suite.show
+        show('good.json')
+        window.scope.set_cursor(7)
+        window.scope.add_column(next(key for key in window.run_data.by_key if 'Out_High' in str(key)))
+        lanes = window.scope.lane_keys()
+        show('broken.json')
+        show('sub/bad.json')
+        self.assertEqual(window.scope.cursor, 10)
+        self.assertNotEqual(window.scope.lane_keys(), lanes)
+        show('broken.json')
+        show('good.json')
+        self.assertEqual((window.scope.lane_keys(), window.scope.cursor), (lanes, 7))
+
+    def test_old_results_are_removed_but_not_those_in_use(self):
+        from studio.session import project_folder
+
+        window = self.open('old')
+        window.suite.open(self.tests)
+        self.run_suite(window)
+        test = window.suite.tests['good.json']
+        used, base = test.file.parents[1], project_folder(window.project)
+        left = base / 'tests-0-1'
+        left.mkdir()
+        for folder in (used, left):
+            os.utime(folder, (1, 1))
+        self.run_suite(window, ['sub/bad.json'])
+        self.assertTrue(test.file.is_file())
+        self.assertFalse(left.exists())

@@ -268,6 +268,11 @@ class SuiteController(QObject):
         self.timer.setInterval(5000)
         self.timer.timeout.connect(self.check)
         self.timer.start()
+        # Tells other windows of the same project that these results are in use.
+        self.alive = QTimer(self)
+        self.alive.setInterval(3600 * 1000)
+        self.alive.timeout.connect(self.touch_results)
+        self.alive.start()
 
     # -- the folder -------------------------------------------------------------------
 
@@ -355,7 +360,7 @@ class SuiteController(QObject):
         base = project_folder(self.window.project)
         for old in base.glob('tests-*'):
             try:
-                if time.time() - old.stat().st_mtime > KEPT_SECONDS:
+                if not old.name.startswith(f'tests-{os.getpid()}-') and time.time() - old.stat().st_mtime > KEPT_SECONDS:
                     shutil.rmtree(old, ignore_errors=True)
             except OSError:
                 pass
@@ -365,6 +370,14 @@ class SuiteController(QObject):
             if not folder.exists():
                 folder.mkdir(parents=True)
                 return folder
+
+    def touch_results(self):
+        if self.window.project is not None:
+            for folder in project_folder(self.window.project).glob(f'tests-{os.getpid()}-*'):
+                try:
+                    os.utime(folder)
+                except OSError:
+                    pass
 
     def remove_results(self):
         """Delete the folders of results that no test of the list uses any more."""
@@ -432,8 +445,8 @@ class SuiteController(QObject):
                 test = self.tests[item['name']]
                 test.result, test.settings = item, active['settings']
                 test.file = active['folder'] / 'r' / item['result'] if item['result'] else None
-                test.watches = [active['watch'], InputWatch(self.window.project,
-                                                            [{'path': str(test.path), 'sha256': item['sha256']}])]
+                # The files of the program are the same for all tests, the log, DBC and baseline are its own.
+                test.watches = [active['watch'], InputWatch(self.window.project, item['files_used'])]
                 active['done'] += 1
                 self.panel.update_test(test)
         if active['done'] != before:
@@ -481,6 +494,7 @@ class SuiteController(QObject):
             window.scenario_chosen()
             return
         if test.file is None:
+            self._keep_view()
             window.show_problem(test.path, test.verdict, test.result['lines'])
             return
         context = window.run_context
@@ -490,17 +504,24 @@ class SuiteController(QObject):
             except ValueError as exc:
                 window.show_problem(test.path, 'ERROR', [f'The result cannot be read: {exc}'])
                 return
-            if window.run_data is not None and context['scenario'] != test.path:
-                self.views[context['scenario']] = window.take_view()
+            self._keep_view()
+            if window.view_owner != test.path:
                 window.set_view(self.views.get(test.path))
             window.show_run(run, {'scenario': test.path, 'settings': test.settings, 'file': test.file})
         else:
             window.check_outdated()
+            # It may have been opened while the run went on, when the bar told how far that is.
+            window.refresh_verdict()
         if mark is not None:
             what, key, first_ms = mark
             if key in window.run_data.by_key:
                 window.open_mark(key, what, window.run_data.tick_at(first_ms))
         window.enable()
+
+    def _keep_view(self):
+        window = self.window
+        if window.run_data is not None:
+            self.views[window.run_context['scenario']] = window.take_view()
 
     def adopt(self, path, run, file):
         """Keep the result of a single run of one of the tests; return the file that holds it, or None."""
