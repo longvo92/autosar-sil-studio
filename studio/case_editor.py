@@ -1,8 +1,9 @@
 """The window in which a person writes a test case: one row per step, one column per signal that is set or checked."""
+import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QStyledItemDelegate, QTableView,
@@ -12,7 +13,7 @@ from sil_build import load_generation, replay_fields
 from sil_testcase import Names, find_problems
 from studio.dialogs import Dialog, digits_only, quiet_button
 from studio.runner import EngineProcess
-from studio.session import error_summary, generate_arguments, replace_file, testcase_folder
+from studio.session import InputWatch, error_summary, generate_arguments, replace_file, testcase_folder
 from studio.testcase import EXPECT, SET, SYNTAX, CaseDocument, format_cell, number_of, parse_cell, with_value
 
 
@@ -46,6 +47,8 @@ class StepTable(QAbstractTableModel):
         self.columns = [(TIME, ''), *((part, name) for part in (SET, EXPECT) for name in self.shown[part]),
                         (COMMENT, '')]
         steps = self.document.steps
+        # The order that the rows stand for until the next rebuild, also after a step was moved.
+        self.uids = [step.uid for step in steps]
         if self.filter is None:
             self.rows = range(len(steps))
         else:
@@ -235,6 +238,10 @@ class CellDelegate(QStyledItemDelegate):
         return box
 
     def setEditorData(self, editor, index):
+        # Every repaint of the table comes here as well, and must not take away what is being typed.
+        if editor.property('filled'):
+            return
+        editor.setProperty('filled', True)
         text = index.data(Qt.ItemDataRole.EditRole)
         if isinstance(editor, QComboBox):
             editor.setEditText(text)
@@ -392,6 +399,10 @@ class CaseEditor(Dialog):
                 raise ValueError(f'{self.path.name} cannot be edited as a table: {exc}. '
                                  'Correct it in a text editor.') from exc
         self.document, self.result = document, None
+        # Tells of changes of the code since the run, and what it told last.
+        self.watch, self.outdated = None, []
+        # The step that was moved to another time while the table still shows the old order.
+        self.moved = 0
         self.general, self.catalog_error = [], ''
         self.table = StepTable(document, self)
         self.table.refused.connect(self.message)
@@ -430,20 +441,34 @@ class CaseEditor(Dialog):
             head.addWidget(QLabel(label))
             head.addWidget(edit, stretch)
 
-        def button(text, tip, action, shortcut=None):
+        self.view = StepView(self)
+
+        def button(text, tip, action, shortcut=None, owner=self):
             result = quiet_button(text)
+
+            def act():
+                # What is still being typed belongs to the test case, and may be what enables the button.
+                self._commit()
+                if result.isEnabled():
+                    action()
+
             result.setToolTip(tip + (f' ({shortcut})' if shortcut else ''))
-            result.clicked.connect(lambda: action())
+            result.clicked.connect(act)
             if shortcut:
-                key = QAction(self)
+                key = QAction(owner)
                 key.setShortcut(QKeySequence(shortcut))
-                key.triggered.connect(lambda: result.isEnabled() and action())
-                self.addAction(key)
+                if owner is not self:
+                    key.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+                key.triggered.connect(act)
+                owner.addAction(key)
             return result
 
-        self.add_button = button('Add step', 'A new step after the current one', self.add_step, 'Ins')
-        self.copy_button = button('Duplicate', 'A copy of the current step after it', self.duplicate_step, 'Ctrl+D')
-        self.delete_button = button('Delete step', 'Delete the selected steps', self.delete_steps, 'Ctrl+Del')
+        # These keys mean something else in the fields above the table.
+        self.add_button = button('Add step', 'A new step after the current one', self.add_step, 'Ins', self.view)
+        self.copy_button = button('Duplicate', 'A copy of the current step after it', self.duplicate_step, 'Ctrl+D',
+                                  self.view)
+        self.delete_button = button('Delete step', 'Delete the selected steps', self.delete_steps, 'Ctrl+Del',
+                                    self.view)
         self.undo_button = button('Undo', 'Take the last change back', self.undo, 'Ctrl+Z')
         self.redo_button = button('Redo', 'Repeat the change that was taken back', self.redo, 'Ctrl+Y')
         self.signals_button = button('Signals...', 'Choose the signals that have a column', self.pick_signals, 'Ctrl+F')
@@ -460,7 +485,6 @@ class CaseEditor(Dialog):
         tools.addStretch(1)
         tools.addWidget(self.filter_box)
 
-        self.view = StepView(self)
         self.view.setModel(self.table)
         self.view.setItemDelegate(CellDelegate(self.view))
         self.view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -564,13 +588,26 @@ class CaseEditor(Dialog):
         self._show_state()
 
     def _cell_edited(self, moved):
-        if moved:
+        if moved and self.table.uids != [step.uid for step in self.document.steps]:
             # The editor of the cell is still open, which a rebuilt table would delete under it.
-            QTimer.singleShot(0, self, lambda: self._rebuild(moved, 0))
+            self.moved = moved
+            QTimer.singleShot(0, self, self._settle)
         else:
             self.table.repaint_cells()
         self.timer.start()
         self._show_state()
+
+    def _settle(self):
+        """Show the steps in their new order; the cell that was entered meanwhile goes on being edited."""
+        if not self.moved:
+            return
+        current, uid, self.moved = self.view.currentIndex(), self.moved, 0
+        editing = self.view.state() == QAbstractItemView.State.EditingState
+        if current.isValid():
+            uid = self.table.uids[self.table.rows[current.row()]]
+        self._rebuild(uid, max(current.column(), 0))
+        if editing:
+            self.view.edit(self.view.currentIndex())
 
     def document_step(self, index):
         return self.document.steps[self.table.rows[index.row()]]
@@ -734,6 +771,7 @@ class CaseEditor(Dialog):
         self._show_state()
 
     def _header_menu(self, position):
+        self._commit()
         section = self.view.horizontalHeader().logicalIndexAt(position)
         part, name = self.table.columns[section] if section >= 0 else (TIME, '')
         if part not in (SET, EXPECT):
@@ -754,6 +792,7 @@ class CaseEditor(Dialog):
         self._changed()
 
     def _filter(self, checked):
+        self._commit()
         chosen = {(part, name) for _, part, name in self.cells()} if checked else set()
         self.table.filter, self.table.added = chosen or None, set()
         if checked and not chosen:
@@ -830,6 +869,7 @@ class CaseEditor(Dialog):
 
     def next_problem(self):
         """Go to the next marked cell after the current one, also if its column is not shown."""
+        self._commit()
         marks = self.table.problems or self.table.failures
         order = {step.uid: row for row, step in enumerate(self.document.steps)}
         places = sorted((order[uid], part, name) for uid, part, name in marks if uid in order)
@@ -855,18 +895,34 @@ class CaseEditor(Dialog):
     # -- the result of a run ------------------------------------------------------------
 
     def show_result(self, run):
-        """Take the result of a run of the file as it is on the disk and in this window."""
+        """Take the result of a run of the file, if that is what this window shows."""
         if self.document.dirty:
             return
-        self.result = run, self.document.inputs(), self.document.head.get('duration_ms')
+        # The file may have been saved or changed elsewhere since the run began.
+        same = self._original is not None and \
+            run.metadata['hashes']['scenario'] == hashlib.sha256(self._original).hexdigest()
+        self.result = (run, self.document.inputs(), self.document.head.get('duration_ms')) if same else None
+        # What is expected may change without a run; the inputs are compared by their values.
+        self.watch = InputWatch(self.project, [item for item in run.metadata['inputs']
+                                               if (self.project.parent / item['path']).resolve() != self.path.resolve()]
+                                ) if same else None
+        self._look_for_changes()
         self._show_result()
+
+    def _look_for_changes(self):
+        self.outdated = [path.name for path in self.watch.changed()] if self.watch is not None else []
+
+    def event(self, event):
+        # Whoever changes the code comes back to this window afterwards.
+        if event.type() == QEvent.Type.WindowActivate and getattr(self, 'watch', None) is not None:
+            self._look_for_changes()
+            self._enable()
+        return super().event(event)
 
     def _show_result(self):
         self.table.failures = {}
-        if self.result is None or self.table.names is None:
-            return
-        run, steps = self.result[0], self.document.steps
-        for entry in run.metadata['expected']:
+        run, steps = self.result[0] if self.result else None, self.document.steps
+        for entry in run.metadata['expected'] if run is not None and self.table.names is not None else ():
             column = run.columns[entry['column']]
             for item in entry.get('checks', ()):
                 if item.get('failed') is None or not 0 < item.get('step', 0) <= len(steps):
@@ -887,19 +943,51 @@ class CaseEditor(Dialog):
         _, inputs, duration = self.result
         if inputs != self.document.inputs() or duration != self.document.head.get('duration_ms'):
             return 'the inputs were changed after the last run; run it again first'
+        if self.outdated:
+            return f'{", ".join(self.outdated[:3])}{" and more" * (len(self.outdated) > 3)} changed since the run; ' \
+                'run it again first'
         if not any(part == EXPECT for _, part, _ in self.cells()):
             return 'select the Expect cells to be filled'
         return None
 
+    def _due(self, row, name):
+        """The tick in which the value of a cell has to be there: a check that gives it time is judged at the end."""
+        run, value = self.result[0], self.document.value(row, EXPECT, name)
+        time = self.document.steps[row].time
+
+        def given(source, *keys):
+            # What is not a time is marked as a problem, and must not stop anything here.
+            for key in keys:
+                source = source.get(key) if isinstance(source, dict) else None
+            return source if isinstance(source, int) and source >= 0 else None
+
+        within = given(value, 'within_ms')
+        if within is None:
+            head = self.document.head
+            slack = next((found for found in (
+                given(value, 'time_tolerance_ms'), given(head, 'tolerances', name, 'time_ms'),
+                given(head, 'time_tolerance_ms')) if found is not None), None)
+            if slack is None:
+                # The settings of the run gave it, if anything did.
+                slack = next((item['slack'] * run.tick_ms for entry in run.metadata['expected']
+                              if entry['field'] == f'expect.{name}' for item in entry.get('checks', ())
+                              if item['first'] * run.tick_ms == time), 0)
+            return max(time // run.tick_ms, min((time + slack) // run.tick_ms, run.ticks - 1))
+        return (time + within) // run.tick_ms
+
     def take_outputs(self):
         """Fill the selected Expect cells, and only those, with the values of the last run."""
-        if self._no_outputs() is not None:
+        self._look_for_changes()
+        reason = self._no_outputs()
+        if reason is not None:
+            self._enable()
+            self.message(f'Nothing was taken over: {reason}.')
             return
         run, cells, missing = self.result[0], {}, 0
         for row, part, name in self.cells():
             if part != EXPECT:
                 continue
-            tick, quantity = self.document.steps[row].time // run.tick_ms, self.table.quantity(EXPECT, name)
+            tick, quantity = self._due(row, name), self.table.quantity(EXPECT, name)
             raw = None
             if quantity is not None and tick < run.ticks:
                 index = self.table.names.model['expected'][self.table.names.find(name, 'expect.')]
@@ -926,14 +1014,15 @@ class CaseEditor(Dialog):
         focus = self.focusWidget()
         if focus is not None:
             self.view.setFocus()
+            if focus in self._heads.values():
+                focus.setFocus()
+        self._settle()
 
     def save(self):
         """Write the file; whether that worked."""
         self._commit()
         if self.path is None:
             return self.save_as()
-        if not self.document.dirty:
-            return True
         try:
             if self.path.read_bytes() != self._original:
                 self.message(f'{self.path.name} was changed outside this window and is not written over. '
@@ -942,7 +1031,7 @@ class CaseEditor(Dialog):
         except OSError as exc:
             self.message(f'{self.path.name} cannot be read any more: {exc}. Use Save as new.')
             return False
-        return self._write(self.path)
+        return self._write(self.path) if self.document.dirty else True
 
     def save_as(self):
         self._commit()

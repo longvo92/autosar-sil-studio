@@ -7,6 +7,8 @@ from itertools import count
 import json
 import re
 
+from sil_contract import unique_object
+
 
 SET, EXPECT = 'set', 'expect'
 NUMBER = re.compile(r'[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?')
@@ -132,7 +134,7 @@ def parse_cell(part, text, texts=()):
     text = text.strip()
     if text.startswith('{'):
         try:
-            return json.loads(text)
+            return json.loads(text, object_pairs_hook=unique_object)
         except ValueError:
             return text
     return (parse_set if part == SET else parse_expect)(text, texts)
@@ -178,7 +180,7 @@ class CaseDocument:
     @classmethod
     def read(cls, data):
         """Read the bytes of a file; ValueError if the table could not show it as it is."""
-        spec = json.loads(data.decode('utf-8-sig'))
+        spec = json.loads(data.decode('utf-8-sig'), object_pairs_hook=unique_object)
         if not isinstance(spec, dict) or not isinstance(spec.get('steps'), list) or not spec['steps']:
             raise ValueError('it is not a test case with steps')
         before = -1

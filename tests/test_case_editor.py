@@ -20,6 +20,12 @@ LIMIT, SPEED = 'PP_Control_SpeedLimit', 'RP_Vehicle_Speed'
 
 
 class TestNotation(unittest.TestCase):
+    def test_a_name_given_twice(self):
+        # The engine refuses such a file, and saving it from the table would drop the first value.
+        with self.assertRaisesRegex(ValueError, 'A'):
+            CaseDocument.read(b'{"steps": [{"time_ms": 0, "set": {"A": 1, "A": 2}}]}')
+        self.assertEqual(parse_cell(SET, '{"raw": 1, "raw": 2}'), '{"raw": 1, "raw": 2}')
+
     def test_what_is_typed_and_what_is_shown(self):
         for text, value, shown in (
                 ('80', 80, '80'), (' 5.50 ', 5.5, '5.5'), ('TRUE', True, 'true'), ('Off', 'Off', 'Off'),
@@ -379,6 +385,158 @@ class TestEditor(WindowCase):
         self.assertEqual([box.itemText(row) for row in range(box.count())], ['false', 'true'])
         QTest.keyClick(editor, Qt.Key.Key_Escape)
         self.assertTrue(editor.isVisible())
+
+    def type_into(self, editor, row, part, name, text):
+        """Open the editor of a cell and type, as a person does, without ending it."""
+        from PySide6.QtTest import QTest
+
+        index = editor.table.index(row, editor.table.columns.index((part, name)))
+        editor.view.setFocus()
+        editor.view.setCurrentIndex(index)
+        editor.view.edit(index)
+        box = editor.focusWidget()
+        QTest.keyClicks(box, text)
+        return box
+
+    def test_what_is_being_typed_is_never_lost(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        _, editor = self.editor('typing')
+        document = editor.document
+        # The check of the last change repaints the table while the next value is half typed.
+        self.put(editor, 0, SET, SPEED, '40')
+        box = self.type_into(editor, 2, SET, SPEED, '')
+        box.selectAll()
+        QTest.keyClicks(box, '8')
+        editor.check()
+        QTest.keyClicks(box, '1')
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        settle()
+        self.assertEqual(document.value(2, SET, SPEED), 81)
+
+        # A key that changes the table takes over the open cell first.
+        for key, modifier in ((Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier),
+                              (Qt.Key.Key_Insert, Qt.KeyboardModifier.NoModifier)):
+            steps = len(document.steps)
+            box = self.type_into(editor, 1, SET, SPEED, '')
+            box.setText('61')
+            QTest.keyClick(box, key, modifier)
+            settle()
+            self.assertEqual((document.value(1, SET, SPEED), len(document.steps)), (61, steps + 1))
+            editor.undo()
+            editor.undo()
+            settle()
+            self.assertIsNone(document.value(1, SET, SPEED))
+
+        # Ins in a field above the table has nothing to do with steps.
+        editor.description.setFocus()
+        QTest.keyClick(editor.description, Qt.Key.Key_Insert)
+        self.assertEqual(len(document.steps), 5)
+
+    def test_save_with_a_cell_still_open(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        _, editor = self.editor('open_cell')
+        self.assertFalse(editor.save_button.isEnabled())
+        box = self.type_into(editor, 1, SET, SPEED, '')
+        box.setText('62')
+        QTest.keyClick(box, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        settle()
+        self.assertFalse(editor.document.dirty)
+        self.assertEqual(json.loads(editor.path.read_text(encoding='utf-8'))['steps'][1]['set'], {SPEED: 62})
+
+    def test_tab_goes_on_from_the_time_to_the_next_cell(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        _, editor = self.editor('tab')
+        name = editor.table.columns[1][1]
+        for text, row in (('150', 1), ('600', 3)):
+            uid = editor.document.steps[1].uid
+            box = self.type_into(editor, 1, 'time', '', '')
+            box.setText(text)
+            QTest.keyClick(box, Qt.Key.Key_Tab)
+            settle()
+            current = editor.view.currentIndex()
+            self.assertEqual((current.row(), current.column()), (row, 1))
+            box = editor.focusWidget()
+            box.setText('60')
+            QTest.keyClick(box, Qt.Key.Key_Return)
+            settle()
+            step = editor.document.steps[row]
+            self.assertEqual((step.uid, step.time, step.data['set'][name]), (uid, int(text), 60))
+
+    def test_take_over_only_from_a_run_of_this_test_case(self):
+        window, editor = self.editor('match')
+        path = editor.path
+
+        def ready():
+            editor.select([(1, EXPECT, LIMIT)])
+            return editor.take_button.isEnabled()
+
+        editor.save_and_run()
+        wait(window.run_finished)
+        settle()
+        self.assertTrue(ready())
+        # Saved with other inputs while a run is active: when it ends, its outputs belong to the inputs before.
+        self.put(editor, 0, SET, SPEED, '40')
+        self.assertTrue(editor.save())
+        editor.show_result(window.run_data)
+        self.assertFalse(ready())
+        editor.save_and_run()
+        wait(window.run_finished)
+        settle()
+        self.assertTrue(ready())
+
+        # The code changed since the run.
+        source = next(path.parent.rglob('control.c'))
+        code = source.read_bytes()
+        source.write_bytes(code + b'/* new */\n')
+        editor.take_outputs()
+        self.assertIn('control.c changed since the run', self.messages.pop())
+        self.assertEqual(editor.document.value(1, EXPECT, LIMIT), 50)
+        self.assertFalse(ready())
+        source.write_bytes(code)
+
+        # The file changed outside: neither run here nor taken as what this window shows.
+        path.write_text(path.read_text(encoding='utf-8').replace(f'"{SPEED}": 40', f'"{SPEED}": 30'), encoding='utf-8')
+        editor.save_and_run()
+        self.assertIn('changed outside this window', self.messages.pop())
+        self.assertFalse(window.engine.running)
+        window.run()
+        wait(window.run_finished)
+        settle()
+        self.assertFalse(ready())
+
+    def test_take_over_where_the_check_is_judged(self):
+        window, editor = self.editor('due')
+        # The plug is detected at 500 ms, so what the check at 490 ms waits for is there later.
+        editor.document.set_time(3, 490)
+        editor.document.set_cells({(3, SET, 'out.RP_IoHwAb_DIO_Get.Level'): None})
+        document = editor.document
+        document.merge([(500, {(SET, 'out.RP_IoHwAb_DIO_Get.Level'): True}, None)])
+        document.set_cells({(2, EXPECT, LIMIT): None})
+        editor._changed()
+        row = next(row for row, step in enumerate(document.steps) if step.time == 490)
+        for text, wanted in (('1, within 20 ms', {'equals': 0, 'within_ms': 20}),
+                             ('1, +/- 20 ms', {'equals': 0, 'time_tolerance_ms': 20}), ('1', 80)):
+            self.put(editor, row, EXPECT, LIMIT, text)
+            editor.save_and_run()
+            wait(window.run_finished)
+            settle()
+            self.assert_state(window, 'FAIL')
+            editor.select([(row, EXPECT, LIMIT)])
+            editor.take_outputs()
+            self.assertEqual(document.value(row, EXPECT, LIMIT), wanted)
+            editor.save_and_run()
+            wait(window.run_finished)
+            settle()
+            self.assert_state(window, 'PASS')
+        # A tolerance of the whole file counts as well.
+        document.set_head('time_tolerance_ms', 20)
+        self.assertEqual(editor._due(row, LIMIT), 51)
 
     def test_a_long_test_case_stays_fluent(self):
         """300 signals over 4300 steps, as a converted log of 43 seconds has them."""
