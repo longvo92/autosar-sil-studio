@@ -1312,6 +1312,9 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
 <tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
+<tr><td>Ctrl+Shift+O</td><td>Choose a folder of tests</td></tr>
+<tr><td>Ctrl+F5 / Ctrl+Shift+F5</td><td>Run all tests of the folder / those that are not good</td></tr>
+<tr><td>F8</td><td>Next test that is not good</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
 <tr><td>Ctrl+F</td><td>Search the signals</td></tr>
 <tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>

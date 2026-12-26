@@ -116,11 +116,12 @@ def run_in_workspace(args, work, report):
                        'warmup': None if args.warmup_ms is None else number(args.warmup_ms, 2147483647),
                        'baseline': args.baseline and args.baseline.resolve(),
                        'save_baseline': args.save_baseline and args.save_baseline.resolve(),
-                       'keep_changes': args.work_dir is not None}
+                       'keep_changes': args.work_dir is not None,
+                       'results': args.save_results and args.save_results.resolve()}
             return run_suite(state, work, args.suite.resolve(), options,
                              build=(cache, prototype_tool) if args.stage == 'all' else None,
                              html=args.html and args.html.resolve(), previous=args.previous and args.previous.resolve(),
-                             junit=report)
+                             junit=report, only=args.test)
         scenarios = scenario_paths(args.scenario, args.batch, state['default'])
         coverage_dir = args.coverage_dir.resolve() if args.coverage_dir else None
         if state['settings']['coverage']:
@@ -221,6 +222,11 @@ def main():
                         help='Write the report of --suite as one HTML file; an existing file is replaced')
     parser.add_argument('--previous', type=Path, metavar='FILE',
                         help='The HTML report of an earlier release, to name what changed since then')
+    parser.add_argument('--test', action='append', metavar='NAME',
+                        help='Run only this test of --suite, named by its path below DIR; repeat for more tests')
+    parser.add_argument('--save-results', type=Path, metavar='DIR',
+                        help='Write the values of every test of --suite as .silrun files to a new or empty folder, for '
+                             'ASW SIL Studio')
     parser.add_argument('--policy', type=Path, help='JSON comparison policies for expected fields (default: exact)')
     parser.add_argument('--junit', type=Path, help='Write a JUnit XML regression report')
     parser.add_argument('--warmup-ms', metavar='N', help='Do not judge the ticks before N ms of CSV scenarios')
@@ -315,8 +321,11 @@ def main():
             parser.error('--log-to-test only reads a log scenario; it takes --output, --work-dir and --cflag only')
         check(args.output.suffix.lower() == '.json', f'The test case {args.output} needs the ending .json')
         check(not args.output.exists(), f'The test case {args.output} exists already and is never replaced')
-    if args.suite is None and (args.html or args.previous):
-        parser.error('--html and --previous belong to --suite')
+    if args.suite is None and (args.html or args.previous or args.test or args.save_results):
+        parser.error('--html, --previous, --test and --save-results belong to --suite')
+    if args.test and (args.html or args.junit):
+        # It would look like the report of a release.
+        parser.error('A report covers the whole suite; leave out --test')
     if args.suite is not None:
         if args.scenario or args.batch or args.save_result:
             parser.error('--suite takes its scenarios from the folder; leave out --scenario, --batch and --save-result')

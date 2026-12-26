@@ -7,6 +7,7 @@ known other file, or it is an error.
 from collections import Counter
 import csv
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ from sil_build import build_workspace, hash_file, load_executable, replay_fields
 from sil_contract import check
 from sil_replay import Outcome, console, exit_code, native_verdict, scenario_properties
 from sil_scenarios import assumption_lines, read_json, write_dataset
+from sil_result import ResultWriter, input_digests, relative
 from sil_testcase import TestJudge
 
 
@@ -27,7 +29,10 @@ GOOD = ('PASS', 'UNCHANGED')
 # The order of the verdicts in every list, what needs a look first.
 ORDER = ('ERROR', 'FAIL', 'CHANGED', 'NOT CHECKED', 'PASS', 'UNCHANGED')
 # Lines of a failed program that are kept.
+RESULTS_FILE = 'tests.jsonl'
 KEPT_LINES = 20
+# Bytes from which a list does not read a JSON file.
+LONG_FILE = 100_000
 FAULTS = (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError, csv.Error)
 
 
@@ -59,7 +64,14 @@ def file_kind(path):
     raise ValueError('it is neither a test case ("steps") nor a scenario, so nobody would notice that it does not run')
 
 
-def find_tests(folder, project):
+def quick_kind(path):
+    """file_kind for a list: a long JSON file is taken for the test case that it nearly always is."""
+    if path.suffix.lower() == '.json' and path.stat().st_size > LONG_FILE:
+        return 'test case', ''
+    return file_kind(path)
+
+
+def find_tests(folder, project, quick=False):
     """Return ([(name, path, kind, problem)], [(name, reason)]) of the JSON and CSV files below a folder."""
     check(folder.is_dir(), f'The suite {folder} is not a folder')
     tests, others, files = [], [], []
@@ -84,7 +96,7 @@ def find_tests(folder, project):
             others.append((name, 'the project'))
             continue
         try:
-            kind, reason = file_kind(path)
+            kind, reason = (quick_kind if quick else file_kind)(path)
         except FAULTS as exc:
             tests.append((name, path, 'unknown', fault_text(exc)))
             continue
@@ -120,8 +132,9 @@ class Suite:
     """The replay of one folder on one executable."""
 
     def __init__(self, state, work, options):
-        # options: tolerances, warmup, baseline, save_baseline, keep_changes
+        # options: tolerances, warmup, baseline, save_baseline, keep_changes, results (a new folder or None)
         self.state, self.work, self.options = state, work, options
+        self.hashed = input_digests(state, work) if options['results'] else {}
         self.fields, self.changes, self.sources = replay_fields(state), [], source_hashes(state)
 
     def run(self, executable, directory, name, path, kind, problem):
@@ -130,6 +143,7 @@ class Suite:
                   'verdict': 'ERROR', 'expected': 'ERROR', 'baseline': None, 'lines': [], 'notes': [],
                   'sha256': digest_of(path), 'files': {},
                   'duration_ms': None, 'checks': None, 'failed_checks': None, 'seconds': 0}
+        self.saved = {'result': None, 'marks': [], 'files_used': self.used({path: result['sha256']})}
         start = time.perf_counter()
         try:
             check(not problem, problem)
@@ -147,6 +161,7 @@ class Suite:
                              tolerances=options['tolerances'])
         # The bytes that were read decide what was tested, not those of a moment before.
         result['sha256'] = data.hashes[path]
+        self.saved['files_used'] = self.used(data.hashes)
         # A log, a DBC or a mapping decides the inputs as well.
         result['files'] = {file.name: digest for file, digest in sorted(data.hashes.items()) if file != path}
         if options['warmup'] and not data.log and data.checks is None:
@@ -156,9 +171,11 @@ class Suite:
         result['notes'] = [*assumption_lines(self.state.get('assumptions', []), data.columns), *data.notes,
                            *([f'warm-up: ticks before {data.warmup} ms are not judged'] if data.warmup else [])]
         baselines, missing = self.baselines(result['name'], path)
+        if baselines is not None and baselines.loaded is not None:
+            self.saved['files_used'] = self.used({**data.hashes, **baselines.hashes})
         result['notes'] += self.policy_notes(data, baselines is not None and baselines.loaded is not None)
         command = [executable, dataset.name, '--quiet', *(['--warmup', str(data.warmup)] if data.warmup else []),
-                   *(['--record', record.name] if baselines or data.checks else [])]
+                   *(['--record', record.name] if baselines or data.checks or options['results'] else [])]
         done = subprocess.run(command, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                               errors='replace')
         judged = data.judged(tick)
@@ -182,7 +199,30 @@ class Suite:
             lines.append(missing)
         if outcome.verdict == 'NOT CHECKED' and not lines:
             lines.append('NOT CHECKED: the scenario expects nothing')
+        if options['results']:
+            try:
+                self.save(path, record, outcome, data, result['notes'], dataset, lines, baselines)
+            except (OSError, ValueError) as exc:
+                # The record of a program that crashed ends too early.
+                lines.append(f'no values to look at: {exc}')
+                if outcome.verdict in (*GOOD, 'NOT CHECKED'):
+                    raise
         result.update(verdict=outcome.verdict, expected=outcome.expected, baseline=outcome.compared, lines=lines)
+
+    def used(self, hashes):
+        """The files that decide the result of a test beside those of the program, with their digests."""
+        folder = Path(self.state['project']).parent
+        return [{'path': relative(path, folder), 'sha256': digest} for path, digest in sorted(hashes.items())]
+
+    def save(self, path, record, outcome, data, notes, dataset, lines, baselines):
+        """Write the values of one test for the Studio, as --save-result does for a scenario."""
+        folder = self.options['results']
+        # A number, because the names of two tests may differ only in their ending.
+        target = folder / f'{len(list(folder.glob("*.silrun"))) + 1:04}.silrun'
+        writer = ResultWriter(target, self.state, self.work, path, self.hashed)
+        writer.sources = self.sources
+        writer.process(record, outcome, data, notes, dataset, lines, baselines)
+        self.saved.update(result=target.name, marks=writer.marks)
 
     def baselines(self, name, path):
         """Return (the baseline files of one test or None, what to say about a missing one)."""
@@ -314,11 +354,33 @@ def check_target(path):
         pass
 
 
-def run_suite(state, work, folder, options, *, build=None, html=None, previous=None, junit=None):
+class Progress:
+    """RESULTS_FILE in the folder of the results: a line of JSON for the run, one per finished test and one for the end."""
+
+    def __init__(self, folder, project, hashed):
+        self.path = folder and folder / RESULTS_FILE
+        self.add({'format': 1, 'inputs': [{'path': relative(path, project.parent), 'sha256': digest}
+                                          for path, digest in sorted(hashed.items())]})
+
+    def add(self, item):
+        if self.path:
+            with self.path.open('a', encoding='utf-8', newline='\n') as stream:
+                stream.write(json.dumps(item) + '\n')
+
+
+def choose_tests(tests, names):
+    """The tests with these names, in the order of the suite."""
+    unknown = sorted(set(names) - {name for name, *_ in tests})
+    check(not unknown, f'The suite has no test {", ".join(unknown)}')
+    return [item for item in tests if item[0] in names]
+
+
+def run_suite(state, work, folder, options, *, build=None, html=None, previous=None, junit=None,
+              only=None):
     """Run the tests of a folder and return the exit code.
 
     build holds the arguments for build_workspace, or is None to use the executable of the work directory. html is the
-    report to write, previous an earlier one to compare with, junit a JunitReport.
+    report to write, previous an earlier one to compare with, junit a JunitReport. only names the tests to run; without it all of them run.
     """
     from sil_report import read_report, write_report
 
@@ -328,6 +390,13 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
     if options['baseline'] or options['save_baseline']:
         check(state.get('model') is not None, 'Baselines need a composition project')
         check_baselines(tests, options['baseline'], options['save_baseline'])
+    if only:
+        tests = choose_tests(tests, only)
+    results = options['results']
+    if results:
+        check(not results.exists() or results.is_dir() and not any(results.iterdir()),
+              f'The folder for the results is not empty: {results}')
+        results.mkdir(parents=True, exist_ok=True)
     # What cannot be read or written is said before the build, not after the last test.
     old = read_report(previous) if previous else None
     if html:
@@ -342,6 +411,7 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
           '--warmup-ms applies to CSV scenarios, and the suite has none')
     (work / 'changes.json').unlink(missing_ok=True)
     suite = Suite(state, work, options)
+    progress = Progress(results, Path(state['project']), suite.hashed)
     data = {'format': 1, 'project': Path(state['project']).name, 'id': state['id'][:12], 'suite': folder.name,
             'created': datetime.now().astimezone().isoformat(timespec='seconds'), 'tick_ms': state['tick'],
             'settings': {key: state['settings'][key] for key in ('backend', 'compiler', 'cflags')},
@@ -369,10 +439,12 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
         for item in tests:
             result = suite.run(executable, Path(temporary).resolve(), *item)
             data['tests'].append(result)
+            progress.add({**result, **suite.saved})
             console(f'{result["verdict"]:<12}{result["name"]}')
             if result['verdict'] not in GOOD:
                 console('\n'.join(f'    {line}' for line in result['lines']))
     changes = finish()
+    progress.add({'end': True})
     if junit is not None and junit.path is not None:
         junit.publish(junit_suite(data['tests']))
     drafts = [test['name'] for test in data['tests'] if test['draft']]

@@ -208,10 +208,19 @@ def relative(path, folder):
         return Path(path).as_posix()
 
 
+def input_digests(state, work):
+    """The SHA-256 of the project and of every file that its program is made of."""
+    from sil_build import hash_file, input_files
+
+    project = Path(state['project'])
+    return {file: hash_file(file) for file in {project, *input_files(project, work, state['settings'])}}
+
+
 class ResultWriter:
     """The result file of one replay of one scenario."""
 
-    def __init__(self, path, state, work, scenario):
+    def __init__(self, path, state, work, scenario, hashed=None):
+        # hashed are the digests of input_digests, which a suite takes once for all of its tests.
         from sil_contract import check
 
         model = state.get('model') or {}
@@ -224,12 +233,12 @@ class ResultWriter:
         self.model = model
         self.columns = [*model['columns'], *model['irv_columns']]
         # Hashed before the build, so that a file that changes during the run makes the result outdated.
-        from sil_build import hash_file, input_files
+        from sil_build import hash_file
 
-        files = {Path(state['project']), *input_files(Path(state['project']), work, state['settings'])}
+        self.hashed = dict(input_digests(state, work) if hashed is None else hashed)
         if scenario.is_file():
-            files.add(scenario)
-        self.hashed = {file: hash_file(file) for file in files}
+            self.hashed[scenario] = hash_file(scenario)
+        self.sources, self.marks = None, []
 
     def process(self, record, outcome, data, assumptions, dataset, messages, baselines):
         """Write the result of the finished run; return the lines to report."""
@@ -256,7 +265,17 @@ class ResultWriter:
             'logged': self.logged_part(data, entries), 'held': self.held_part(data, ticks * tick_ms),
             **self.hashes(data, baselines)}
         write_result(self.path, metadata, entries)
+        # What differs, for a list of tests that does not read every result.
+        self.marks = [self.mark('mismatch', item['column'], item['count'], item['first_tick'] * tick_ms)
+                      for item in mismatches]
+        self.marks += [self.mark('change', item['column'], item['count'],
+                                 unpack(entries[item['changes']][:4], 'uint32')[0] * tick_ms)
+                       for item in (metadata['baseline'] or {}).get('columns', ()) if item['count']]
         return [f'Saved result {self.path}']
+
+    def mark(self, what, index, count, first_ms):
+        return {'what': what, 'kind': self.columns[index]['kind'], 'name': self.columns[index]['name'], 'ticks': count,
+                'first_ms': first_ms}
 
     def judge(self, rows, ticks, offsets, size, data, dataset, entries):
         """Store the expected values of the scenario and the ticks that fail them."""
@@ -375,7 +394,7 @@ class ResultWriter:
         compared = baselines.hashes if baselines is not None and baselines.loaded is not None else {}
         hashed = dict(sorted({**self.hashed, **compared, **data.hashes}.items()))
         hashes = {'project': hashed[project], 'scenario': hashed[self.scenario],
-                  'sources': source_hashes(self.state)}
+                  'sources': source_hashes(self.state) if self.sources is None else self.sources}
         for kind, paths in data.files.items():
             hashes[kind] = [hashed[path] for path in paths]
         return {'hashes': hashes,

@@ -157,6 +157,17 @@ The default CLI performs generation, validation, build and replay in a temporary
 - `--html FILE` writes one self-contained file. It holds the results as JSON as well, so `--previous FILE` needs only the report that was archived with the earlier release. It names the tests that are no longer good, good again, new, removed, or changed in their content or in the log, DBC and definitions that they use, and the source files that differ. A tolerance stands with every test that used it, also one of `--policy`. These differences do not change the exit code.
 - If the program cannot be built, the report says so and no test in it is good.
 
+`--save-results DIR` writes the values of every test of a suite as a numbered result file to an empty folder, and `tests.jsonl` with one line per finished test: its verdict, its result file, the signals that differ and the files that decided it. A program that crashed has no complete record, so its test has a verdict and no values. `--test NAME` runs only that test; it cannot be combined with `--html` or `--junit`, because a report covers the whole suite.
+
+The Studio (`studio/suite.py`) shows a suite with these two options and judges nothing itself.
+
+- The list has a line per folder, test and differing signal. A test that is picked is shown like a single run, so Next difference, Debug here and the test case window work for it.
+- Run not good repeats what did not pass, did not run or is outdated. The results of the other tests stay.
+- A result whose project, source, test, log, DBC, definitions or baseline changed, or that was made with other run settings, is outdated and does not count as good.
+- A single run with F5 replaces the result of its test in the list. The report can be saved only after a complete run of all tests, because it would otherwise mix runs.
+- Baselines of a suite repeat its subfolders, also those that the Studio saves or compares with for one test.
+- Results are kept while the window is open. The folder is remembered with the project.
+
 `--quiet` passes the same argument to the native program, which then prints only the failing line, `FAIL`, `PASS` or `NOT CHECKED`; the assumption list is still printed. Verdicts and exit codes are unchanged. Quiet replay starts the executable directly on both backends, numbers the lines of a batch as CTest does, and writes the JUnit structure of the direct backend. A work directory of an earlier version has to be regenerated for it. A scenario without any `expect.` column runs as NOT CHECKED on the command line; the library helper `generate()` still rejects it.
 
 `ctest -V` holds the whole output of a test in memory: about 1.2 GB for the 540 MB trace of 50 SWCs over 30,000 ticks, and it crashed once at that size. When the datasets of a CMake replay exceed 4 MiB, the executable is started directly and its lines are streamed with the same `N: ` numbers, without the CTest header and summary. The JUnit report then keeps the last 1000 lines of each trace, which include any failure, and says how many were omitted.

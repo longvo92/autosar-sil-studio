@@ -29,6 +29,7 @@ from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, b
                             writable_folder)
 from studio.signals import SignalList
 from studio.start import OneClick, ReadyPage, StartPage
+from studio.suite import SuiteController
 from studio.verdict import VerdictBar
 
 
@@ -45,6 +46,8 @@ DETAILS = (('differences', 'Differences'), ('connections', 'Connections'), ('ass
            ('log', 'Log'))
 # The width of a folder name in the text of the Compare with button.
 FOLDER_WIDTH = 130
+# The width of the list of tests, which shows the names of the signals that differ.
+SUITE_WIDTH = 320
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
 
@@ -113,6 +116,10 @@ class MainWindow(QMainWindow):
         self.error = None
         # Whether runs compare with a baseline, the folder of it, and the folders that were used in this project.
         self.comparing, self.baseline_folders = False, []
+        # The scenario that the kept lanes, time range and cursor were chosen for.
+        self.view_owner = None
+        # A test of the suite that is in the list of scenarios while it is selected.
+        self._suite_scenario = ''
         # What the button of the verdict bar does.
         self._step = None
         self.help_dialog, self.case_editor = None, None
@@ -141,7 +148,7 @@ class MainWindow(QMainWindow):
         self.resize(1280, 800)
         self._restore_window()
         self._show_idle()
-        self._enable()
+        self.enable()
         self._accept_drops()
 
     # -- construction -----------------------------------------------------------------
@@ -191,6 +198,18 @@ class MainWindow(QMainWindow):
                                          lambda: self.edit_settings())
         self.act_help = self._action('Help', 'help', 'How to read the verdict and find a fault', 'F1',
                                      lambda: self.show_help())
+        self.act_suite_open = self._action('Choose test folder...', 'open', 'List the test cases and scenarios of a folder '
+                                           'and its subfolders', 'Ctrl+Shift+O', lambda: self.choose_suite())
+        self.act_suite_run = self._action('Run all', 'run', 'Build if needed and run every test of the folder',
+                                          'Ctrl+F5', lambda: self.suite.run())
+        self.act_suite_bad = self._action('Run not good', 'run', 'Run the tests again that did not pass, did not run or '
+                                          'are outdated', 'Ctrl+Shift+F5', lambda: self.suite.run(self.suite.not_good()))
+        self.act_suite_next = self._action('Next test that is not good', 'mismatch', 'Show the result of the next test '
+                                           'that is not good', 'F8', lambda: self.suite.next_bad())
+        self.act_suite_report = self._action('Save report...', 'export', 'Save the report of the last run of all tests '
+                                             'as one HTML file', None, lambda: self.save_report())
+        self.act_suite_close = self._action('Close test folder', 'stop', 'Hide the list of tests', None,
+                                            lambda: self.suite.close())
         self.act_next = self._action('Next difference', 'mismatch', 'Show the next signal that differs', 'F4',
                                      lambda: self.next_difference())
 
@@ -243,6 +262,16 @@ class MainWindow(QMainWindow):
         # It turns into Stop at once, so the second click of a double click would end the run.
         self.run_button.installEventFilter(OneClick(self.run_button))
         bar.addWidget(self.run_button)
+        bar.addSeparator()
+        self.tests_button, menu = self._menu_button('Tests', 'ok', 'Run a folder of tests and look at each result')
+        menu.addAction(self.act_suite_open)
+        menu.addSeparator()
+        for action in (self.act_suite_run, self.act_suite_bad, self.act_suite_next):
+            menu.addAction(action)
+        menu.addSeparator()
+        menu.addAction(self.act_suite_report)
+        menu.addAction(self.act_suite_close)
+        bar.addWidget(self.tests_button)
         bar.addSeparator()
         self.compare_button, self.compare_menu = self._menu_button('Compare with: nothing', 'compare', '')
         self.compare_menu.aboutToShow.connect(self._fill_compare_menu)
@@ -334,6 +363,9 @@ class MainWindow(QMainWindow):
 
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.suite = SuiteController(self)
+        self.suite_dock = self._dock('Tests', 'tests', self.suite.panel, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.suite_dock.hide()
         self.signal_dock = self._dock('Signals', 'signals', self.signals, Qt.DockWidgetArea.LeftDockWidgetArea)
         # The name of the dock in stored layouts is that of the panel that it replaced.
         self.inspector_dock = self._dock('Inspector', 'values', self.inspector, Qt.DockWidgetArea.RightDockWidgetArea)
@@ -376,11 +408,13 @@ class MainWindow(QMainWindow):
 
     def _size_docks(self):
         width, height = self.width(), self.height()
-        left = max(250, min(int(width * 0.18), 330))
+        left = max(250 if self.suite.folder is None else SUITE_WIDTH, min(int(width * 0.18), 330))
         right = max(400, min(int(width * 0.3), 560))
         self.resizeDocks([self.signal_dock, self.inspector_dock], [left, right], Qt.Orientation.Horizontal)
         if not self.bottom_dock.isHidden():
             self.resizeDocks([self.bottom_dock], [max(200, int(height * 0.29))], Qt.Orientation.Vertical)
+        if self.suite.folder is not None:
+            self.resizeDocks([self.suite_dock, self.signal_dock], [height // 2, height // 2], Qt.Orientation.Vertical)
 
     # -- screens ----------------------------------------------------------------------
 
@@ -402,6 +436,8 @@ class MainWindow(QMainWindow):
             self.bottom_dock.hide()
             for widget in (*docks, self.details_bar):
                 widget.show()
+            # A stored layout may know nothing of the list, or that of another project.
+            self.suite_dock.setVisible(self.suite.folder is not None)
             if not restored:
                 self.layout().activate()
                 self._size_docks()
@@ -507,7 +543,15 @@ class MainWindow(QMainWindow):
     def _baseline_is_missing(self):
         """The comparison is on and its folder has nothing for the selected scenario."""
         return bool(self.comparing and self.scenario() is not None
-                    and not baseline_file(self.baseline_folder, self.scenario()).is_file())
+                    and not self._baseline_file(self.baseline_folder, self.scenario()).is_file())
+
+    def _below(self, scenario):
+        """The folder of a test inside its suite, which the baselines of a suite repeat; '' for any other scenario."""
+        test = self.suite.test_of(scenario)
+        return str(Path(test.name).parent) if test else ''
+
+    def _baseline_file(self, folder, scenario):
+        return baseline_file(Path(folder, self._below(scenario)), scenario)
 
     def _show_comparison(self):
         """The choice of Compare with, as the text of its button in the toolbar."""
@@ -632,9 +676,11 @@ class MainWindow(QMainWindow):
             return False
         if not self._close_editor():
             return False
-        self._save_state()
+        self.save_state()
         if fresh:
             self.settings.remove(f'projects/{project_id(path)}')
+        # With its results, which are kept below the folder of the earlier project.
+        self.suite.close()
         self.project, self.data = path, data
         # Leaves the result of the earlier project, so that its layout is taken before the new one is read.
         self._show_screen(self.ready)
@@ -646,7 +692,7 @@ class MainWindow(QMainWindow):
         self.output.clear()
         self.setWindowTitle(f'{path.name} - {path.parent.name} - {APP_NAME}')
         self._show_idle()
-        self._enable()
+        self.enable()
         return True
 
     def _key(self, name):
@@ -679,9 +725,13 @@ class MainWindow(QMainWindow):
         layout = self.settings.value(self._key('result_layout'))
         if isinstance(layout, QByteArray):
             self._layout = layout
+        folder = text('suite')
+        if not folder or not self.suite.open(folder, quiet=True):
+            self.suite.close()
+        self._suite_scenario = text('scenario') if self.suite.test_of(Path(text('scenario'))) else ''
         self.fill_scenarios(value('scenario'))
 
-    def _save_state(self):
+    def save_state(self):
         if self.project is None:
             return
         self._keep_view()
@@ -695,7 +745,7 @@ class MainWindow(QMainWindow):
                   'lane_ranges': json.dumps(self.view_state.get('ranges') or []),
                   'range': json.dumps(self.view_state['range']), 'cursor': json.dumps(self.view_state['cursor']),
                   'units': 'physical' if self.scope.physical else 'raw',
-                  'scenario': str(self.scenario() or '')}
+                  'scenario': str(self.scenario() or ''), 'suite': str(self.suite.folder or '')}
         for name, value in values.items():
             self.settings.setValue(self._key(name), value)
         # Where the docks are; before the window was shown there is nothing to keep.
@@ -722,7 +772,9 @@ class MainWindow(QMainWindow):
             self.settings.setValue('window/geometry', self.saveGeometry())
             if self._dock_layout() is not None:
                 self.settings.setValue('studio/layout', self._dock_layout())
-            self._save_state()
+            self.save_state()
+        self.suite.tests, self.suite.report = {}, None
+        self.suite.remove_results()
         self.settings.sync()
         super().closeEvent(event)
 
@@ -730,6 +782,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             self.check_outdated()
+            self.suite.rescan()
             if self.project is None:
                 self.start.set_recent(self.recent_projects())
 
@@ -787,7 +840,7 @@ class MainWindow(QMainWindow):
         self.scenarios.blockSignals(True)
         self.scenarios.clear()
         if self.project is not None:
-            paths = find_scenarios(self.project, self.data, self.extra_scenarios)
+            paths = find_scenarios(self.project, self.data, [*self.extra_scenarios, *filter(None, [self._suite_scenario])])
             names = [path.name for path in paths]
             for path in paths:
                 label = path.name if names.count(path.name) == 1 else f'{path.name} ({path.parent.name})'
@@ -840,7 +893,7 @@ class MainWindow(QMainWindow):
             self._show_idle()
         else:
             self.check_outdated()
-        self._enable()
+        self.enable()
 
     # -- running ----------------------------------------------------------------------
 
@@ -849,7 +902,7 @@ class MainWindow(QMainWindow):
         action.setEnabled(reason is None)
         action.setToolTip(self._tips[action] if reason is None else f'{self._tips[action]}\nNot available: {reason}.')
 
-    def _enable(self):
+    def enable(self):
         running, project = self.engine.running, self.project is not None
         busy = BUSY if running else None
         closed = None if project else 'open a project first'
@@ -863,6 +916,17 @@ class MainWindow(QMainWindow):
         for action in (self.act_edit_log, self.act_convert):
             self._available(action, closed or busy or no_scenario
                             or (None if is_log_scenario(self.scenario()) else 'the scenario is not a log scenario'))
+        self._available(self.act_suite_open, closed or busy)
+        no_suite = closed or busy or (None if self.suite.folder else 'choose a test folder first')
+        self._available(self.act_suite_run, no_suite)
+        bad = len(self.suite.not_good())
+        self.act_suite_bad.setText(f'Run not good ({bad})' if bad else 'Run not good')
+        self._available(self.act_suite_bad, no_suite or (None if bad else 'all tests are good'))
+        self._available(self.act_suite_next, no_suite or (
+            None if any(test.result and not test.good for test in self.suite.tests.values()) else 'nothing to look at'))
+        self._available(self.act_suite_close, no_suite)
+        self._available(self.act_suite_report, no_suite or (
+            None if self.suite.report else 'a report needs a complete run of all tests, and none of them alone after it'))
         self._available(self.act_edit_test, closed or busy or no_scenario
                         or (None if is_test_case(self.scenario()) else 'the scenario is not a test case'))
         self.compare_button.setEnabled(not (closed or busy))
@@ -902,7 +966,7 @@ class MainWindow(QMainWindow):
                                 'this run cannot be compared with it.', 'Compare with nothing and run'):
                 return False
             self.compare_with(None)
-        self._save_state()
+        self.save_state()
         folder = project_folder(self.project)
         # Two windows may show the same project.
         result = folder / f'result-{os.getpid()}.silrun'
@@ -913,16 +977,22 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.message(f'Cannot prepare the run in {folder}: {exc}')
             return False
-        baseline = self.baseline_folder if self.comparing and not save_baseline else None
+        below = self._below(scenario)
+        baseline = Path(self.baseline_folder, below) if self.comparing and not save_baseline else None
         arguments = run_arguments(self.project, scenario, result, self.run_settings, baseline=baseline,
-                                  save_baseline=save_baseline)
+                                  save_baseline=save_baseline and Path(save_baseline, below))
+        pending = {'scenario': scenario, 'result': result, 'settings': self.settings_key()}
+        if save_baseline:
+            pending['save'], pending['save_folder'] = self._baseline_file(save_baseline, scenario), Path(save_baseline)
+        self.start_engine(arguments, pending)
+        return True
+
+    def start_engine(self, arguments, pending):
+        """Start a run; pending says what it is for."""
         self.output.clear()
         self.output.append_output('> sil.py ' + ' '.join(f'"{a}"' if ' ' in str(a) else str(a) for a in arguments)
                                   + '\n')
-        self.pending = {'scenario': scenario, 'result': result, 'settings': self._settings_key()}
-        if save_baseline:
-            self.pending['save'] = baseline_file(save_baseline, scenario)
-        self.error = None
+        self.pending, self.error = pending, None
         self._phase, self._started = run_phase(''), time.monotonic()
         self.engine.start(arguments)
         # A shown result stays on the screen; its bar says that a run is active.
@@ -931,13 +1001,18 @@ class MainWindow(QMainWindow):
             self._show_screen(self.ready)
         self._show_progress()
         self.progress_timer.start()
-        self._enable()
-        return True
+        self.enable()
 
     def _show_progress(self):
-        if not self.pending or 'result' not in self.pending:
+        if not self.pending or not {'result', 'suite'} & self.pending.keys():
             return
         elapsed = elapsed_text(time.monotonic() - self._started)
+        if 'suite' in self.pending:
+            # The first test may be long after the build.
+            elapsed = f'{self.suite.stop_text()}  \u00b7  {elapsed}'
+            self.ready.show_progress(self._phase, elapsed)
+            self._set_state('RUNNING', self.pending['suite'].name, self.ready.progress.text())
+            return
         self.ready.show_progress(self._phase, elapsed)
         self._set_state('RUNNING', self.pending['scenario'].name, self.ready.progress.text())
 
@@ -962,7 +1037,7 @@ class MainWindow(QMainWindow):
         self.pending = {'debug': name, 'scenario': scenario}
         self._set_state('RUNNING', scenario.name, 'Preparing the debug session...')
         self.engine.start(arguments)
-        self._enable()
+        self.enable()
         return True
 
     def _debug_prepared(self, code, stopped):
@@ -987,13 +1062,15 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             self.message(f'{exc}. The debug session is ready in {workspace}')
 
-    def _settings_key(self):
+    def settings_key(self):
         return (self.run_settings.warmup_ms, self.run_settings.policy, tuple(self.run_settings.cflags),
                 tuple(self.run_settings.tolerances), self.run_settings.time_tolerance_ms)
 
     def _output(self, text):
         self.output.append_output(text)
-        if self.pending and 'result' in self.pending and self._phase != 'replay':
+        if self.pending and 'suite' in self.pending:
+            self.suite.progress()
+        if self.pending and {'result', 'suite'} & self.pending.keys() and self._phase != 'replay':
             phase = run_phase(self.engine.output_text())
             if phase != self._phase:
                 self._phase = phase
@@ -1005,14 +1082,22 @@ class MainWindow(QMainWindow):
         saved = pending.get('save')
         if saved is not None and saved.is_file():
             # Saving compares with nothing; the folder is offered for the next comparison.
-            self.baseline_folder, self.comparing = str(saved.parent), False
-            self._remember_folder(saved.parent)
-            self._save_state()
+            self.baseline_folder, self.comparing = str(pending['save_folder']), False
+            self._remember_folder(pending['save_folder'])
+            self.save_state()
             pending['saved'] = saved
         if 'debug' in pending:
             self._debug_prepared(code, stopped)
         elif 'convert' in pending:
             self._log_converted(pending['convert'], code, stopped)
+        elif 'suite' in pending:
+            if stopped:
+                self.output.append_output('\nThe run was stopped.\n')
+            try:
+                self.suite.finished(stopped)
+            except Exception as exc:  # as below: the window must not stay at RUNNING
+                self.output.append_output(f'\n{traceback.format_exc()}')
+                self.show_error(pending['suite'], f'The results cannot be shown: {type(exc).__name__}: {exc}')
         elif stopped:
             self.output.append_output('\nThe run was stopped.\n')
             if self.run_data is None:
@@ -1030,17 +1115,21 @@ class MainWindow(QMainWindow):
                     run = Run.load(pending['result'])
                 except ValueError as exc:
                     problem = str(exc)
-                try:
-                    # All of it is in memory now.
-                    pending['result'].unlink()
-                except OSError:
-                    pass
             if run is not None and run.metadata['scenario']['name'] != pending['scenario'].name:
                 problem = f'The result belongs to the scenario {run.metadata["scenario"]["name"]}; run again.'
                 run = None
             if run is not None and EXIT_CODES[run.verdict] != code:
                 problem = f'The engine ended with code {code} although the result says {run.verdict}; see Output.'
                 run = None
+            if run is not None:
+                kept = self.suite.adopt(pending['scenario'], run, pending['result'])
+                if kept is not None:
+                    pending['file'] = kept
+            try:
+                # All of it is in memory now.
+                pending['result'].unlink(missing_ok=True)
+            except OSError:
+                pass
             if run is not None:
                 try:
                     self.show_run(run, pending)
@@ -1052,13 +1141,13 @@ class MainWindow(QMainWindow):
                     # At once: whatever follows, the run has ended.
                     self._set_state('ERROR', pending['scenario'].name, problem)
             if run is None:
-                self._show_error(pending['scenario'], problem)
+                self.show_error(pending['scenario'], problem)
             elif 'save' in pending and run.verdict == 'FAIL' and 'saved' not in pending:
                 self.message('No baseline was saved, because the run failed: it would hold the fault.')
-        self._enable()
+        self.enable()
         self.run_finished.emit()
 
-    def _show_error(self, scenario, problem=None):
+    def show_error(self, scenario, problem=None):
         headline, lines = error_summary(self.output.toPlainText())
         headline = problem or headline
         self.run_data, self.watch, self.run_context, self.outdated = None, None, None, []
@@ -1067,7 +1156,7 @@ class MainWindow(QMainWindow):
         line = lines[0].split(' [')[0] if lines else None
         locations = [] if problem else error_locations(lines) or error_locations([headline])
         location = locations[0] if locations else None
-        found = None if problem or location else scenario_problems(self.output.toPlainText())
+        found = None if problem or location or scenario.is_dir() else scenario_problems(self.output.toPlainText())
         if location is not None:
             # A relative path of a message means the project folder.
             file = find_file(location.file, self.project.parent)
@@ -1101,6 +1190,87 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.output)
         if line is not None:
             self.output.show_line(line)
+
+    # -- a folder of tests --------------------------------------------------------------
+
+    def choose_suite(self):
+        start = self.suite.folder or self.project.parent
+        folder = self.ask_folder('Folder with test cases and scenarios', str(start))
+        if folder and self.suite.open(folder):
+            self.save_state()
+            return True
+        return False
+
+    def show_suite(self, shown):
+        """The list stays on every screen, because a test without a result has none of its own."""
+        self.suite_dock.setVisible(shown)
+        if shown:
+            self.resizeDocks([self.suite_dock], [SUITE_WIDTH], Qt.Orientation.Horizontal)
+            if self._result_shown:
+                self.resizeDocks([self.suite_dock, self.signal_dock], [1000, 1000], Qt.Orientation.Vertical)
+
+    def choose_scenario(self, path):
+        """Select a test in the list of scenarios, which does not have to know it before."""
+        if self.scenario() != path:
+            if self.scenarios.findData(str(path)) < 0:
+                self._suite_scenario = str(path)
+            self.fill_scenarios(path)
+
+    def scenario_chosen(self):
+        """After choose_scenario for a test without a result: as if it was selected in the list of scenarios."""
+        if self.error is not None:
+            self.error = None
+            self._show_idle()
+        self._scenario_changed()
+
+    def show_problem(self, path, verdict, lines):
+        """Show a test that has no values to look at, with what the engine said about it."""
+        self.run_data, self.watch, self.run_context, self.outdated = None, None, None, []
+        self._clear_views()
+        self.error = lines[0] if lines else verdict
+        if is_test_case(path):
+            step = 'Edit test case...', 'Correct the marked cells', self.edit_test_case
+        else:
+            step = 'Open the file', f'Open {path}', lambda: self.open_scenario(path)
+        if not self.engine.running:
+            self._set_state(verdict, path.name, self.error, step, tip='\n'.join(lines))
+        self._show_screen(self.ready)
+        self.ready.show_error(f'{path.name} has no values to look at.', '\n'.join(lines))
+        self.enable()
+
+    def show_stopped(self, folder):
+        """The run of a folder was stopped before its first test ended."""
+        if self.run_data is None:
+            self._show_idle()
+            self.ready.show_stopped()
+            self._set_state('STOPPED', folder.name, 'The run was stopped before a test ended.')
+        else:
+            self.check_outdated()
+            self._show_verdict()
+
+    def take_view(self):
+        """The lanes, time range and cursor of the shown result."""
+        self._keep_view()
+        return self.view_state
+
+    def set_view(self, view):
+        """What the next result is shown with; None lets it choose its own signals."""
+        self.inspector.set_run(None)
+        self.run_data = None
+        self.view_state = view or {'lanes': None, 'range': None, 'cursor': 0}
+
+    def save_report(self):
+        target = self.ask_save('Save the report to', str(self.project.parent / f'{self.suite.folder.name}.html'),
+                               'Reports (*.html)')
+        if not target:
+            return
+        target = Path(target)
+        target = target if target.suffix else target.with_suffix('.html')
+        try:
+            self.suite.save_report(target)
+            self.open_path(target)
+        except OSError as exc:
+            self.message(f'Cannot save or open the report: {exc}')
 
     def show_log(self, line=None):
         """Bring the output into view, at a line of it if one is given."""
@@ -1202,7 +1372,7 @@ class MainWindow(QMainWindow):
         self._keep_view()
         self._differences, self._position = run.differences(), 0
         self.run_data, self.error = run, None
-        self.run_context = context
+        self.run_context, self.view_owner = context, context['scenario']
         self.watch = InputWatch(self.project, run.metadata['inputs'])
         lanes = self.view_state['lanes']
         known = lanes and any(key in run.by_key for lane in lanes for key in lane)
@@ -1317,7 +1487,8 @@ class MainWindow(QMainWindow):
         if run.verdict != 'NOT CHECKED' or run.baseline_info:
             return None
         try:
-            found = find_baselines(self.project, self.run_context['scenario'], self.baseline_folders)
+            found = find_baselines(self.project, self.run_context['scenario'], self.baseline_folders,
+                                   self._below(self.run_context['scenario']))
         except ValueError as exc:
             self.output.append_output(f'\nERROR: {exc}\n')
             return None
@@ -1325,6 +1496,9 @@ class MainWindow(QMainWindow):
         return chosen if chosen in found else found[0] if found else None
 
     def _show_verdict(self):
+        if self.pending and 'suite' in self.pending:
+            # The bar tells how far the other tests are.
+            return
         run = self.run_data
         name = self.run_context['scenario'].name
         if self.outdated:
@@ -1342,7 +1516,7 @@ class MainWindow(QMainWindow):
             tip = f'{saved}\n{sentence}'
         self._set_state(run.verdict, name, sentence, self._next_step(run, offered), run.assumptions, tip)
 
-    def _refresh_verdict(self):
+    def refresh_verdict(self):
         """Offer what fits now, after the choice of Compare with changed."""
         if self.run_data is not None and not self.engine.running:
             self._show_verdict()
@@ -1358,12 +1532,12 @@ class MainWindow(QMainWindow):
             reasons.append(f'{names} changed since the run')
         if self.scenario() is not None and self.scenario() != self.run_context['scenario']:
             reasons.append(f'the scenario {self.scenario().name} is selected now')
-        if self._settings_key() != self.run_context['settings']:
+        if self.settings_key() != self.run_context['settings']:
             reasons.append('the run settings changed')
         if reasons != self.outdated:
             self.outdated = reasons
             self._show_verdict()
-            self._enable()
+            self.enable()
 
     # -- navigation -------------------------------------------------------------------
 
@@ -1378,7 +1552,7 @@ class MainWindow(QMainWindow):
         self.signals.set_checked([column.key for column in self.scope.shown_columns() if column.key != preview],
                                  preview)
         self._cursor_changed()
-        self._enable()
+        self.enable()
 
     def _toggle_signal(self, key, checked):
         if checked:
@@ -1420,7 +1594,7 @@ class MainWindow(QMainWindow):
         self.scope.set_current(name if kind == 'column' else None)
         self.connections.set_travel(self.inspector.can_travel(-1), self.inspector.can_travel(1))
         self._follow_position()
-        self._enable()
+        self.enable()
 
     def _follow_position(self):
         """The position of the button is that of the shown signal, or of the difference that was shown last."""
@@ -1486,7 +1660,7 @@ class MainWindow(QMainWindow):
         found, problem = [], None
         if scenario is not None:
             try:
-                found = find_baselines(self.project, scenario, self.baseline_folders)
+                found = find_baselines(self.project, scenario, self.baseline_folders, self._below(scenario))
             except ValueError as exc:
                 problem = str(exc)
         chosen = Path(self.baseline_folder).resolve() if self.comparing else None
@@ -1516,10 +1690,10 @@ class MainWindow(QMainWindow):
         if folder is not None:
             self.baseline_folder = str(folder)
             self._remember_folder(folder)
-        self._save_state()
-        self._enable()
+        self.save_state()
+        self.enable()
         if folder is None:
-            self._refresh_verdict()
+            self.refresh_verdict()
             return True
         return self.run()
 
@@ -1530,7 +1704,7 @@ class MainWindow(QMainWindow):
                                  self.baseline_folder or str(self.project.parent))
         if not folder:
             return False
-        if not baseline_file(folder, self.scenario()).is_file():
+        if not self._baseline_file(folder, self.scenario()).is_file():
             self.message(f'{folder} holds no baseline of {self.scenario().name}.')
             return False
         return self.compare_with(folder)
@@ -1549,7 +1723,7 @@ class MainWindow(QMainWindow):
             return False
         folder = default_baseline_folder(self.project)
         while True:
-            if baseline_file(folder, scenario).exists():
+            if self._baseline_file(folder, scenario).exists():
                 why = f'{baseline_file(folder, scenario).name} is there already and is never replaced'
             elif not writable_folder(folder):
                 why = f'nothing can be written to {folder}'
@@ -1642,7 +1816,7 @@ class MainWindow(QMainWindow):
         self.pending = {'convert': target, 'scenario': scenario}
         self._set_state('RUNNING', scenario.name, 'Reading the log and writing the test case...')
         self.engine.start(arguments)
-        self._enable()
+        self.enable()
         return True
 
     def _log_converted(self, target, code, stopped):
@@ -1712,7 +1886,8 @@ class MainWindow(QMainWindow):
             self._show_idle()
         else:
             self.check_outdated()
-        self._enable()
+        self.suite.rescan()
+        self.enable()
 
     def _run_case(self, path):
         if self.engine.running:
@@ -1738,7 +1913,7 @@ class MainWindow(QMainWindow):
                 self._show_idle()
             else:
                 self.check_outdated()
-            self._enable()
+            self.enable()
 
     def _keep_log_inputs(self, dialog):
         self.settings.setValue(self._key('log_inputs'), json.dumps(dialog.inputs()))
@@ -1763,9 +1938,10 @@ class MainWindow(QMainWindow):
         dialog = RunSettingsDialog(self.run_settings, self)
         if dialog.exec():
             self.run_settings = dialog.settings()
-            self._save_state()
+            self.save_state()
             self.check_outdated()
-            self._enable()
+            self.suite.check()
+            self.enable()
 
     def show_help(self):
         from studio.dialogs import HelpDialog
