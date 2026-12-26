@@ -19,13 +19,14 @@ from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, MismatchPanel, OutputPanel
 from studio.runner import EngineProcess
 from studio.scope import MIN_LANE_HEIGHT, Scope
-from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, debug_arguments,
-                            debug_workspace, default_baseline_folder, drop_kind, elapsed_text, error_locations,
-                            error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
-                            home_folder, is_log_scenario, is_test_case, lane_ranges, lanes, milliseconds, newest_log_inputs,
-                            open_vscode, project_folder, project_id, project_title, read_project, replace_file, run_arguments,
-                            run_phase, scenario_problems, settings_summary, stored, takes_warmup, texts, tick_number,
-                            time_range, valid_log_inputs, viewable, writable_folder)
+from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
+                            debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
+                            error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
+                            find_vscode, free_name, home_folder, is_log_scenario, is_test_case, lane_ranges, lanes,
+                            milliseconds, newest_log_inputs, open_vscode, project_folder, project_id, project_title,
+                            read_project, replace_file, run_arguments, run_phase, scenario_problems, settings_summary,
+                            stored, takes_warmup, texts, tick_number, time_range, valid_log_inputs, viewable,
+                            writable_folder)
 from studio.signals import SignalList
 from studio.start import OneClick, ReadyPage, StartPage
 from studio.verdict import VerdictBar
@@ -147,9 +148,10 @@ class MainWindow(QMainWindow):
 
     def _action(self, text, name, tip, shortcut, slot):
         action = QAction(icon(name), text, self)
-        self._tips[action] = f'{tip} ({shortcut})'
+        self._tips[action] = f'{tip} ({shortcut})' if shortcut else tip
         action.setToolTip(self._tips[action])
-        action.setShortcut(QKeySequence(shortcut))
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
         # A held key must not run, stop or ask again and again; only walking through the differences goes on.
         action.setAutoRepeat(shortcut == 'F4')
         action.triggered.connect(slot)
@@ -166,6 +168,9 @@ class MainWindow(QMainWindow):
                                     lambda: self.new_log_scenario())
         self.act_edit_log = self._action('Edit log scenario...', 'log', 'Change the log, DBC or definitions files of the '
                                          'selected scenario', 'Ctrl+Shift+L', lambda: self.edit_log_scenario())
+        self.act_convert = self._action('Log to test case...', 'new', 'Write the inputs of the selected log scenario as a '
+                                        'test case, to change them and to add what is expected', None,
+                                        lambda: self.convert_log())
         self.act_test = self._action('New test case...', 'new', 'Write a test case as a table of steps', 'Ctrl+T',
                                      lambda: self.new_test_case())
         self.act_edit_test = self._action('Edit test case...', 'new', 'Change the steps of the selected test case',
@@ -247,6 +252,7 @@ class MainWindow(QMainWindow):
         bar.addWidget(space)
         self.more_button, menu = self._menu_button('More', 'more', 'Edit the scenario, export and run settings')
         menu.addAction(self.act_edit_log)
+        menu.addAction(self.act_convert)
         menu.addAction(self.act_edit_test)
         menu.addSeparator()
         menu.addAction(self.act_csv)
@@ -854,8 +860,9 @@ class MainWindow(QMainWindow):
             self._available(action, closed or busy)
         for action in (self.act_run, self.act_save):
             self._available(action, closed or busy or no_scenario)
-        self._available(self.act_edit_log, closed or busy or no_scenario
-                        or (None if is_log_scenario(self.scenario()) else 'the scenario is not a log scenario'))
+        for action in (self.act_edit_log, self.act_convert):
+            self._available(action, closed or busy or no_scenario
+                            or (None if is_log_scenario(self.scenario()) else 'the scenario is not a log scenario'))
         self._available(self.act_edit_test, closed or busy or no_scenario
                         or (None if is_test_case(self.scenario()) else 'the scenario is not a test case'))
         self.compare_button.setEnabled(not (closed or busy))
@@ -928,7 +935,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _show_progress(self):
-        if not self.pending or 'debug' in self.pending:
+        if not self.pending or 'result' not in self.pending:
             return
         elapsed = elapsed_text(time.monotonic() - self._started)
         self.ready.show_progress(self._phase, elapsed)
@@ -986,7 +993,7 @@ class MainWindow(QMainWindow):
 
     def _output(self, text):
         self.output.append_output(text)
-        if self.pending and 'debug' not in self.pending and self._phase != 'replay':
+        if self.pending and 'result' in self.pending and self._phase != 'replay':
             phase = run_phase(self.engine.output_text())
             if phase != self._phase:
                 self._phase = phase
@@ -1004,6 +1011,8 @@ class MainWindow(QMainWindow):
             pending['saved'] = saved
         if 'debug' in pending:
             self._debug_prepared(code, stopped)
+        elif 'convert' in pending:
+            self._log_converted(pending['convert'], code, stopped)
         elif stopped:
             self.output.append_output('\nThe run was stopped.\n')
             if self.run_data is None:
@@ -1611,6 +1620,49 @@ class MainWindow(QMainWindow):
     def edit_test_case(self):
         if self.scenario() is not None:
             self._open_editor(self.scenario())
+
+    def convert_log(self):
+        """Write the inputs of the log scenario as a test case and open it."""
+        scenario = self.scenario()
+        if self.engine.running or scenario is None or not is_log_scenario(scenario):
+            return False
+        chosen = self.ask_save('Write the test case to', str(free_name(scenario.with_name(f'{scenario.stem}-test.json'))),
+                               'Test cases (*.json)')
+        if not chosen:
+            return False
+        target = Path(chosen)
+        if target.suffix.lower() != '.json':
+            target = target.with_name(f'{target.name}.json')
+        if target.exists():
+            self.message(f'{target.name} exists already and is never replaced; choose another name.')
+            return False
+        arguments = convert_arguments(self.project, scenario, target, self.run_settings.cflags)
+        self.output.append_output('\n> sil.py ' + ' '.join(f'"{a}"' if ' ' in str(a) else str(a) for a in arguments)
+                                  + '\n')
+        self.pending = {'convert': target, 'scenario': scenario}
+        self._set_state('RUNNING', scenario.name, 'Reading the log and writing the test case...')
+        self.engine.start(arguments)
+        self._enable()
+        return True
+
+    def _log_converted(self, target, code, stopped):
+        if self.run_data is None:
+            self.error = None
+            self._show_idle()
+        else:
+            self._show_verdict()
+        if stopped:
+            # The file did not exist before, so whatever is there now is an unfinished part of this one.
+            target.unlink(missing_ok=True)
+            self.output.append_output('\nThe test case was not written: stopped.\n')
+            return
+        # What was held, limited or skipped in the log is said there, and nowhere in the test case.
+        self.open_details('log')
+        if code or not target.is_file():
+            self.message(f'Cannot write the test case.\n\n{error_summary(self.engine.output_text())[0]}')
+            return
+        self.add_scenario(target)
+        self._open_editor(target)
 
     def _open_editor(self, path):
         from studio.case_editor import CaseEditor

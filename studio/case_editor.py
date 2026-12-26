@@ -13,7 +13,7 @@ from sil_build import load_generation, replay_fields
 from sil_testcase import Names, find_problems
 from studio.dialogs import Dialog, digits_only, quiet_button
 from studio.runner import EngineProcess
-from studio.session import InputWatch, error_summary, generate_arguments, replace_file, testcase_folder
+from studio.session import InputWatch, error_summary, free_name, generate_arguments, replace_file, testcase_folder
 from studio.testcase import EXPECT, SET, SYNTAX, CaseDocument, format_cell, number_of, parse_cell, with_value
 
 
@@ -1036,7 +1036,7 @@ class CaseEditor(Dialog):
     def save_as(self):
         self._commit()
         start = self.path or self.project.parent / 'test.json'
-        chosen = self.ask_save('Save the test case', str(self._free_name(start)), 'Test cases (*.json)')
+        chosen = self.ask_save('Save the test case', str(free_name(start)), 'Test cases (*.json)')
         if not chosen:
             return False
         path = Path(chosen)
@@ -1046,14 +1046,6 @@ class CaseEditor(Dialog):
             self.message(f'{path.name} exists already; choose another name.')
             return False
         return self._write(path)
-
-    @staticmethod
-    def _free_name(path):
-        number, found = 1, path
-        while found.exists():
-            number += 1
-            found = path.with_name(f'{path.stem}-{number}.json')
-        return found
 
     def _write(self, path):
         data = self.document.dumps().encode('utf-8')

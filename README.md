@@ -65,6 +65,14 @@ A test case sets inputs in steps and says what the outputs must be, in physical 
 
 The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). It marks wrong cells while you type, runs the file and shows which checks failed.
 
+To make a test case from a log scenario, choose **More > Log to test case...** or run:
+
+```
+python sil.py project.json --log-to-test drive.json --output drive-test.json
+```
+
+It holds the same inputs in every tick, but names a value only where it changes. Change them and add what you expect; the log is not needed any more.
+
 A log scenario is a JSON file next to the log:
 
 ```json

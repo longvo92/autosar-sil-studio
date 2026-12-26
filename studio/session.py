@@ -1,6 +1,7 @@
 """What the window needs around the command line, without Qt: folders, arguments, scenarios and messages."""
 import csv
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -144,6 +145,21 @@ def generate_arguments(project, work, cflags=()):
     return [project, '--stage', 'generate', '--work-dir', work, *(f'--cflag={flag}' for flag in cflags)]
 
 
+def convert_arguments(project, scenario, target, cflags=()):
+    """The arguments that write the inputs of a log scenario as a test case."""
+    return [project, '--work-dir', testcase_folder(project), '--log-to-test', scenario, '--output', target,
+            *(f'--cflag={flag}' for flag in cflags)]
+
+
+def free_name(path):
+    """The path itself, or with a number if that file exists."""
+    number, found = 1, path
+    while found.exists():
+        number += 1
+        found = path.with_name(f'{path.stem}-{number}{path.suffix}')
+    return found
+
+
 def debug_arguments(project, scenario, settings, name, time_ms):
     """The arguments that prepare a debug session; its work directory is separate from that of the runs."""
     return [project, '--work-dir', project_folder(project) / 'd', '--scenario', scenario,
@@ -250,36 +266,45 @@ def read_project(path):
     return data
 
 
-def is_log_scenario(path):
-    if path.suffix.lower() != '.json':
-        return False
+@lru_cache(maxsize=64)
+def _json_keys(path, _changed, _size):
     try:
         data = json.loads(path.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and 'log' in data
+        return frozenset()
+    return frozenset(data) if isinstance(data, dict) else frozenset()
+
+
+def json_keys(path):
+    """The names at the top of a JSON file, none if it is none; read again only after its time or size changed.
+
+    The buttons ask with every click, and a test case that was made from a log has megabytes.
+    """
+    path = Path(path)
+    if path.suffix.lower() != '.json':
+        return frozenset()
+    try:
+        status = path.stat()
+    except OSError:
+        return frozenset()
+    return _json_keys(path, status.st_mtime_ns, status.st_size)
+
+
+def is_log_scenario(path):
+    return 'log' in json_keys(path)
 
 
 def takes_warmup(path):
     """Whether the warm-up of the run settings applies: a log scenario has its own, a test case needs none."""
-    if path.suffix.lower() != '.json':
-        return True
-    try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        return True
-    return not (isinstance(data, dict) and ('log' in data or 'steps' in data))
+    return not json_keys(path) & {'log', 'steps'}
 
 
 def is_test_case(path):
     """Whether a scenario file is a test case; the tolerances of the run settings are for those only."""
-    if path.suffix.lower() != '.json':
-        return False
-    try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and 'steps' in data
+    return 'steps' in json_keys(path)
+
+
+LONG_TEST_CASE = re.compile(rb'"steps"\s*:\s*\[\s*\{\s*"time_ms"\s*:')
 
 
 def is_scenario(path):
@@ -289,7 +314,9 @@ def is_scenario(path):
             return is_scenario_header(csv_header(path))
         if path.suffix.lower() == '.json':
             if path.stat().st_size > 100_000:
-                return False
+                # Of the scenarios only a test case is long, and reading every large file would take too long.
+                with path.open('rb') as stream:
+                    return LONG_TEST_CASE.search(stream.read(20_000)) is not None
             return is_scenario_data(json.loads(path.read_text(encoding='utf-8-sig')))
     except (OSError, ValueError, csv.Error):
         return False
@@ -538,9 +565,9 @@ def log_inputs(scenario):
         return str((scenario.parent / name).resolve())
 
     try:
-        data = json.loads(scenario.read_text(encoding='utf-8-sig'))
-        if not isinstance(data, dict) or 'log' not in data:
+        if not is_log_scenario(scenario):
             return None
+        data = json.loads(scenario.read_text(encoding='utf-8-sig'))
         entries = [entry if isinstance(entry, dict) else {'file': entry} for entry in data['dbc']]
         result = {'dbc': [[full(entry['file']), str(entry.get('channel', ''))] for entry in entries],
                   'signals': full(data['signals']), 'warmup': str(data.get('warmup_ms', ''))}

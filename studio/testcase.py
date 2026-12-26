@@ -8,6 +8,7 @@ import json
 import re
 
 from sil_contract import unique_object
+from sil_testcase import case_text
 
 
 SET, EXPECT = 'set', 'expect'
@@ -214,20 +215,8 @@ class CaseDocument:
         return {**self.head, 'steps': [step.data for step in self.steps]}
 
     def dumps(self):
-        """The text of the file: a few lines per step, so that a comparison in Git shows the steps that changed."""
-        def text(value):
-            return json.dumps(value, ensure_ascii=False)
-
-        lines = [f'  {text(key)}: {text(value)},' for key, value in self.head.items() if key != 'duration_ms']
-        if 'duration_ms' in self.head:
-            lines.append(f'  "duration_ms": {text(self.head["duration_ms"])},')
-        steps = []
-        for step in self.steps:
-            data = step.data
-            first = ', '.join(f'{text(key)}: {text(value)}' for key, value in data.items() if key not in (SET, EXPECT))
-            steps.append(',\n     '.join([f'    {{{first}', *(f'"{part}": {text(data[part])}' for part in (SET, EXPECT)
-                                                             if data.get(part))]) + '}')
-        return '\n'.join(['{', *lines, '  "steps": [', ',\n'.join(steps), '  ]', '}', ''])
+        """The text of the file."""
+        return case_text(self.spec())
 
     # -- reading ------------------------------------------------------------------------
 

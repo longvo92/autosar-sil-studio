@@ -186,6 +186,54 @@ class TestJobs(WindowCase):
         self.assertEqual(self.messages, [])
         self.assertEqual(steps.names, ['drop log', 'Create scenario', 'Run'])
 
+    @unittest.skipUnless(HAVE_LOGS, 'Optional python-can and cantools are unavailable')
+    def test_from_a_log_to_a_regression_test(self):
+        folder = self.root / 'job convert'
+        shutil.copytree(Path(__file__).resolve().parents[1] / 'examples' / 'mapping', folder)
+        window = self.window()
+        window.open_project(folder / 'project.json')
+        window.add_scenario(folder / 'plug.json')
+        self.assertFalse(window.act_convert.isEnabled())
+        self.assertFalse(window.convert_log())
+        window.add_scenario(folder / 'drive.json')
+        self.assertTrue(window.act_convert.isEnabled())
+        window.ask_save = lambda title, start, filters: str(folder / 'plug')
+        self.assertFalse(window.convert_log())
+        self.assertIn('plug.json exists already', self.messages.pop())
+
+        proposed = []
+        window.ask_save = lambda title, start, filters: proposed.append(start) or start
+        window.act_convert.trigger()
+        wait(window.run_finished)
+        target, editor = folder / 'drive-test.json', window.case_editor
+        self.assertEqual((proposed, window.scenario(), editor.path), ([str(target)], target, target))
+        editor.ask_to_save = lambda: 'discard'
+        wait(editor.loaded)
+        self.assertEqual((editor.table.problems, editor.general), ({}, []))
+        self.assertIn('input RP_Vehicle_Enable is the constant 1', window.output.toPlainText())
+        # Run it, take over what came out, and it is a regression test.
+        editor.show_signals(expect=['PP_Control_SpeedLimit'])
+        editor.save_and_run()
+        wait(window.run_finished)
+        settle()
+        self.assertEqual(window.verdict.state, 'NOT CHECKED', window.output.toPlainText()[-3000:])
+        editor.select([(80, 'expect', 'PP_Control_SpeedLimit')])
+        editor.take_outputs()
+        editor.save_and_run()
+        wait(window.run_finished)
+        settle()
+        self.assertEqual(window.verdict.state, 'PASS')
+        self.assertEqual(self.messages, [])
+
+        # What cannot be converted leaves no file and keeps the scenario.
+        log = json.loads((folder / 'drive.json').read_text(encoding='utf-8'))
+        (folder / 'broken.json').write_text(json.dumps({**log, 'dbc': ['none.dbc']}), encoding='utf-8')
+        window.add_scenario(folder / 'broken.json')
+        self.assertTrue(window.convert_log())
+        wait(window.run_finished)
+        self.assertIn('Cannot write the test case', self.messages.pop())
+        self.assertEqual((window.scenario().name, (folder / 'broken-test.json').exists()), ('broken.json', False))
+
     def test_compare_a_new_release_with_the_old_one(self):
         project = write_project(self.root / 'job compare')
         window = self.window()

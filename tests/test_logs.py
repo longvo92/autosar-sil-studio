@@ -449,6 +449,75 @@ class TestLogScenarios(unittest.TestCase):
         self.assertEqual(run(self.path, '--check-log', target).returncode, 2)
         self.assertEqual(run(self.path, '--scenario', self.scenario(), '--check-log', target, '--quiet').returncode, 2)
 
+    def converted(self, scenario):
+        """The test case of a log scenario, after both were encoded and compared from the outside as well."""
+        from sil_logtest import write_log_test
+
+        _, dataset, fields = self.encode(scenario, 'log')
+        project, tick, _, _ = generate_code(self.path, self.root / 'generated')
+        target = self.root / f'{scenario.stem}-test.json'
+        lines = write_log_test(scenario, target, project.fields, project.model, tick)
+        _, copy, _ = self.encode(target, 'test')
+        self.assertEqual(copy.read_bytes(), dataset.read_bytes())
+        return json.loads(target.read_text(encoding='utf-8')), lines
+
+    def test_a_test_case_gives_the_inputs_of_the_log(self):
+        case, lines = self.converted(self.scenario())
+        steps = {step['time_ms']: step['set'] for step in case['steps']}
+        self.assertEqual(case['duration_ms'], (max(frame[0] for frame in self.frames) // (TICK * 1000) + 1) * TICK)
+        self.assertFalse([step for step in case['steps'] if 'expect' in step])
+        # Physical values, and a signal only where it changes.
+        self.assertEqual((steps[0]['Veh_Temp'], steps[0]['Veh_Torque'], steps[0]['Veh_Flag']), (-31, -10, True))
+        self.assertEqual([time for time in steps if 'Veh_Silent' in steps[time]], [0])
+        last = {}
+        for time in sorted(steps):
+            for name, value in steps[time].items():
+                self.assertNotEqual(last.get(name), value, (time, name))
+                last[name] = value
+        self.assertIn('  input Veh_Silent has no sample in the log, held at 8', lines)
+        self.assertIn('only repeat the one before', lines[0])
+
+    def test_a_test_case_of_a_part_with_a_warm_up(self):
+        case, lines = self.converted(self.scenario('part', start_ms=200, duration_ms=300, warmup_ms=95))
+        self.assertEqual(case['duration_ms'], 300)
+        # A test case has no warm-up, so the step says where it ends.
+        marked, = [step for step in case['steps'] if 'comment' in step]
+        self.assertEqual(marked['time_ms'], 100)
+        self.assertIn('expect nothing before', marked['comment'])
+        self.assertTrue([line for line in lines if 'before 95 ms' in line])
+        case, _ = self.converted(self.scenario('long', duration_ms=100, warmup_ms=5000))
+        self.assertFalse([step for step in case['steps'] if 'comment' in step])
+
+    def test_the_sign_of_zero_and_the_last_bit_of_a_float_stay(self):
+        write_blf(self.root / 'zero.blf', [(10_000 * index, 1, 0x100, struct.pack('<f4x', value), {}) for index, value in
+                                           enumerate((0.0, 0.0, 0.1, 1 / 3, 1e-40, 0.0, 3.4e38, 16777217.0))])
+        write_csv(self.root / 'negative.csv', [('input', 'Veh', 'Speed', 'Speed', 'Fast', '', 'x*(-1)', '')])
+        case, _ = self.converted(self.scenario('zero', log='zero.blf', signals='negative.csv'))
+        self.assertEqual([str(step['set']['Veh_Speed']) for step in case['steps'][:3]], ['-0.0', '-0.1', '-0.333333343'])
+        self.assertEqual(len(case['steps']), 7)
+
+    def test_log_to_test_of_the_command_line(self):
+        from tests.test_result import run
+
+        target, scenario = self.root / 'made.json', self.scenario()
+        result = run(self.path, '--log-to-test', scenario, '--output', target)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn('Its inputs equal those of the log scenario in every tick', result.stdout)
+        before = target.read_bytes()
+        result = run(self.path, '--log-to-test', scenario, '--output', target)
+        self.assertIn('exists already', result.stdout + (result.stderr or ''))
+        self.assertEqual((result.returncode, target.read_bytes()), (1, before))
+        # The problems of a log scenario are those of a run, and nothing is written.
+        other = self.root / 'other.json'
+        for source, part in ((self.scenario('wrong', dbc=['chassis.dbc']), 'no DBC has a message Fast'),
+                             (target, 'not a log scenario')):
+            result = run(self.path, '--log-to-test', source, '--output', other)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(part, result.stdout + (result.stderr or ''))
+            self.assertFalse(other.exists())
+        self.assertEqual(run(self.path, '--log-to-test', scenario).returncode, 2)
+        self.assertEqual(run(self.path, '--log-to-test', scenario, '--output', other, '--quiet').returncode, 2)
+
     def test_every_note_of_a_log_has_a_group(self):
         from sil_scenarios import assumption_lines, group_assumptions
 

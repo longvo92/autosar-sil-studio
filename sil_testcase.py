@@ -134,6 +134,26 @@ def decimal(value):
     return str(int(value)) if value == int(value) and abs(value) < 10**15 else f'{float(value):.9g}'
 
 
+def negative_zero(value):
+    return isinstance(value, float) and value == 0 and math.copysign(1, value) < 0
+
+
+def case_text(spec):
+    """The text of a test case: a few lines per step, so that a comparison in Git shows the steps that changed."""
+    def text(value):
+        return json.dumps(value, ensure_ascii=False)
+
+    lines = [f'  {text(key)}: {text(value)},' for key, value in spec.items() if key not in ('duration_ms', 'steps')]
+    if 'duration_ms' in spec:
+        lines.append(f'  "duration_ms": {text(spec["duration_ms"])},')
+    steps = []
+    for step in spec['steps']:
+        first = ', '.join(f'{text(key)}: {text(value)}' for key, value in step.items() if key not in ('set', 'expect'))
+        steps.append(',\n     '.join([f'    {{{first}', *(f'"{part}": {text(step[part])}' for part in ('set', 'expect')
+                                                         if step.get(part))]) + '}')
+    return '\n'.join(['{', *lines, '  "steps": [', ',\n'.join(steps), '  ]', '}', ''])
+
+
 class Quantity:
     """The unit of one column: turns written values into raw ones and raw ones into text."""
 
@@ -143,11 +163,16 @@ class Quantity:
         # Whether the physical value may differ from the raw one in a way that is not recorded.
         self.unknown = unknown and self.scaling is None
         # A converted log repeats its values many thousand times, and exact arithmetic is slow.
-        self._known = {}
+        self._known, self._factors = {}, None
         if self.type == 'boolean' and not texts:
             self.texts = {0: 'FALSE', 1: 'TRUE'}
 
     def factors(self):
+        if self._factors is None:
+            self._factors = self._read_factors()
+        return self._factors
+
+    def _read_factors(self):
         reason = 'its CompuMethod is not supported' if self.scaling == 'unsupported' else \
             'its physical scaling is not recorded' if self.unknown else ''
         check(not reason, f'{reason}; write the raw value: {{"raw": 7}} in set, "raw": true in expect')
@@ -183,6 +208,8 @@ class Quantity:
 
     def written(self, raw):
         """The value that a test case writes for a raw one and that is read back as exactly the same."""
+        if negative_zero(raw) and self.type == 'float32':
+            return raw if self.scaling is None and not self.unknown else {'raw': raw}
         text = self.texts.get(raw)
         if self.type == 'boolean' and text in (None, 'FALSE', 'TRUE'):
             return bool(raw)
@@ -203,6 +230,9 @@ class Quantity:
 
     def single(self, value):
         """The one raw value that a written value stands for; one that the type cannot hold is an error."""
+        if negative_zero(value) and self.type == 'float32' and self.scaling is None and not self.unknown:
+            # Exact arithmetic knows no sign of zero.
+            return value
         # True equals 1, but they do not mean the same.
         key = type(value), value
         if isinstance(value, (bool, int, float, str)):
