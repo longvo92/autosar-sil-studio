@@ -5,12 +5,13 @@ import math
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QDrag, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QDrag, QKeySequence, QPainterPath, QPolygonF, QShortcut
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QToolTip, QVBoxLayout, QWidget)
 
 from studio import theme
+from studio.connections import Connections
 from studio.model import CHANGE, MISMATCH, decimate, merge_spans, spans
 from studio.trace import Trace
 from studio.tracing import TraceView
@@ -19,6 +20,8 @@ from studio.values import converted, enum_text
 
 KEYS_MIME = 'application/x-aswsil-keys'
 LANE_MIME = 'application/x-aswsil-lane'
+# What the middle of the window shows: the curves, the way of a difference, or the neighbors of a component.
+SCOPE, TRACE, CONNECTIONS = 'scope', 'trace', 'connections'
 AXIS_WIDTH = 96
 RIGHT_MARGIN = 22
 MIN_LANE_HEIGHT = 62
@@ -32,11 +35,11 @@ DENSE = 600
 
 
 class Spans(pg.GraphicsObject):
-    """Ranges of time painted over the whole height of a lane, or as a strip at its bottom."""
+    """Ranges of time painted over the whole height of a lane, or as a strip, lift pixels above its bottom."""
 
-    def __init__(self, brush, strip=0):
+    def __init__(self, brush, strip=0, lift=0):
         super().__init__()
-        self.brush, self.strip = brush, strip
+        self.brush, self.strip, self.lift = brush, strip, lift
         self.pairs = np.empty((0, 2))
 
     def set_spans(self, pairs):
@@ -65,9 +68,53 @@ class Spans(pg.GraphicsObject):
             # A range shorter than a pixel stays visible.
             area.setWidth(max(area.width(), 1.5))
             if self.strip:
+                area.moveBottom(area.bottom() - self.lift)
                 area.setTop(area.bottom() - self.strip)
             painter.fillRect(area, self.brush)
         painter.restore()
+
+
+class Between(pg.GraphicsObject):
+    """The area between a value and the one that was wanted, so that the eye finds how far they are apart."""
+
+    # With more pieces than this the area is a pattern that tells nothing and takes long to draw.
+    MOST = 400
+
+    def __init__(self, brush):
+        super().__init__()
+        self.brush, self.path = brush, QPainterPath()
+
+    def set_lines(self, times, first, second):
+        self.prepareGeometryChange()
+        self.path = QPainterPath()
+        pieces = spans(np.flatnonzero(np.isfinite(first) & np.isfinite(second)))
+        for start, end in pieces if len(pieces) <= self.MOST else ():
+            points = [*zip(times[start:end].tolist(), first[start:end].tolist()),
+                      *zip(times[start:end][::-1].tolist(), second[start:end][::-1].tolist())]
+            self.path.addPolygon(QPolygonF([QPointF(*point) for point in points]))
+        self.path.setFillRule(Qt.FillRule.WindingFill)
+        self.update()
+
+    def boundingRect(self):
+        return self.path.boundingRect()
+
+    def paint(self, painter, *_):
+        painter.fillPath(self.path, self.brush)
+
+
+def only(data, chosen):
+    """The values of the chosen ticks and NaN in the others; None if there is none of them."""
+    chosen = chosen & np.isfinite(data)
+    return np.where(chosen, data, np.nan) if chosen.any() else None
+
+
+def alone(data):
+    """The ticks whose value has none beside it: a line through it would be too short to be seen in a long run."""
+    valid = np.isfinite(data)
+    beside = np.zeros(len(valid), dtype=bool)
+    beside[1:] |= valid[:-1]
+    beside[:-1] |= valid[1:]
+    return np.flatnonzero(valid & ~beside)
 
 
 class TimeAxis(pg.AxisItem):
@@ -209,7 +256,7 @@ class ScopeView(pg.GraphicsLayoutWidget):
         self.scope = scope
         self.setAcceptDrops(True)
         self.ci.setContentsMargins(0, 0, RIGHT_MARGIN, 0)
-        self.ci.setSpacing(2)
+        self.ci.setSpacing(6)
 
     def viewportEvent(self, event):
         if event.type() != QEvent.Type.ToolTip:
@@ -273,12 +320,18 @@ class Lane:
         bottom.setHeight(1)
         self.plot = pg.PlotItem(viewBox=self.box, axisItems={'left': self.axis, 'bottom': bottom})
         self.plot.hideButtons()
-        self.plot.showGrid(x=True, y=True, alpha=0.18)
+        self.box.setBackgroundColor(theme.qcolor('field'))
+        self.plot.showGrid(x=True, y=True, alpha=0.28)
+        for axis in (self.axis, bottom):
+            axis.setPen(theme.color('frame'))
+            axis.setTextPen(theme.color('axis'))
         # The axes draw the grid; below the view box it stays behind the lines.
         self.axis.setZValue(-200)
         bottom.setZValue(-200)
         self.plot.setContentsMargins(0, 0, 0, 0)
         self.curves = []
+        # The areas between actual and wanted values, with both of them.
+        self.between = []
         self.scatters = []
         # Points of values that exist in single ticks only, such as the arguments of a call.
         self.dots = []
@@ -287,6 +340,8 @@ class Lane:
         self.keys, self.colors = [], {}
         self.flag = all(is_flag(column) for column in columns)
         self.legend, self.legend_text, self.notes, self.is_preview = None, '', [], False
+        # The strips that tell where the values were compared and what came out.
+        self.judged = {}
 
     @property
     def least_height(self):
@@ -346,8 +401,6 @@ class Scope(QWidget):
         self.ruler_label.setParentItem(item)
         self.ruler_label.setPos(8, 10)
 
-        bar = QHBoxLayout()
-        bar.setContentsMargins(6, 3, 6, 3)
         self.fit_button = self._button('Fit', 'Show the whole run (F)', self.fit)
         self.fit_cursors_button = self._button('Fit cursors', 'Show the range between the cursors (C)',
                                                self.fit_cursors)
@@ -356,7 +409,7 @@ class Scope(QWidget):
         menu.setToolTipsVisible(True)
         for text, tip, action in (('Fit time', 'Show the whole time and keep the value ranges (T)', self.fit_time),
                                   ('Fit values', 'Fit the values to the shown time (V)', self.fit_values),
-                                  ('Fit difference', 'Show where the selected signal differs, around the cursor (D)',
+                                  ('Fit difference', 'Show where the selected signal differs, in time and in value (D)',
                                    self.fit_difference)):
             menu.addAction(text, action).setToolTip(tip)
         self.fit_button.setMenu(menu)
@@ -379,28 +432,55 @@ class Scope(QWidget):
         self.readout.setTextFormat(Qt.TextFormat.PlainText)
         self.readout.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.trace_button = self._button('Fault trace', 'Show the components from the start of the difference to the '
-                                         'selected signal (G)', None, True)
-        self.trace_button.toggled.connect(self.show_trace)
-        for widget in (self.trace_button, self.fit_button, self.fit_cursors_button, self.zoom_box, self.second_button,
-                       self.previous_button, self.next_button, self.units):
+        self.difference_button = self._button('Go to difference', 'Show where the selected signal differs, in time and in '
+                                              'value (D)', self.fit_difference)
+        self.view_buttons, group = {}, QButtonGroup(self)
+        switch = QHBoxLayout()
+        switch.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, 0)
+        switch.setSpacing(2)
+        for name, text, tip in ((SCOPE, 'Scope', 'The curves of the signals'),
+                                (TRACE, 'Fault trace', 'Show the components from the start of the difference to the '
+                                 'selected signal (G)'),
+                                (CONNECTIONS, 'Connections', 'Who writes the selected signal and who reads it (Ctrl+2)')):
+            button = self.view_buttons[name] = self._button(text, tip, lambda name=name: self.show_view(name), True)
+            button.setAutoRaise(False)
+            button.setProperty('segment', True)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            group.addButton(button)
+            switch.addWidget(button)
+        self.trace_button = self.view_buttons[TRACE]
+        self.view_buttons[SCOPE].setChecked(True)
+        switch.addWidget(self.readout, 1)
+        switch.addSpacing(theme.GAP)
+        switch.addWidget(self.units)
+        self.tools = QWidget()
+        bar = QHBoxLayout(self.tools)
+        bar.setContentsMargins(theme.GAP, theme.TIGHT, theme.GAP, theme.TIGHT)
+        bar.setSpacing(2)
+        for widget in (self.fit_button, self.difference_button, self.previous_button, self.next_button,
+                       self.fit_cursors_button, self.zoom_box, self.second_button):
             bar.addWidget(widget)
-        bar.addWidget(self.readout, 1)
+        bar.addStretch(1)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 0, 0, theme.TIGHT)
         layout.setSpacing(0)
-        layout.addLayout(bar)
+        layout.addLayout(switch)
+        layout.addWidget(self.tools)
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.ruler)
         # The span of time that is shaded in every lane, or None.
         self.band = None
         self.trace_view = TraceView(self)
-        self.trace_view.hide()
-        layout.addWidget(self.trace_view, 1)
+        self.connections = Connections()
+        for view in (self.trace_view, self.connections):
+            view.hide()
+            layout.addWidget(view, 1)
+        self.setProperty('panel', True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         for keys, action in (('F', self.fit), ('C', self.fit_cursors), ('Z', self.zoom_box.toggle),
-                             ('T', self.fit_time), ('V', self.fit_values), ('D', self.fit_difference), ('G', self.trace_button.click),
+                             ('T', self.fit_time), ('V', self.fit_values), ('D', self.fit_difference), ('G', lambda: self.show_trace(not self.tracing)),
                              ('Ctrl+Left', lambda: self.go_to_change(-1)),
                              ('Ctrl+Right', lambda: self.go_to_change(1)),
                              ('B', self.second_button.toggle), ('Left', lambda: self.step(-1)),
@@ -435,7 +515,7 @@ class Scope(QWidget):
         differs = bool(run and run.differences())
         self.trace_button.setEnabled(differs)
         if not differs and self.tracing:
-            self.show_trace(False)
+            self.show_view(SCOPE)
         self.trace_view.set_trace(None)
         self.lanes = []
         self.preview = None
@@ -470,24 +550,33 @@ class Scope(QWidget):
         for lane in self.lanes:
             lane.band.set_spans([self.band] if self.band else [])
 
-    # -- the fault trace ----------------------------------------------------------------
+    # -- the views ----------------------------------------------------------------------
+
+    @property
+    def shown_view(self):
+        return next(name for name, button in self.view_buttons.items() if button.isChecked())
 
     @property
     def tracing(self):
-        return self.trace_button.isChecked()
+        return self.shown_view == TRACE
+
+    def show_view(self, name):
+        """Show the curves, the way of a difference or the connections; all of them share the time and the cursor."""
+        if not self.view_buttons[name].isEnabled():
+            return
+        self.view_buttons[name].setChecked(True)
+        # The ruler belongs to the lanes; the trace has an axis of its own.
+        self.scroll.setVisible(name == SCOPE)
+        self.ruler.setVisible(name == SCOPE and self.run_data is not None and bool(self.lanes))
+        self.trace_view.setVisible(name == TRACE)
+        self.connections.setVisible(name == CONNECTIONS)
+        self.tools.setVisible(name != CONNECTIONS)
+        self.zoom_box.setEnabled(name == SCOPE)
+        self._show_trace()
 
     def show_trace(self, shown):
-        """Show the way of the difference in place of the lanes; both share the time range and the cursor."""
-        shown = shown and self.trace_button.isEnabled()
-        self.trace_button.blockSignals(True)
-        self.trace_button.setChecked(shown)
-        self.trace_button.blockSignals(False)
-        # The ruler belongs to the lanes; the trace has an axis of its own.
-        self.scroll.setVisible(not shown)
-        self.ruler.setVisible(not shown and self.run_data is not None and bool(self.lanes))
-        self.trace_view.setVisible(shown)
-        self.zoom_box.setEnabled(not shown)
-        self._show_trace()
+        """Show the way of the difference, or the curves again."""
+        self.show_view(TRACE if shown else SCOPE)
 
     def _show_trace(self):
         """Follow the selection: to another trace only if the shown one does not hold the signal."""
@@ -523,6 +612,8 @@ class Scope(QWidget):
     def _offer_changes(self):
         for button, tick in zip((self.previous_button, self.next_button), self._changes()):
             button.setEnabled(tick is not None)
+        column = self.run_data.by_key.get(self.current) if self.run_data else None
+        self.difference_button.setEnabled(column is not None and bool(self.run_data.marks(column)))
 
     def go_to_change(self, way):
         """Move the cursor to the change of the selected signal before (-1) or after (1) it."""
@@ -755,7 +846,7 @@ class Scope(QWidget):
             self.view.ci.layout.setRowStretchFactor(row, 0 if lane is None else FLAG_SHARE if lane.flag else LANE_SHARE)
             self.view.ci.layout.setRowMinimumHeight(row, 0 if lane is None else lane.least_height - 4)
         # The whole widget is hidden without lanes: a hidden axis would give up its width and lose the alignment.
-        self.ruler.setVisible(run is not None and bool(self.lanes) and not self.tracing)
+        self.ruler.setVisible(run is not None and bool(self.lanes) and self.shown_view == SCOPE)
         self.empty.setGeometry(self.scroll.rect())
         self.empty.setVisible(run is not None and not self.lanes)
         self._apply_range()
@@ -776,6 +867,44 @@ class Scope(QWidget):
             return None if found is None else found[side]
         return source
 
+    def _judged(self, columns):
+        """Three masks of ticks: compared and right, wrong, and changed since the baseline; the worst one of a tick."""
+        run = self.run_data
+        compared, wrong, changed = (np.zeros(run.ticks, dtype=bool) for _ in range(3))
+        warm = np.arange(run.ticks) * run.tick_ms >= run.warmup_ms
+        for column in columns:
+            for data in (run.expected(column), run.baseline(column), *(run.limits(column) or ())):
+                if data is not None:
+                    compared |= np.isfinite(data) & warm
+            wrong[run.marked_ticks(column, MISMATCH)] = True
+            changed[run.marked_ticks(column, CHANGE)] = True
+        return compared & ~wrong & ~changed, wrong, changed & ~wrong
+
+    def _differing(self, source, kind):
+        """The values of a source where they are not those of the run: the only place where a second line tells more."""
+        def found(column, physical):
+            data = source(column, physical)
+            actual = self.run_data.series(column, physical)
+            if data is None or actual is None:
+                return None
+            differs = data != actual
+            if kind == CHANGE:
+                # What the comparison policy lets pass is no change.
+                differs &= self._marked(column, CHANGE)
+            return only(data, differs)
+        return found
+
+    def _marked(self, column, kind):
+        marked = np.zeros(self.run_data.ticks, dtype=bool)
+        marked[self.run_data.marked_ticks(column, kind)] = True
+        return marked
+
+    def _wrong(self, kind):
+        def found(column, physical):
+            actual = self.run_data.series(column, physical)
+            return None if actual is None else only(actual, self._marked(column, kind))
+        return found
+
     def _fill(self, lane):
         """Create the items of one lane; update_curves gives them their points."""
         run, plot = self.run_data, lane.plot
@@ -783,10 +912,10 @@ class Scope(QWidget):
         warmup.set_spans([(0, min(run.warmup_ms, run.duration_ms))] if run.warmup_ms else [])
         items = [(warmup, -30)]
         held = [span for column in lane.columns for span in run.held(column)]
-        strip = Spans(QBrush(theme.qcolor('shade_held', 200)), strip=4)
+        strip = Spans(QBrush(theme.qcolor('shade_held', 200)), strip=4, lift=5)
         strip.set_spans(sorted(held))
         items.append((strip, -20))
-        for kind, color in ((CHANGE, theme.qcolor('shade_change', 60)), (MISMATCH, theme.qcolor('shade_bad', 55))):
+        for kind, color in ((CHANGE, theme.qcolor('shade_change', 26)), (MISMATCH, theme.qcolor('shade_bad', 26))):
             ticks = [run.marked_ticks(column, kind) for column in lane.columns]
             shade = Spans(QBrush(color))
             shade.set_spans(spans(np.unique(np.concatenate(ticks))) * run.tick_ms)
@@ -803,6 +932,13 @@ class Scope(QWidget):
         bad = Spans(QBrush(theme.qcolor('shade_invalid', 230)), strip=8)
         bad.set_spans(spans(np.unique(np.concatenate(invalid))) * run.tick_ms)
         items.append((bad, -15))
+        # Whether a value was compared at all: without this line below it, a curve that looks right was never judged.
+        right, wrong, changed = self._judged(lane.columns)
+        for ticks, role in ((right, 'checked'), (changed, 'changed'), (wrong, 'wrong')):
+            judged = Spans(QBrush(theme.qcolor(role)), strip=4)
+            judged.set_spans(spans(np.flatnonzero(ticks)) * run.tick_ms)
+            lane.judged[role] = judged
+            items.append((judged, -16))
         lane.shades = {'warmup': warmup, 'held': strip, CHANGE: items[2][0], MISMATCH: items[3][0], 'invalid': bad,
                        'window': windows}
         for item, z in items:
@@ -810,73 +946,86 @@ class Scope(QWidget):
             plot.addItem(item, ignoreBounds=True)
 
         base = run.columns.index(lane.columns[0]) if lane.columns else 0
-        lane.curves, lane.scatters, lane.dots, lane.colors = [], [], [], {}
+        lane.curves, lane.between, lane.scatters, lane.dots, lane.colors = [], [], [], [], {}
         units = {column.unit for column in lane.columns if column.unit}
         for slot, column in enumerate(lane.columns):
-            alone = len(lane.columns) == 1
-            role_of = 'trace' if alone else theme.lane_color(base + slot)
+            alone_in_lane = len(lane.columns) == 1
+            role_of = 'trace' if alone_in_lane else theme.lane_color(base + slot)
             lane.colors[column.key] = role_of
             column_color = theme.qcolor(role_of)
 
-            def light(alpha, name=role_of):
-                return theme.qcolor(name, alpha)
+            def pens(name, width=1.0, alpha=255, dash=False):
+                """The pen of a line and that of a dense one."""
+                name = name if alone_in_lane or name == 'baseline' else role_of
+                style = Qt.PenStyle.DashLine if dash else Qt.PenStyle.SolidLine
+                return (pg.mkPen(theme.qcolor(name, alpha), width=width, style=style),
+                        pg.mkPen(theme.qcolor(name, alpha), width=1))
 
-            # (role, values, pen, pen of a dense line, z)
-            styles = (('expected', run.expected, pg.mkPen(theme.qcolor('wanted') if alone else light(80), width=6),
-                       pg.mkPen(light(110), width=1), 1),
-                      ('baseline', run.baseline, pg.mkPen(light(190, 'baseline'), width=1,
-                                                          style=Qt.PenStyle.DashLine),
-                       pg.mkPen(light(150, 'baseline'), width=1, style=Qt.PenStyle.DotLine), 4),
-                      ('band', self._band(0), pg.mkPen(light(120), width=1), pg.mkPen(light(90), width=1), 2),
-                      ('band', self._band(1), pg.mkPen(light(120), width=1), pg.mkPen(light(90), width=1), 2),
-                      ('low', self._limit(0), pg.mkPen(light(150), width=1), pg.mkPen(light(110), width=1),
-                       2),
-                      ('high', self._limit(1), pg.mkPen(light(150), width=1),
-                       pg.mkPen(light(110), width=1), 2),
-                      ('actual', run.series, pg.mkPen(column_color, width=1.6), pg.mkPen(column_color, width=1), 3))
-            for role, source, pen, thin, z in styles:
+            # (role, values, (pen, pen of a dense line), z). What was wanted lies as a thin line on the wrong value, so
+            # that both colors are seen even where they are next to each other. A lane with several signals keeps their colors: what was
+            # wanted is dashed there, and the strip below says where a value is wrong.
+            styles = (('expected', self._differing(run.expected, MISMATCH), pens('wanted', 1.4, dash=not alone_in_lane), 7),
+                      ('baseline', self._differing(run.baseline, CHANGE), pens('baseline', 1.4, dash=not alone_in_lane), 7),
+                      ('band', self._band(0), pens('wanted', 1, 150), 2), ('band', self._band(1), pens('wanted', 1, 150), 2),
+                      ('low', self._limit(0), pens('wanted', 1, 200), 2), ('high', self._limit(1), pens('wanted', 1, 200), 2),
+                      ('actual', run.series, pens('trace', 1.7), 3),
+                      ('changed', self._wrong(CHANGE), pens('changed', 2.6), 5),
+                      ('wrong', self._wrong(MISMATCH), pens('wrong', 2.6), 6))
+            drawn = {}
+            for role, source, (pen, thin), z in styles:
+                if role in ('changed', 'wrong') and not alone_in_lane:
+                    continue
                 data = source(column, self.physical)
                 if data is None:
                     continue
+                drawn[role] = data
                 curve = pg.PlotCurveItem(pen=pen, connect='finite')
                 curve.pens, curve.dense = (pen, thin), False
                 curve.setZValue(z)
                 plot.addItem(curve, ignoreBounds=True)
                 lane.curves.append((role, column, data, curve))
-                if np.isnan(data).any():
-                    symbol, size, color_ = {'expected': ('o', 9, light(90)), 'band': ('o', 4, light(120)), 'baseline': ('x', 8, light(230, 'baseline')),
-                                            'low': ('t1', 9, light(150)), 'high': ('t', 9, light(150)),
-                                            'actual': ('o', 4, column_color)}[role]
-                    dots = pg.ScatterPlotItem(symbol=symbol, size=size, pen=pg.mkPen(color_), brush=pg.mkBrush(color_),
-                                              pxMode=True)
+                # A signal that exists in some ticks only, such as an argument of a call, has a point in each of them.
+                ticks = alone(data) if role != 'actual' else \
+                    np.flatnonzero(np.isfinite(data)) if np.isnan(data).any() else ()
+                if len(ticks):
+                    symbol, size = {'low': ('t1', 9), 'high': ('t', 9), 'actual': ('o', 4)}.get(role, ('o', 6))
+                    dots = pg.ScatterPlotItem(symbol=symbol, size=size, pen=pg.mkPen(pen.color()),
+                                              brush=pg.mkBrush(pen.color()), pxMode=True)
                     dots.setZValue(z)
                     plot.addItem(dots, ignoreBounds=True)
-                    ticks = np.flatnonzero(np.isfinite(data))
                     lane.dots.append((ticks * run.tick_ms, data[ticks], dots))
+            for role, other in (('wrong', 'expected'), ('changed', 'baseline')):
+                if role in drawn and other in drawn:
+                    area = Between(QBrush(theme.qcolor(role, 80)))
+                    area.setZValue(1)
+                    plot.addItem(area, ignoreBounds=True)
+                    lane.between.append((drawn[role], drawn[other], area))
             logged = run.logged(column, self.physical)
             if logged is not None:
-                scatter = pg.ScatterPlotItem(size=6, pen=pg.mkPen(column_color), brush=pg.mkBrush(theme.color('base')),
+                scatter = pg.ScatterPlotItem(size=6, pen=pg.mkPen(column_color), brush=pg.mkBrush(theme.color('field')),
                                              pxMode=True)
-                scatter.setZValue(5)
+                scatter.setZValue(8)
                 plot.addItem(scatter, ignoreBounds=True)
                 lane.scatters.append((column, logged, scatter))
         roles = {role for role, *_ in lane.curves}
-        keys = [text for role, text in (('expected', 'pale: expected'), ('baseline', 'dashed: baseline'))
-                if role in roles]
+        alone_in_lane = len(lane.columns) == 1
+        keys = [(role, name, f'{"thin" if alone_in_lane else "dashed"}: {name}')
+                for role, name in (('wanted', 'expected'), ('baseline', 'baseline')) if name in roles]
         if 'band' in roles:
-            keys.append('thin: tolerance')
+            keys.append(('wanted', 'tolerance', 'thin pair: tolerance'))
         if any(run.time_windows(column) for column in lane.columns):
-            keys.append('blue: time tolerance')
+            keys.append(('busy', 'time tolerance', 'blue area: time tolerance'))
         if roles & {'low', 'high'}:
-            keys.append('triangles: limits')
+            keys.append(('wanted', 'limits', 'limits'))
         if lane.scatters:
-            keys.append('points: logged')
-        lane.keys = keys
+            keys.append(('soft', 'logged', 'points: logged'))
+        if right.any():
+            keys.append(('ok', 'compared', 'green below: compared, matches'))
+        lane.keys = [name for _, name, _ in keys]
         # Said once, in the first lane that has such a line.
         above = {key for other in self.lanes[:lane.axis.index] for key in other.keys}
-        lane.notes, keys = [], [key for key in keys if key not in above]
-        if keys:
-            lane.notes.append(f'<span style="color:{theme.color("soft")}">{", ".join(keys)}</span>')
+        lane.notes = [f'<span style="color:{theme.color(role)}">{text}</span>' for role, name, text in keys
+                      if name not in above]
         if any(column.key == self.preview for column in lane.columns):
             # The word comes first, so that a long name cannot push it out of the lane.
             lane.notes.insert(0, f'<span style="color:{theme.color("change")};font-weight:600">preview</span>')
@@ -918,8 +1067,15 @@ class Scope(QWidget):
                 'change' if self.cursor in run.marked_ticks(column, CHANGE) else 'soft'
             square = '' if len(lane.columns) == 1 else \
                 f'<span style="color:{theme.color(lane.colors[column.key])}">&#9632; </span>'
-            parts.append(f'{square}<span style="color:{theme.color("text")};font-weight:600">{escape(column.label)}</span>'
-                         f' &nbsp;<span style="color:{theme.color(tone)}">{escape(shown)}</span>')
+            text = (f'{square}<span style="color:{theme.color("text")};font-weight:600">{escape(column.label)}</span>'
+                    f' &nbsp;<span style="color:{theme.color(tone)};font-weight:{600 if tone != "soft" else 400}">'
+                    f'{escape(shown)}</span>')
+            for kind, other, name, role in (('bad', sample.expected, 'expected', 'wanted'),
+                                            ('change', sample.baseline, 'baseline', 'baseline')):
+                if tone == kind and other is not None:
+                    text += (f' &nbsp;<span style="color:{theme.color(role)}">{name} '
+                             f'{escape(enum_text(column, converted(column, other, self.physical)) + unit)}</span>')
+            parts.append(text)
         if lane.is_preview:
             parts = [lane.notes[0], *parts, *lane.notes[1:]]
         else:
@@ -1035,6 +1191,12 @@ class Scope(QWidget):
         start, end = next((pair for pair in found if pair[1] > self.cursor), found[0])
         margin = max((end - start) * 0.35, 10)
         self.set_x_range((start - margin) * run.tick_ms, (end + margin) * run.tick_ms)
+        # The values too: a difference of one unit cannot be seen in a lane that shows the range of the whole run.
+        index = self.lane_of(column.key)
+        if index is not None and not isinstance(self.lanes[index].y_range, Fixed):
+            lane = self.lanes[index]
+            lane.y_range = self._around(lane, *self.lane_extent(lane, True))
+            self.update_curves()
         if not start <= self.cursor < end:
             self.set_cursor(int(start))
 
@@ -1074,6 +1236,9 @@ class Scope(QWidget):
                     curve.dense = dense
                     curve.setPen(curve.pens[dense])
                 curve.setData(ticks * run.tick_ms, values, connect='finite')
+            for first, second, area in lane.between:
+                ticks, values = decimate(first, start, stop, bins)
+                area.set_lines(ticks * run.tick_ms, values, decimate(second, start, stop, bins)[1])
             for _, (times, values), scatter in lane.scatters:
                 scatter.setData(*thin_points(times, values, low, high, bins))
             for times, values, dots in lane.dots:

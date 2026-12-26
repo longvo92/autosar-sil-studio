@@ -109,6 +109,11 @@ def draw(painter, name, color):
         lines((15, 9), (9, 15))
     elif name == 'change':
         fill((12, 3), (22, 20), (2, 20))
+    # Parts of the controls, which the style sheet shows very small.
+    elif name in ('down', 'right', 'left', 'check', 'dash'):
+        painter.setPen(QPen(QColor(color), 3.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        lines(*{'down': ((5, 9), (12, 16), (19, 9)), 'right': ((9, 5), (16, 12), (9, 19)), 'left': ((15, 5), (8, 12), (15, 19)),
+                'check': ((5, 12.5), (10, 17.5), (19, 7)), 'dash': ((6, 12), (18, 12))}[name])
 
 
 def pixmap(name, role='accent', size=SIZE):

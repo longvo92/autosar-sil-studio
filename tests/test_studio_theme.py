@@ -55,7 +55,7 @@ class TestTheme(WindowCase):
         window.theme_actions['dark'].trigger()
         settle()
         self.assertEqual((theme.current(), state()), ('dark', before))
-        self.assertIn(theme.DARK['bad_back'], window.verdict.styleSheet())
+        self.assertIn(theme.DARK['bad'], window.verdict.styleSheet())
         self.assertEqual(corner(window.scope.grab_image()), theme.DARK['base'])
         # A picture for a document stays black on white, and taking it changes nothing in the window.
         self.assertEqual(corner(window.scope.paper_image()), theme.LIGHT['base'])
@@ -67,6 +67,73 @@ class TestTheme(WindowCase):
         self.assertEqual((theme.current(), state()), ('light', before))
         window.settings.setValue('studio/theme', 'pink')
         self.assertEqual(window.theme_choice(), 'system')
+
+    def unreadable(self, root):
+        """The texts and icons of a window that hardly stand out from what is really drawn behind them."""
+        from collections import Counter
+
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QAbstractButton, QGraphicsSimpleTextItem, QLabel
+        from studio import theme
+        from studio.connections import Connections
+
+        settle()
+        picture = root.grab().toImage()
+        scale, places = picture.devicePixelRatio(), []
+        for widget in [*root.findChildren(QLabel), *root.findChildren(QAbstractButton)]:
+            if widget.isVisible() and widget.isEnabled() and widget.window() is root and widget.text():
+                shown = widget.visibleRegion().boundingRect()
+                places.append((widget.text(), QRect(widget.mapTo(root, shown.topLeft()), shown.size())))
+        view = root.findChild(Connections)
+        if view is not None and view.isVisible():
+            for item in view.scene.items():
+                if isinstance(item, QGraphicsSimpleTextItem) and item.text():
+                    area = view.view.mapFromScene(item.sceneBoundingRect()).boundingRect()
+                    places.append((item.text(), QRect(view.view.viewport().mapTo(root, area.topLeft()), area.size())))
+        found = []
+        for text, area in places:
+            area = area.intersected(root.rect())
+            colors = Counter(picture.pixelColor(int(x * scale), int(y * scale)).name()
+                             for x in range(area.left(), area.right()) for y in range(area.top(), area.bottom()))
+            if len(colors) > 1:
+                back = colors.most_common(1)[0][0]
+                if max(theme.contrast(back, color) for color in colors) < 4:
+                    found.append((text, back))
+        return len(places), found
+
+    def test_every_text_can_be_read_as_it_is_drawn(self):
+        """The pairs of colors say nothing about a text that never got its color, such as one of a scene."""
+        window = self.window()
+        self.addCleanup(window.set_theme, 'light')
+        window.open_project(write_project(self.root / 'read'))
+        for name in ('light', 'dark'):
+            window.set_theme(name)
+            with self.subTest(theme=name, screen='ready'):
+                self.assertEqual(self.unreadable(window)[1], [])
+        self.run_scenario(window, 'wrong.csv')
+        for name in ('light', 'dark'):
+            window.set_theme(name)
+            for view in ('scope', 'trace', 'connections'):
+                window.scope.show_view(view)
+                with self.subTest(theme=name, screen=view):
+                    count, found = self.unreadable(window)
+                    self.assertGreater(count, 20)
+                    self.assertEqual(found, [])
+
+    def test_every_icon_of_a_command_can_be_seen_in_a_menu(self):
+        from studio import theme
+
+        window = self.window()
+        self.addCleanup(window.set_theme, 'light')
+        for name in ('light', 'dark'):
+            window.set_theme(name)
+            for action in window.commands():
+                if not action.icon().isNull():
+                    picture = action.icon().pixmap(24, 24).toImage()
+                    drawn = [picture.pixelColor(x, y) for x in range(picture.width()) for y in range(picture.height())]
+                    best = max(theme.contrast(color.name(), theme.color('button')) for color in drawn if color.alpha() > 200)
+                    with self.subTest(theme=name, command=action.text()):
+                        self.assertGreater(best, 3 if action.isEnabled() else 1.5)
 
 
 if __name__ == '__main__':

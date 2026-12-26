@@ -14,13 +14,12 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFile
 from studio import APP_NAME, theme
 from studio.app import apply_style, system_theme
 from studio.commands import Commands
-from studio.connections import Connections
 from studio.icons import renew_icons, set_icon
 from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
-from studio.panels import AssumptionsPanel, MismatchPanel, OutputPanel
+from studio.panels import AssumptionsPanel, OutputPanel
 from studio.runner import EngineProcess
-from studio.scope import MIN_LANE_HEIGHT, Scope
+from studio.scope import CONNECTIONS, MIN_LANE_HEIGHT, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
                             debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
                             error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
@@ -30,9 +29,10 @@ from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, b
                             stored, takes_warmup, texts, tick_number, time_range, valid_last_run, valid_log_inputs,
                             viewable,
                             writable_folder)
-from studio.signals import SignalList
+from studio.signals import ALL, DIFFERENT, SignalList
 from studio.start import OneClick, ReadyPage, StartPage
 from studio.suite import SuiteController
+from studio.values import converted
 from studio.verdict import ElidedLabel, VerdictBar
 
 
@@ -40,17 +40,33 @@ DEFAULT_LANES, MARKED_LANES = 4, 6
 DROPS = 'a project file (JSON), a codegen folder, a CAN log (BLF) or a scenario (CSV or JSON)'
 BUSY = 'a run is active; stop it with Shift+F5'
 RECORDS = 'Run again and record the outputs as the baseline of this scenario'
-# The tabs of the bottom area as they are stored and named on the bar at the lower edge; Ctrl+1 to 4 open them.
-DETAILS = (('differences', 'Differences'), ('connections', 'Connections'), ('assumptions', 'Assumptions'),
-           ('log', 'Log'))
+# The tabs of the bottom area as they are stored and named on the bar at the lower edge, and the number that opens them
+# with Ctrl. Ctrl+1 shows the signals that differ and Ctrl+2 the connections.
+DETAILS = (('assumptions', 'Assumptions', 3), ('log', 'Log', 4))
 # The width of a folder name in the text of the Compare with button.
 FOLDER_WIDTH = 130
 # The width of the lists on the left, without and with a folder of tests, which shows the signals that differ.
-LIST_WIDTH, SUITE_WIDTH = 270, 320
+LIST_WIDTH, SUITE_WIDTH = 300, 340
 # The width that the names of the project and of the scenario take at most in the toolbar.
 PROJECT_WIDTH, SCENARIO_WIDTH = 170, 230
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
+
+
+class RunButton(QToolButton):
+    """The button of Run and Stop. It is filled, so its icon needs another color than that of its action in a menu."""
+
+    def setDefaultAction(self, action):
+        super().setDefaultAction(action)
+        self._draw_icon()
+
+    def actionEvent(self, event):
+        super().actionEvent(event)
+        self._draw_icon()
+
+    def _draw_icon(self):
+        if self.defaultAction() is not None:
+            set_icon(self, self.defaultAction().property('iconName'), 'accent_text')
 
 
 class MainWindow(QMainWindow):
@@ -93,6 +109,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(APP_NAME)
         self.setDockNestingEnabled(True)
+        self.setContentsMargins(theme.GAP, 0, theme.GAP, 0)
         # Whether the result and its docks are on the screen, and the dock layout to show them with.
         self._result_shown, self._layout = False, None
         # The layout with the docks that a test case hides while it is edited.
@@ -157,7 +174,6 @@ class MainWindow(QMainWindow):
         if self.run_data is not None:
             self.signals.set_run(self.run_data)
             self._lanes_changed()
-            self.mismatches.set_run(self.run_data)
             self.connections.renew()
             self.inspector.renew()
             self.signals.highlight(self.inspector.target[1] if self.inspector.column is not None else None)
@@ -198,10 +214,8 @@ class MainWindow(QMainWindow):
                                           'Ctrl+Shift+T', lambda: self.edit_test_case())
         self.act_browse = self._action('Browse for a scenario...', 'open', 'Add a scenario file from another folder', None,
                                        lambda: self.browse_scenario())
-        self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', self._run_pressed,
-                                    'accent_text')
-        self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop(),
-                                     'accent_text')
+        self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', self._run_pressed)
+        self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop())
         # No button of its own: the inspector has one next to what it stops at.
         self.act_debug = self._action('Debug here', 'debug', 'Stop in VS Code', 'F9', lambda: self.debug_here())
         self.act_save = self._action('Save as baseline', 'save', RECORDS, 'Ctrl+B', lambda: self.save_baseline())
@@ -234,7 +248,9 @@ class MainWindow(QMainWindow):
                                      lambda: self.next_difference())
 
     def _tool_button(self):
-        button = QToolButton()
+        return self._dress(QToolButton())
+
+    def _dress(self, button):
         # As the buttons that the toolbar makes itself.
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         button.setIconSize(QSize(18, 18))
@@ -248,8 +264,6 @@ class MainWindow(QMainWindow):
         set_icon(button, name)
         button.setToolTip(tip)
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        # The arrow is part of the text; the indicator of the style would cover the icon.
-        button.setStyleSheet('QToolButton::menu-indicator { image: none; }')
         menu = QMenu(button)
         menu.setToolTipsVisible(True)
         button.setMenu(menu)
@@ -291,7 +305,7 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.more_button)
         bar.addAction(self.act_help)
         # One button for both; each action keeps its shortcut.
-        self.run_button = self._tool_button()
+        self.run_button = self._dress(RunButton())
         self.run_button.setProperty('primary', True)
         self.run_button.setAutoRaise(False)
         self.run_button.setDefaultAction(self.act_run)
@@ -306,7 +320,6 @@ class MainWindow(QMainWindow):
         verdict_bar.setObjectName('verdict')
         verdict_bar.setMovable(False)
         verdict_bar.toggleViewAction().setEnabled(False)
-        verdict_bar.setStyleSheet('QToolBar { padding: 0; spacing: 0; border: 0; }')
         self.verdict = VerdictBar()
         self.verdict.acted.connect(lambda: self._step and self._step())
         self.verdict.show_assumptions.connect(lambda: self.open_details('assumptions'))
@@ -318,6 +331,8 @@ class MainWindow(QMainWindow):
         dock = QDockWidget(title, self)
         dock.setObjectName(name)
         dock.setWidget(widget)
+        widget.setProperty('panel', True)
+        widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable
                          | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         self.addDockWidget(area, dock)
@@ -327,16 +342,15 @@ class MainWindow(QMainWindow):
         self.signals = SignalList()
         self.signals.toggled.connect(self._toggle_signal)
         self.signals.selected.connect(self.follow)
+        self.signals.opened.connect(self.open_signal)
         self.scope = Scope()
         self.scope.cursor_changed.connect(self._cursor_changed)
         self.scope.lanes_changed.connect(self._lanes_changed)
         self.scope.column_picked.connect(self._show_connections)
         self.scope.trace_view.board.picked.connect(self.select)
 
-        self.mismatches = MismatchPanel()
-        self.mismatches.opened.connect(self.open_mark)
         self.assumptions = AssumptionsPanel()
-        self.connections = Connections()
+        self.connections = self.scope.connections
         self.inspector = Inspector(self.scope)
         self.inspector.changed.connect(self._inspector_moved)
         self.inspector.followed.connect(self.follow)
@@ -369,9 +383,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.bench)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        self.details = dict(zip((name for name, _ in DETAILS),
-                                (self.mismatches, self.connections, self.assumptions, self.output)))
-        for name, title in DETAILS:
+        self.details = {'assumptions': self.assumptions, 'log': self.output}
+        for name, title, _ in DETAILS:
             self.tabs.addTab(self.details[name], title)
         # The bar at the lower edge chooses the tab.
         self.tabs.tabBar().hide()
@@ -379,8 +392,16 @@ class MainWindow(QMainWindow):
         self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         self.suite = SuiteController(self)
+        for area in (Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea):
+            self.setTabPosition(area, QTabWidget.TabPosition.North)
         self.suite_dock = self._dock('Tests', 'tests', self.suite.panel, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.signal_dock = self._dock('Signals', 'signals', self.signals, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.tabifyDockWidget(self.suite_dock, self.signal_dock)
+        for dock in (self.suite_dock, self.signal_dock):
+            # Their tabs name them, and are dragged to move them; alone in a window of its own a list needs a title.
+            dock.setTitleBarWidget(QWidget())
+            dock.topLevelChanged.connect(lambda floating, dock=dock: QTimer.singleShot(
+                0, dock, lambda: dock.setTitleBarWidget(None if dock.isFloating() else QWidget())))
         # The name of the dock in stored layouts is that of the panel that it replaced.
         self.inspector_dock = self._dock('Inspector', 'values', self.inspector, Qt.DockWidgetArea.RightDockWidgetArea)
         self.bottom_dock = self._dock('Details', 'details', self.tabs, Qt.DockWidgetArea.BottomDockWidgetArea)
@@ -402,8 +423,10 @@ class MainWindow(QMainWindow):
         bar.setObjectName('details-bar')
         bar.setMovable(False)
         bar.toggleViewAction().setEnabled(False)
-        self.detail_buttons, self._detail_actions = {}, {}
-        for number, (name, title) in enumerate(DETAILS, 1):
+        self.detail_buttons = {}
+        self._shortcut('Ctrl+1', self, self.show_differences)
+        self._shortcut('Ctrl+2', self, lambda: self.scope.show_view(CONNECTIONS))
+        for name, title, number in DETAILS:
             button = QToolButton()
             button.setText(title)
             button.setCheckable(True)
@@ -412,7 +435,7 @@ class MainWindow(QMainWindow):
             button.setToolTip(f'{title} (Ctrl+{number}); Escape closes the area')
             button.clicked.connect(lambda _=False, chosen=name: self.toggle_details(chosen))
             self.detail_buttons[name] = button
-            self._detail_actions[name] = bar.addWidget(button)
+            bar.addWidget(button)
             self._shortcut(f'Ctrl+{number}', self, lambda chosen=name: self.toggle_details(chosen))
         self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
         self.details_bar = bar
@@ -423,13 +446,10 @@ class MainWindow(QMainWindow):
     def _size_docks(self):
         width, height = self.width(), self.height()
         left = max(LIST_WIDTH if self.suite.folder is None else SUITE_WIDTH, min(int(width * 0.18), 330))
-        right = max(400, min(int(width * 0.3), 560))
+        right = max(410, min(int(width * 0.3), 560))
         self.resizeDocks([self.signal_dock, self.inspector_dock], [left, right], Qt.Orientation.Horizontal)
         if not self.bottom_dock.isHidden():
             self.resizeDocks([self.bottom_dock], [max(200, int(height * 0.29))], Qt.Orientation.Vertical)
-        # A folder of tests with its differences needs more lines than the few scenarios beside a project.
-        tests = height // 2 if self.suite.folder is not None else height // 3
-        self.resizeDocks([self.suite_dock, self.signal_dock], [tests, height - tests], Qt.Orientation.Vertical)
 
     # -- screens ----------------------------------------------------------------------
 
@@ -461,12 +481,11 @@ class MainWindow(QMainWindow):
             if not restored:
                 self.layout().activate()
                 self._size_docks()
+                # The first result of a project is about its signals, that of a folder about its tests.
+                (self.signal_dock if self.suite.folder is None else self.suite_dock).raise_()
         self._show_bar()
 
     # -- the bottom area --------------------------------------------------------------
-
-    def _has_differences(self):
-        return bool(self.mismatches.rows or self.mismatches.has_notes)
 
     def open_details(self, name):
         """Open the bottom area on one of its tabs."""
@@ -489,7 +508,7 @@ class MainWindow(QMainWindow):
     def toggle_details(self, name):
         if not self.bottom_dock.isHidden() and self.tabs.currentWidget() is self.details[name]:
             self.close_details()
-        elif name != 'differences' or self._has_differences():
+        else:
             self.open_details(name)
         self._show_detail_buttons()
 
@@ -499,9 +518,9 @@ class MainWindow(QMainWindow):
         self.settings.sync()
 
     def _apply_details(self):
-        """Show the bottom area as it was left; a result without differences has no tab for them."""
+        """Show the bottom area as it was left."""
         name = self._open_details
-        if not self._result_shown or not name or (name == 'differences' and not self._has_differences()):
+        if not self._result_shown or not name:
             self.bottom_dock.hide()
         else:
             self.tabs.setCurrentWidget(self.details[name])
@@ -511,12 +530,8 @@ class MainWindow(QMainWindow):
         self._show_detail_buttons()
 
     def _show_detail_buttons(self):
-        """Which tabs there are, how much is in them and which one is open."""
-        differences = len(self._differences)
-        self._detail_actions['differences'].setVisible(self._has_differences())
-        texts = dict(DETAILS)
-        if differences:
-            texts['differences'] += f' ({differences})'
+        """How much is in the tabs and which one is open."""
+        texts = {name: title for name, title, _ in DETAILS}
         if self.run_data is not None:
             texts['assumptions'] += f' ({len(self.run_data.assumptions)})'
         for name, button in self.detail_buttons.items():
@@ -528,10 +543,25 @@ class MainWindow(QMainWindow):
             self.case_editor.signals_button.click()
             return
         if self._result_shown:
-            # The list may float in a window of its own.
+            # The list may be behind that of the tests, or float in a window of its own.
+            self.signal_dock.raise_()
             self.signals.window().activateWindow()
             self.signals.search.setFocus()
             self.signals.search.selectAll()
+
+    def show_differences(self):
+        """The signals that differ, in the list."""
+        if self._result_shown and not self.editing:
+            self.signal_dock.raise_()
+            self.signals.window().activateWindow()
+            self.signals.set_mode(DIFFERENT if self.signals.different and self.signals.mode() != DIFFERENT else ALL)
+            self.signals.tree.setFocus()
+
+    def open_signal(self, key):
+        """Go to the first tick in which a signal differs."""
+        found = next(((tick, kind) for tick, column, kind in self._differences if column.key == key), None)
+        if found is not None:
+            self.open_mark(key, found[1], found[0])
 
     def _dock_layout(self):
         """The layout of the docks; while they are hidden, the one that they will be shown with."""
@@ -771,7 +801,7 @@ class MainWindow(QMainWindow):
                            'cursor': stored(value('cursor'), 0, tick_number)}
         self.scope.set_physical(value('units') != 'raw')
         # Keys of their own: a layout of an earlier window does not fit this one.
-        layout = self.settings.value(self._key('result_layout'))
+        layout = self.settings.value(self._key('result_layout_2'))
         if isinstance(layout, QByteArray):
             self._layout = layout
         folder = text('suite')
@@ -798,12 +828,12 @@ class MainWindow(QMainWindow):
             self.settings.setValue(self._key(name), value)
         # Where the docks are; before the window was shown there is nothing to keep.
         if self.isVisible() and self._dock_layout() is not None:
-            self.settings.setValue(self._key('result_layout'), self._dock_layout())
+            self.settings.setValue(self._key('result_layout_2'), self._dock_layout())
         self.settings.sync()
 
     def _restore_window(self):
         geometry = self.settings.value('window/geometry')
-        layout = self.settings.value('studio/layout')
+        layout = self.settings.value('studio/layout_2')
         if isinstance(geometry, QByteArray):
             self.restoreGeometry(geometry)
         if isinstance(layout, QByteArray):
@@ -821,7 +851,7 @@ class MainWindow(QMainWindow):
         if self.isVisible():
             self.settings.setValue('window/geometry', self.saveGeometry())
             if layout is not None:
-                self.settings.setValue('studio/layout', layout)
+                self.settings.setValue('studio/layout_2', layout)
             self.save_state()
         self.suite.forget()
         self.settings.sync()
@@ -1359,7 +1389,6 @@ class MainWindow(QMainWindow):
         self.signals.set_run(None)
         self.inspector.set_run(None)
         self._differences = []
-        self.mismatches.set_run(None)
         self.assumptions.set_run(None)
         self.connections.set_run(None)
         self._show_detail_buttons()
@@ -1423,7 +1452,6 @@ class MainWindow(QMainWindow):
             x_range = None
         self._show_screen(self.scope)
         self.signals.set_run(run)
-        self.mismatches.set_run(run)
         self.assumptions.set_run(run)
         self.connections.set_run(run)
         self.scope.set_run(run, lanes if known or lanes == [] else self.default_lanes(run), x_range,
@@ -1594,6 +1622,22 @@ class MainWindow(QMainWindow):
             self.case_editor.show_time(self.scope.run_data.time_ms(self.scope.cursor))
         self.inspector.refresh()
         self.connections.refresh(self.scope.cursor, self.scope.physical)
+        self.signals.show_values(self._value_at_cursor)
+
+    def _value_at_cursor(self, key):
+        """(text, name of a color) of a signal for the list."""
+        run, tick, physical = self.scope.run_data, self.scope.cursor, self.scope.physical
+        column = run.by_key.get(key) if run is not None else None
+        if column is None:
+            return '', 'soft'
+        sample = run.sample(column, tick)
+        if column.kind == 'logged':
+            value = converted(column, sample.logged, physical)
+        else:
+            value = sample.physical if physical else sample.raw
+        role = 'bad' if tick in run.marked_ticks(column, MISMATCH) else \
+            'change' if tick in run.marked_ticks(column, CHANGE) else 'soft'
+        return ('' if value is None else sample.text or number_text(value, 6)), role
 
     def _lanes_changed(self):
         preview = self.scope.preview
@@ -1660,7 +1704,7 @@ class MainWindow(QMainWindow):
 
     def _show_connections(self, key):
         self.select(key)
-        self.open_details('connections')
+        self.scope.show_view(CONNECTIONS)
 
     def _bring(self, key, tick):
         """The signal in the scope and in the inspector, the cursor on the tick and the tick in the middle."""

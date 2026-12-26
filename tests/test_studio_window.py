@@ -220,7 +220,8 @@ class WindowCase(unittest.TestCase):
                          f'{window.verdict.sentence.full}\n{window.output.toPlainText()[-3000:]}')
         self.assertEqual(window.verdict.word.text(), state)
         self.assertFalse(window.verdict.icon.pixmap().isNull())
-        green = theme.color('ok_back') in window.verdict.styleSheet()
+        green = theme.color('ok') in window.verdict.styleSheet()
+        self.assertEqual(green, window.verdict.word.property('tone') == 'ok')
         self.assertEqual(green, state in ('PASS', 'UNCHANGED'), 'Only a passed or unchanged run may look green')
 
 
@@ -253,7 +254,7 @@ class TestVerdicts(WindowCase):
         self.assertEqual(table.item(0, 0).text(), 'Out_Value')
         self.assertEqual((table.item(1, RAW).text(), table.item(1, PHYSICAL).text()), ('13', '1.3'))
         self.assertEqual((inspector.value.text(), inspector.details.text()),
-                         ('1.3', 'raw 13     expected 1.3'))
+                         ('1.3', 'raw 13'))
         # One open section at a time leaves its tables room.
         inspector.tick_section.set_open(True)
         self.assertEqual(inspector.open_sections(), ['tick'])
@@ -309,8 +310,9 @@ class TestVerdicts(WindowCase):
         self.assertLess(name.geometry().bottom(), sentence.geometry().top() + 1)
         self.assertEqual(window.verdict.sentence.full,
                          'At 250 ms Out_Value is 2.6, expected 99.9; written by ctrl.')
-        self.assertEqual(window.mismatches.table.rowCount(), 1)
-        self.assertEqual(window.mismatches.table.item(0, 2).text(), '250 ms')
+        self.assertEqual(window.signals.tree.topLevelItem(0).text(0), '1 different')
+        item = window.signals.items['signal:Out_Value']
+        self.assertIn('first at 250 ms: now 2.6, expected 99.9', item.toolTip(0))
         window.signals.set_mode('different')
         self.assertEqual(window.signals.visible_keys(), ['signal:Out_Value'])
         window.signals.set_mode('all')
@@ -324,14 +326,14 @@ class TestVerdicts(WindowCase):
         self.assertEqual(window.connections.center_title, 'ctrl')
         window.inspector.values_section.set_open(True)
         self.assertEqual(window.inspector.values.table.item(1, EXPECTED).text(), '99.9')
-        self.assertIn('expected 99.9', window.inspector.details.text())
+        self.assertEqual(wanted(window), '99.9')
         low, high = window.scope.x_range
         self.assertTrue(low <= 250 <= high)
         window.scope.set_cursor(0)
         window.act_next.trigger()
         self.assertEqual(window.scope.cursor, 25)
         window.scope.set_cursor(0)
-        window.mismatches.table.cellDoubleClicked.emit(0, 0)
+        window.signals.tree.itemActivated.emit(item, 0)
         self.assertEqual(window.scope.cursor, 25)
         QTest.mouseClick(window.verdict.assumptions_button, Qt.MouseButton.LeftButton)
         self.assertIs(window.tabs.currentWidget(), window.assumptions)
@@ -652,7 +654,7 @@ class TestLanesAndTrace(WindowCase):
         self.assertNotIn(theme.color('bad'), tall.legend_text)
         scope.set_cursor(int(ticks[0]))
         self.assertIn(theme.color('bad'), tall.legend_text)
-        self.assertIn('pale: expected', tall.legend_text)
+        self.assertIn('thin: expected', tall.legend_text)
         # Fit difference shows all of the span and leaves the cursor inside it.
         scope.set_cursor(right)
         scope.fit()
@@ -668,6 +670,36 @@ class TestLanesAndTrace(WindowCase):
         scope.merge(1, 0)
         self.assertEqual(len(set(scope.lanes[0].colors.values())), 2)
         self.assertNotIn('trace', scope.lanes[0].colors.values())
+
+    def test_a_wrong_value_has_another_color_and_the_wanted_one_beside_it(self):
+        """A pale line under the curve was not seen; and a curve that nobody compared must not look like a right one."""
+        import numpy as np
+
+        window = self.window()
+        window.open_project(write_project(self.root / 'colors'))
+        self.run_scenario(window, 'wrong.csv')
+        run, scope = window.run_data, window.scope
+        column = run.first('mismatch')[1]
+        marked = set(run.marked_ticks(column, 'mismatch').tolist())
+        lane = scope.lanes[scope.lane_of(column.key)]
+        drawn = {role: (set(np.flatnonzero(np.isfinite(data)).tolist()), curve.pens[0].color().name())
+                 for role, _, data, curve in lane.curves}
+        self.assertEqual(drawn['wrong'], (marked, theme_color('wrong')))
+        # The wanted value is drawn where it is another one, and only there.
+        expected, actual = run.expected(column), run.series(column)
+        self.assertEqual(drawn['expected'], (set(np.flatnonzero(np.isfinite(expected) & (expected != actual)).tolist()),
+                                             theme_color('wanted')))
+        self.assertEqual(len({color for _, color in drawn.values()}), len(drawn))
+        compared, wrong = (lane.judged[role].pairs for role in ('checked', 'wrong'))
+        ticks = {tick for start, end in wrong / run.tick_ms for tick in range(int(start), int(end))}
+        self.assertEqual(ticks, marked)
+        self.assertEqual(len(lane.between), 1)
+        judged = {tick for start, end in compared / run.tick_ms for tick in range(int(start), int(end))}
+        self.assertEqual(judged, set(np.flatnonzero(np.isfinite(expected)).tolist()) - marked)
+        # An input is compared with nothing, so no line below it says that it is right.
+        scope.add_column('signal:In_Value')
+        self.assertEqual(len(scope.lanes[scope.lane_of('signal:In_Value')].judged['checked'].pairs), 0)
+        self.assertEqual(scope.view_buttons['trace'].isEnabled(), True)
 
     def test_the_fault_trace_shares_time_cursor_and_selection(self):
         from PySide6.QtCore import QPoint, Qt
@@ -710,7 +742,7 @@ class TestLanesAndTrace(WindowCase):
         self.assertGreater(scope.x_range[0], before[0])
         self.assertEqual(scope.cursor, 10)
         # Back to the same lanes; a result without a difference leaves the trace.
-        scope.trace_button.click()
+        scope.view_buttons['scope'].click()
         settle()
         self.assertEqual((scope.scroll.isVisible(), scope.ruler.isVisible(), scope.lane_keys()), (True, True, lanes))
         scope.trace_button.click()
@@ -856,8 +888,8 @@ class TestViews(WindowCase):
         self.assertEqual(window.verdict.sentence.full,
                          'At 200 ms PP_Control_SpeedLimit is 80, expected at most 70; written by control.')
         self.assertEqual(window.scope.cursor, 20)
-        self.assertIn('expected at most 70', window.inspector.details.text())
-        self.assertIn('expected at most 70', window.mismatches.table.item(0, 4).text())
+        self.assertEqual(wanted(window), 'at most 70')
+        self.assertIn('expected at most 70', window.signals.items['signal:PP_Control_SpeedLimit'].toolTip(0))
         window.inspector.values_section.set_open(True)
         self.assertEqual(window.inspector.values.table.item(1, EXPECTED).text(), 'at most 70')
         run, column = window.run_data, window.run_data.by_key['signal:PP_Control_SpeedLimit']
@@ -865,13 +897,13 @@ class TestViews(WindowCase):
         self.assertEqual(run.limits(column, False)[1][20], 700)
         lane, = window.scope.lanes
         self.assertEqual([role for role, *_ in lane.curves],
-                         ['expected', 'band', 'band', 'high', 'actual'])
-        for part in ('triangles: limits', 'thin: tolerance', 'blue: time tolerance'):
+                         ['band', 'band', 'high', 'actual', 'wrong'])
+        for part in ('limits', 'thin pair: tolerance', 'blue area: time tolerance'):
             self.assertIn(part, lane.legend_text)
         # The tolerance stands beside the expected value, in the units that are shown.
         window.follow('signal:PP_Control_SpeedLimit')
         window.scope.set_cursor(70)
-        self.assertIn('expected 80 \u00b1 0.1', window.inspector.details.text())
+        self.assertEqual(wanted(window), '80 \u00b1 0.1')
         self.assertEqual(run.with_tolerance(column, 70, '800', False), '800 \u00b1 1')
         self.assertEqual(run.with_tolerance(column, 52, '0'), '0, within 20 ms')
         self.assertEqual(run.time_windows(column), [(500, 520)])
@@ -891,7 +923,7 @@ class TestViews(WindowCase):
         self.assert_state(window, 'PASS')
         window.follow('signal:PP_Control_SpeedLimit')
         window.scope.set_cursor(10)
-        self.assertIn('expected 45 \u00b1 30, \u00b1 20 ms', window.inspector.details.text())
+        self.assertEqual(wanted(window), '45 \u00b1 30, \u00b1 20 ms')
         self.assertTrue(any('30 (command line)' in line for line in window.run_data.assumptions))
         window.run_settings.tolerances, window.run_settings.time_tolerance_ms = [], ''
 
@@ -1023,7 +1055,8 @@ class TestViews(WindowCase):
         scope.merge(1, 0)
 
         # Connections: the writer in the middle, a click on a neighbor makes it the center.
-        window.open_details('connections')
+        window.scope.show_view('connections')
+        settle()
         settle()
         view = window.connections
         window.select('signal:Out_Value')
@@ -1052,7 +1085,7 @@ class TestViews(WindowCase):
         click(view.links['signal:In_Value'])
         self.assertIsNotNone(scope.lane_of('signal:In_Value'))
         scope.set_cursor(7)
-        self.assertEqual([text.text() for _, text, _ in view.texts], ['In_Value = 0.7'])
+        self.assertEqual([(text.text(), text.value.text()) for _, text, _ in view.texts], [('In_Value', '0.7')])
 
         # Export of the visible signals and of the picture.
         target = project.parent / 'visible.csv'
@@ -1112,7 +1145,8 @@ class TestViews(WindowCase):
         self.assertEqual(torque.shades['warmup'].pairs.tolist(), [[0, 10]])
         self.assertEqual(torque.shades[MISMATCH].pairs.tolist(), [[20, 30], [60, 70]])
         self.assertEqual(torque.shades[CHANGE].pairs.tolist(), [[40, 50]])
-        self.assertEqual([role for role, *_ in torque.curves], ['expected', 'baseline', 'actual'])
+        self.assertEqual([role for role, *_ in torque.curves],
+                         ['expected', 'baseline', 'actual', 'changed', 'wrong'])
         self.assertEqual(mode.axis.enum, {0: 'OFF', 1: 'ON', 2: 'LIMP'})
         # A value that exists in single ticks only is also drawn as points.
         self.assertEqual(status.dots[0][0].tolist(), [10, 20, 40])
@@ -1553,6 +1587,17 @@ class TestScreens(WindowCase):
 OWN = 'Own variables, at the end of the tick'
 
 
+def theme_color(role):
+    from studio import theme
+
+    return theme.color(role)
+
+
+def wanted(window, card='wanted'):
+    """What the inspector shows as expected, or as the baseline."""
+    return getattr(window.inspector, card).value.text().replace('\u200b', '')
+
+
 def listed(table):
     """The shown rows of the list of the inspector: a title or note as text, a signal as (name, now, before, mark)."""
     return [table.item(row, 0).text() if table.columnSpan(row, 0) > 1
@@ -1656,14 +1701,16 @@ class TestInspector(WindowCase):
                          ('Torque', '20 ms', '-3 Nm'))
         self.assertEqual(inspector.mark.text(), 'Differs from expected')
         self.assertTrue(inspector.mark.isVisible())
-        self.assertEqual(inspector.details.text(), 'raw -25     expected -2.5     baseline -3')
+        self.assertEqual(inspector.details.text(), 'raw -25')
+        self.assertEqual((wanted(window), wanted(window, 'before')), ('-2.5', '-3'))
         self.assertEqual(inspector.writer.full, 'Written by ctrl')
         self.assertEqual(inspector.read_by.text(), 'Read by: sink')
         self.assertTrue(inspector.debug_button.isVisible() and inspector.debug_button.isEnabled())
         self.assertEqual(inspector.note.text(), 'Stops where this value is written.')
         window.scope.units.setCurrentIndex(1)
         self.assertEqual((inspector.value.text(), inspector.details.text()),
-                         ('-25', 'physical -3 Nm     expected -20     baseline -25'))
+                         ('-25', 'physical -3 Nm'))
+        self.assertEqual((wanted(window), wanted(window, 'before')), ('-20', '-25'))
         window.scope.units.setCurrentIndex(0)
         window.scope.set_cursor(4)
         self.assertEqual(inspector.mark.text(), 'Differs from baseline')
@@ -1672,7 +1719,8 @@ class TestInspector(WindowCase):
         window.select('signal:Mode')
         window.scope.set_cursor(5)
         self.assertEqual(inspector.value.text(), 'OFF (0)')
-        self.assertEqual(inspector.details.text(), 'expected ON (1)     baseline OFF (0)     logged ON (1) (at 25 ms)')
+        self.assertEqual(inspector.details.text(), 'logged ON (1) (at 25 ms)')
+        self.assertEqual((wanted(window), wanted(window, 'before')), ('ON (1)', 'OFF (0)'))
         self.assertEqual(inspector.read_by.text(), 'Read by: nobody in this composition')
 
     def test_inputs_now_and_before(self):
@@ -1684,9 +1732,9 @@ class TestInspector(WindowCase):
                                          ('Dem.Report out Code', 'no value', '', ''), OWN,
                                          ('State', '0', '', '')])
         window.scope.set_cursor(2)
-        self.assertEqual(listed(table), ['Inputs of ctrl', ('Speed', '20', '10', 'changed'),
-                                         ('Dem.Report out Code', 'no value', '11', 'changed'), OWN,
-                                         ('State', '1', '0', 'changed')])
+        self.assertEqual(listed(table), ['Inputs of ctrl', ('Speed', '20', '10', '\u2022'),
+                                         ('Dem.Report out Code', 'no value', '11', '\u2022'), OWN,
+                                         ('State', '1', '0', '\u2022')])
         window.scope.set_cursor(3)
         self.assertEqual(listed(table)[2:], [('Dem.Report out Code', 'no value', 'no value', ''), OWN,
                                              ('State', '1', '1', '')])
@@ -2807,19 +2855,21 @@ class TestSignalListAndDetails(WindowCase):
 
         entries = [entry for index in range(tree.topLevelItemCount()) for entry in walk(tree.topLevelItem(index), ())]
         self.assertEqual(sorted(key for _, key in entries), sorted(column.key for column in window.run_data.columns))
-        self.assertEqual(tree.topLevelItem(0).text(0), 'Scenario inputs')
+        self.assertEqual([tree.topLevelItem(index).text(0) for index in (0, 1)], ['2 different', 'Scenario inputs'])
         places = {key: path for path, key in entries}
-        # Torque is written by ctrl and read by sink: it stands under ctrl alone.
-        self.assertEqual(places['signal:Torque'], ('ctrl',))
+        # Torque is written by ctrl and read by sink; it differs, so it stands above all components, and there alone.
+        self.assertEqual(places['signal:Torque'], ('2 different',))
         self.assertEqual(places['signal:Speed'], ('Scenario inputs',))
         self.assertEqual(places['irv:ctrl.State'], ('ctrl', 'IRVs'))
-        ctrl = tree.topLevelItem(1)
+        ctrl = next(tree.topLevelItem(index) for index in range(tree.topLevelItemCount())
+                    if tree.topLevelItem(index).text(0) == 'ctrl')
         closed = {ctrl.child(index).text(0): ctrl.child(index).isExpanded() for index in range(ctrl.childCount())
                   if ctrl.child(index).childCount()}
         self.assertEqual(closed, {'IRVs': False, 'Calls': False})
         torque = window.signals.items['signal:Torque']
         self.assertEqual(torque.text(0), 'Torque')
-        self.assertIn('mismatch: differs', torque.toolTip(0))
+        self.assertIn('differs from its expected value in 2 ticks, first at 20 ms', torque.toolTip(0))
+        self.assertIn('differs from the baseline', torque.toolTip(0))
         self.assertFalse(torque.icon(0).isNull())
 
     def test_long_names_can_be_told_apart_in_both_lists(self):
@@ -3027,13 +3077,11 @@ class TestSignalListAndDetails(WindowCase):
             self.assertEqual((window.verdict.state, state()), ('FAIL', None))
             self.assertTrue(window.details_bar.isVisible())
             self.assertEqual([button.text() for button in buttons.values()],
-                             ['Differences (2)', 'Connections', 'Assumptions (1)', 'Log'])
-            QTest.mouseClick(buttons['connections'], left)
-            self.assertEqual((state(), buttons['connections'].isChecked()), ('connections', True))
-            QTest.mouseClick(buttons['differences'], left)
-            self.assertEqual(state(), 'differences')
-            QTest.mouseClick(buttons['differences'], left)
-            self.assertEqual((state(), buttons['differences'].isChecked()), (None, False))
+                             ['Assumptions (1)', 'Log'])
+            QTest.mouseClick(buttons['log'], left)
+            self.assertEqual((state(), buttons['log'].isChecked()), ('log', True))
+            QTest.mouseClick(buttons['log'], left)
+            self.assertEqual((state(), buttons['log'].isChecked()), (None, False))
             QTest.mouseClick(window.verdict.assumptions_button, left)
             self.assertEqual(state(), 'assumptions')
             window.show_log()
@@ -3049,26 +3097,34 @@ class TestSignalListAndDetails(WindowCase):
             self.assertTrue(buttons['assumptions'].hasFocus())
             QTest.keyClick(buttons['assumptions'], Qt.Key.Key_Space)
             self.assertEqual(state(), 'assumptions')
+            # Ctrl+1 turns the list to the signals that differ and back, Ctrl+2 shows the connections.
+            window.suite_dock.raise_()
             QTest.keyClick(window, Qt.Key.Key_1, ctrl)
-            self.assertEqual(state(), 'differences')
+            settle()
+            self.assertEqual((window.signals.isVisible(), window.signals.mode(), len(window.signals.visible_keys())),
+                             (True, 'different', 2))
+            QTest.keyClick(window, Qt.Key.Key_1, ctrl)
+            self.assertEqual(window.signals.mode(), 'all')
+            QTest.keyClick(window, Qt.Key.Key_2, ctrl)
+            settle()
+            self.assertTrue(window.connections.isVisible())
+            self.assertFalse(window.scope.scroll.isVisible())
             window.close()
 
-            # Another project, another window: it was left open on the differences.
+            # Another project, another window: it was left open on the assumptions.
             window = self.shown('details two')
             dock, buttons = window.bottom_dock, window.detail_buttons
-            self.assertEqual(state(), 'differences')
+            self.assertEqual(state(), 'assumptions')
 
             def passed(folder):
                 return forty_inputs(folder)[0]
 
-            # A result without differences has no tab for them; the choice stays for the next one that has.
+            # A result without differences has none to show.
             window.close()
             window = self.shown('details none', passed)
             dock, buttons = window.bottom_dock, window.detail_buttons
-            self.assertIsNone(state())
-            self.assertFalse(buttons['differences'].isVisible())
             QTest.keyClick(window, Qt.Key.Key_1, ctrl)
-            self.assertIsNone(state())
+            self.assertEqual((state(), window.signals.mode()), ('assumptions', 'all'))
             QTest.mouseClick(buttons['log'], left)
             QTest.mouseClick(buttons['log'], left)
             window.close()
@@ -3419,7 +3475,7 @@ class TestReviewFindings(WindowCase):
         window = TestInspector.shown(self, 'order')
         inspector, table = window.inspector, window.inspector.list
         self.assertEqual([table.horizontalHeaderItem(column).text() for column in (1, 2)],
-                         ['end of tick', 'tick before'])
+                         ['End of tick', 'Tick before'])
         self.assertIn('end of this tick', table.horizontalHeaderItem(1).toolTip())
 
         def event(instance, name, period=10):
@@ -3429,30 +3485,28 @@ class TestReviewFindings(WindowCase):
             window.run_data.composition['schedule'] = schedule
             window.scope.set_cursor(tick)
             inspector.refresh()
-            rows = listed(table)
-            return rows, [row for row in rows if isinstance(row, str) and ('read before' in row or 'order' in row)]
+            text = inspector.order_note.text()
+            return text and [text]
 
         read, write = event('sink', 'Apply'), event('ctrl', 'Step')
         # sink reads Torque of ctrl.
         inspector.show_component('sink')
-        rows, found = notes([read, write], 3)
-        self.assertEqual(found, ['read before it was written: used the tick before'])
-        self.assertEqual(rows.index(found[0]), 2, 'The note belongs below its signal')
-        self.assertEqual(notes([read, write], 0)[1], ['read before it was written: used the initial value'])
-        self.assertEqual(notes([write, read], 3)[1], [])
-        self.assertEqual(notes([write, read, event('ctrl', 'Late')], 3)[1],
-                         ['mixed order: the value used depends on the runnable'])
-        self.assertEqual(notes([read, event('ctrl', 'Rare', 1000)], 3)[1], [], 'The writer did not run')
-        self.assertEqual(notes([write], 3)[1], [], 'The reader did not run')
+        self.assertEqual(notes([read, write], 3), ['Values of ctrl: read before it was written: used the tick before'])
+        self.assertEqual(notes([read, write], 0), ['Values of ctrl: read before it was written: used the initial value'])
+        self.assertEqual(notes([write, read], 3), '')
+        self.assertEqual(notes([write, read, event('ctrl', 'Late')], 3),
+                         ['Values of ctrl: mixed order: the value used depends on the runnable'])
+        self.assertEqual(notes([read, event('ctrl', 'Rare', 1000)], 3), '', 'The writer did not run')
+        self.assertEqual(notes([write], 3), '', 'The reader did not run')
         # A server function runs when it is called, which the schedule does not show: no value is named then.
         window.run_data.composition['services'][0]['server'] = 'ctrl'
-        self.assertEqual(notes([read, write], 2)[1], ['order not known: reader or writer also ran as a server'])
-        self.assertEqual(notes([read, write], 3)[1], ['read before it was written: used the tick before'],
+        self.assertEqual(notes([read, write], 2), ['Values of ctrl: order not known: reader or writer also ran as a server'])
+        self.assertEqual(notes([read, write], 3), ['Values of ctrl: read before it was written: used the tick before'],
                          'No call in this tick')
         window.run_data.composition['services'][0]['server'] = None
         # An external input is set before the tick.
         inspector.show_component('ctrl')
-        self.assertEqual(notes([write, read], 3)[1], [])
+        self.assertEqual(notes([write, read], 3), '')
 
     def test_stored_values_of_another_shape_fall_back(self):
         from PySide6.QtCore import QSettings
@@ -3775,10 +3829,11 @@ class TestInputFaults(TestViews):
 
         window.open_project(projects[0])
         self.run_scenario(window, 'wrong.csv')
-        window.open_details('differences')
         window.scope.set_cursor(0)
-        window.mismatches.table.setCurrentCell(0, 0)
-        QTest.keyClick(window.mismatches.table, Qt.Key.Key_Return)
+        window.signal_dock.raise_()
+        settle()
+        window.signals.tree.setCurrentItem(window.signals.items['signal:Out_Value'])
+        QTest.keyClick(window.signals.tree, Qt.Key.Key_Return)
         self.assertEqual(window.scope.cursor, 25)
         window.signal_dock.setFloating(True)
         window.focus_search()

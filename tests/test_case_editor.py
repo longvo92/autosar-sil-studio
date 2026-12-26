@@ -307,14 +307,14 @@ class TestEditor(WindowCase):
 
     def test_closing_the_window_while_editing_keeps_the_layout(self):
         window, editor = self.editor('layout')
-        window.settings.remove('studio/layout')
+        window.settings.remove('studio/layout_2')
         window._layout = None
         editor.save_and_run()
         wait(window.run_finished)
         settle()
         # The docks of this first result were never on the screen, so there is no layout to remember.
         self.assertTrue(window.close())
-        self.assertIsNone(window.settings.value('studio/layout'))
+        self.assertIsNone(window.settings.value('studio/layout_2'))
         again = self.window()
         again.open_project(window.project)
         again.run()

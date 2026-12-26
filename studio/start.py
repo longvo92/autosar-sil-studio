@@ -31,7 +31,7 @@ def large_button(name, text=''):
     button.setIconSize(QSize(24, 24))
     button.setMinimumHeight(48)
     font = button.font()
-    font.setPointSize(11)
+    font.setPointSize(theme.HEADING)
     button.setFont(font)
     button.setAutoDefault(False)
     return button
@@ -87,7 +87,7 @@ class StartPage(QWidget):
         super().__init__(parent)
         _, layout = column(self, START_WIDTH)
         layout.addStretch(1)
-        layout.addWidget(heading(QLabel('Projects'), 18))
+        layout.addWidget(heading(QLabel('Projects'), theme.HERO))
         intro = QLabel('Test the generated code of a project on this PC.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -194,7 +194,7 @@ class ReadyPage(QWidget):
         self.box, layout = column(self, READY_WIDTH)
         self.layout_column = layout
         layout.addStretch(2)
-        self.title = heading(ElidedLabel(mode=Qt.TextElideMode.ElideMiddle), 18)
+        self.title = heading(ElidedLabel(mode=Qt.TextElideMode.ElideMiddle), theme.HERO)
         self.folder = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         theme.set_tone(self.folder, 'soft')
         layout.addWidget(self.title)
@@ -206,13 +206,11 @@ class ReadyPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
         grid.setColumnStretch(1, 1)
-        self.scenario = heading(ElidedLabel(mode=Qt.TextElideMode.ElideMiddle), 11)
+        self.scenario = heading(ElidedLabel(mode=Qt.TextElideMode.ElideMiddle), theme.HEADING)
         # The same choice as in the toolbar.
         self.compare_button = QToolButton()
         self.compare_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.compare_button.setMenu(compare_menu)
-        self.compare_button.setStyleSheet('QToolButton { padding: 3px 8px; } '
-                                          'QToolButton::menu-indicator { image: none; }')
         for row, (name, value) in enumerate((('Scenario', self.scenario), ('Compare with', self.compare_button))):
             grid.addWidget(QLabel(name), row, 0)
             grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignLeft if row else Qt.Alignment())
@@ -226,7 +224,6 @@ class ReadyPage(QWidget):
         # Only there while a setting is not at its default.
         self.settings_label = QLabel('Run settings')
         self.settings_button = QToolButton()
-        self.settings_button.setStyleSheet('QToolButton { padding: 3px 8px; }')
         self.settings_button.clicked.connect(self.settings_pressed.emit)
         grid.addWidget(self.settings_label, 2, 0)
         grid.addWidget(self.settings_button, 2, 1, Qt.AlignmentFlag.AlignLeft)
@@ -241,7 +238,7 @@ class ReadyPage(QWidget):
         self.button.setFixedWidth(280)
         self.button.clicked.connect(self.pressed.emit)
         actions.addWidget(self.button)
-        self.progress = heading(QLabel(), 11)
+        self.progress = heading(QLabel(), theme.HEADING)
         actions.addWidget(self.progress, 1)
         layout.addLayout(actions)
         self.note = QLabel()
@@ -317,7 +314,7 @@ class ReadyPage(QWidget):
     def show_action(self, action, text):
         """The button does what the toolbar button does."""
         self.button.setText(text)
-        self.button.setIcon(action.icon())
+        set_icon(self.button, action.property('iconName'), 'accent_text')
         self.button.setEnabled(action.isEnabled())
         self.button.setToolTip(action.toolTip())
 

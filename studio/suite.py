@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QHeade
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from sil_suite import GOOD, ORDER, RESULTS_FILE, find_tests
+from studio import theme
 from studio.icons import icon, set_icon
 from studio.model import CHANGE, Run, column_key
 from studio.session import (InputWatch, baseline_file, project_folder, replace_file, suite_arguments)
@@ -108,7 +109,6 @@ class SuitePanel(QWidget):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setIconSize(QSize(16, 16))
             button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-            button.setStyleSheet('QToolButton::menu-indicator { image: none; }')
             menu = QMenu(button)
             menu.setToolTipsVisible(True)
             for entry in entries:
@@ -135,7 +135,7 @@ class SuitePanel(QWidget):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.summary = ElidedLabel()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, theme.GAP)
         layout.addLayout(buttons)
         layout.addWidget(self.title)
         layout.addLayout(find)

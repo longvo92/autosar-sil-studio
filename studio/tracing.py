@@ -15,8 +15,8 @@ from studio.values import converted, enum_text
 
 RIGHT = 16
 # (smallest, largest, share of the width) of the names of the components and of the signals.
-STAGE_WIDTH, NAME_WIDTH = (150, 196, 0.26), (130, 176, 0.24)
-HEAD, ROW, FLAG_ROW, PAD = 26, 62, 42, 8
+STAGE_WIDTH, NAME_WIDTH = (184, 220, 0.26), (130, 200, 0.24)
+HEAD, ROW, FLAG_ROW, PAD = 28, 64, 46, 8
 RAIL = 22
 # state: (words, tone)
 WORDS = {STARTS: ('Starts here', 'bad'), SEEN: ('First seen here', 'bad'), LOOP: ('Part of a loop', 'bad'),
@@ -117,16 +117,16 @@ class Board(QWidget):
         step = nice_step(high - low, self.plot_width)
         painter.setPen(theme.qcolor('soft'))
         painter.drawText(QRectF(RAIL + 24, 0, 100, HEAD), Qt.AlignmentFlag.AlignVCenter, 'time, ms')
-        for number in range(math.ceil(low / step), math.floor(high / step) + 1):
-            x = self.x_of(number * step)
-            painter.setPen(theme.qcolor('soft'))
-            if x < self.width() - 40:
-                painter.drawText(QRectF(x + 3, 0, 90, HEAD), Qt.AlignmentFlag.AlignVCenter, f'{number * step:.10g}')
-            painter.setPen(theme.qcolor('line', 130))
-            painter.drawLine(QPointF(x, HEAD - 6), QPointF(x, self.height()))
+        self._grid(painter, low, high, step, labels=True)
         selected = self.scope.current
         for rectangle, stage in self.stages:
             self._stage(painter, rectangle, stage)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme.qcolor('field'))
+        for rectangle, _ in self.rows:
+            painter.drawRoundedRect(QRectF(self.left, rectangle.top() + 2, self.plot_width, rectangle.height() - 4), 5, 5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        self._grid(painter, low, high, step, labels=False)
         for rectangle, column in self.rows:
             if column.key == selected:
                 painter.fillRect(QRectF(rectangle.left(), rectangle.top(), self.name_width, rectangle.height()),
@@ -140,6 +140,18 @@ class Board(QWidget):
         if self.left <= x <= self.left + self.plot_width:
             painter.setPen(QPen(theme.qcolor('cursor'), 1))
             painter.drawLine(QPointF(x, HEAD - 4), QPointF(x, self.height()))
+
+    def _grid(self, painter, low, high, step, labels):
+        """The labels of the time axis, or its lines, which the rows cover until they are drawn again."""
+        for number in range(math.ceil(low / step), math.floor(high / step) + 1):
+            x = self.x_of(number * step)
+            if labels:
+                painter.setPen(theme.qcolor('soft'))
+                if x < self.width() - 40:
+                    painter.drawText(QRectF(x + 3, 0, 90, HEAD), Qt.AlignmentFlag.AlignVCenter, f'{number * step:.10g}')
+            else:
+                painter.setPen(theme.qcolor('line'))
+                painter.drawLine(QPointF(x, HEAD - 6), QPointF(x, self.height()))
 
     def _stage(self, painter, rectangle, stage):
         words, tone = WORDS[stage.state]
@@ -175,7 +187,7 @@ class Board(QWidget):
             painter.setPen(theme.qcolor(color))
             painter.drawText(place, Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
                 text, Qt.TextElideMode.ElideMiddle, int(place.width())))
-            place.translate(0, 17)
+            place.translate(0, 18)
         painter.setFont(font)
 
     def _name(self, painter, rectangle, column):
@@ -198,18 +210,20 @@ class Board(QWidget):
             painter.setPen(theme.qcolor(color))
             painter.drawText(place, Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
                 line, Qt.TextElideMode.ElideMiddle, int(place.width())))
-            place.translate(0, 16)
+            place.translate(0, 18)
         painter.setFont(font)
 
     def _curve(self, painter, rectangle, column):
         run, physical = self.trace.run, self.scope.physical
         low, high = self.scope.x_range
         area = rectangle.adjusted(0, 5, 0, -5)
-        shade = theme.qcolor('shade_bad', 55)
-        for start, end in spans(run.marked_ticks(column, self.trace.kind)) * run.tick_ms:
+        change = self.trace.kind == CHANGE
+        marked = run.marked_ticks(column, self.trace.kind)
+        shade = theme.qcolor('shade_change' if change else 'shade_bad', 34)
+        for start, end in spans(marked) * run.tick_ms:
             if end > low and start < high:
                 left, right = self.x_of(max(start, low)), self.x_of(min(end, high))
-                painter.fillRect(QRectF(left, rectangle.top(), max(right - left, 1.5), rectangle.height()), shade)
+                painter.fillRect(QRectF(left, rectangle.top() + 2, max(right - left, 1.5), rectangle.height() - 4), shade)
         actual = run.series(column, physical)
         other = run.baseline(column, physical) if self.trace.kind == CHANGE else run.expected(column, physical)
         start = max(int(low // run.tick_ms) - 1, 0)
@@ -224,7 +238,17 @@ class Board(QWidget):
         if bottom == top:
             bottom, top = bottom - 1, top + 1
         bins = int(self.plot_width * self.devicePixelRatioF() * (stop - start) * run.tick_ms / (high - low)) + 2
-        for data, pen in ((other, QPen(theme.qcolor('wanted'), 5)), (actual, QPen(theme.qcolor('trace'), 1.5))):
+        # The colors of the scope: one line where nothing differs, the wrong value and the wanted one where it does.
+        wrong = np.zeros(run.ticks, dtype=bool)
+        wrong[marked] = True
+        lines = [(actual, 'trace', 1.6)]
+        if actual is not None:
+            lines.append((np.where(wrong, actual, np.nan), 'changed' if change else 'wrong', 2.6))
+        if other is not None:
+            differs = wrong if change or actual is None else other != actual
+            lines.append((np.where(differs, other, np.nan), 'baseline' if change else 'wanted', 1.4))
+        for data, role, width in lines:
+            pen = QPen(theme.qcolor(role), width)
             if data is None:
                 continue
             ticks, points = decimate(data, start, stop, bins)
@@ -304,7 +328,7 @@ class TraceView(QWidget):
         self.sentence.setContentsMargins(12, 8, 12, 8)
         self.sentence.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         font = self.sentence.font()
-        font.setPointSize(11)
+        font.setPointSize(theme.HEADING)
         self.sentence.setFont(font)
         self.board = Board(scope)
         self.scroll = QScrollArea()

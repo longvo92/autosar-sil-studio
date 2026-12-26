@@ -1311,7 +1311,7 @@ menu of a lane (right click) fixes its value range.
 Beside the name of a lane stands the value at the cursor. Wide pale line: expected; thin lines beside it:
 tolerance; blue: time in which the value may come; triangles: limits of a test case; dashed: baseline; points: logged. Red: mismatch; orange:
 changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
-<b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
+<b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>
 <table cellpadding="2">
 <tr><td>Ctrl+K</td><td>Find a command by its name</td></tr>
@@ -1325,7 +1325,7 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <tr><td>F8</td><td>Next test that is not good</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
 <tr><td>Ctrl+F</td><td>Search the signals; in a test case, choose its signals</td></tr>
-<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>
+<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Signals that differ / Connections / Assumptions / Log</td></tr>
 <tr><td>Escape</td><td>Close the area below the scope</td></tr>
 <tr><td>G</td><td>Fault trace</td></tr>
 <tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>

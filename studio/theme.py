@@ -7,49 +7,60 @@ from PySide6.QtGui import QColor
 
 
 LIGHT = {
-    # Surfaces and text.
-    'window': '#eceeef', 'base': '#ffffff', 'alternate': '#f5f6f7', 'button': '#f7f8f8', 'text': '#16191b',
-    'soft': '#566065', 'disabled': '#92999d', 'line': '#c5cbce', 'title': '#e6e9eb', 'frame': '#737b80',
-    'accent': '#00619f', 'accent_text': '#ffffff', 'selected': '#cde3f2', 'selected_text': '#16191b', 'white': '#ffffff',
+    # Surfaces, from the back to the front: the window, a panel (base), what stands out on it (button), the pointed one
+    # (hover). A field is a place to type or a plot.
+    'window': '#e6eaf0', 'base': '#ffffff', 'field': '#f6f8fb', 'alternate': '#f6f8fb', 'button': '#edf0f5',
+    'hover': '#dfe5ed', 'title': '#edf0f5', 'line': '#d3dae3', 'frame': '#74808f',
+    'text': '#161b22', 'soft': '#525d6b', 'disabled': '#8b95a2',
+    'accent': '#1a5fc4', 'accent_text': '#ffffff', 'accent_hover': '#144c9e', 'selected': '#d3e3fb',
+    'selected_text': '#161b22', 'white': '#ffffff',
     # States: the text, and the surface behind it.
-    'bad': '#a3201a', 'bad_back': '#fbe0dc', 'warn': '#6e4a00', 'warn_back': '#fdefc3', 'change': '#8a5200',
-    'change_back': '#fdeccb', 'ok': '#2a620f', 'ok_back': '#e2f0da', 'busy': '#00497a', 'busy_back': '#dcebf6',
-    'old': '#484845', 'old_back': '#dadddf', 'idle': '#484845', 'idle_back': '#e6e9eb',
+    'bad': '#b91c26', 'bad_back': '#fde4e4', 'warn': '#7a5200', 'warn_back': '#fdf0cc', 'change': '#a63c06',
+    'change_back': '#fde8d8', 'ok': '#1a6b35', 'ok_back': '#dcf3e2', 'busy': '#154f9e', 'busy_back': '#dfeafb',
+    'old': '#4b5563', 'old_back': '#e3e7ed', 'idle': '#4b5563', 'idle_back': '#e3e7ed',
     # The table of a test case.
-    'held': '#767d81', 'cell_problem': '#ffd9d4', 'cell_failed': '#f8bdb4', 'cell_set': '#f0f6fb',
-    'cell_expect': '#fbf7e9', 'set': '#00518a', 'expect': '#7a4a00',
+    'held': '#717b88', 'cell_problem': '#ffdcd9', 'cell_failed': '#f9c0bb', 'cell_set': '#eff5fd',
+    'cell_expect': '#fdf8e8', 'set': '#1a56ab', 'expect': '#7a5200',
     # The drawing of the connections.
-    'box': '#ffffff', 'box_near': '#f1f3f4', 'box_center': '#fff6dd', 'box_line': '#828a8f', 'box_mark': '#c4440f',
-    # The scope. A lane with one signal has the color of a trace, so that red and orange stand for a difference alone;
-    # a lane with several signals takes the numbered colors to tell them apart.
-    'axis': '#3f474b', 'trace': '#1d3f58', 'shade_step': '#1a9c86', 'wanted': '#b9d3e2', 'cursor': '#111111', 'cursor_b': '#0a7a3d', 'baseline': '#222222',
-    'shade_bad': '#c42418', 'shade_change': '#e88a00', 'shade_window': '#3c6ebe', 'shade_held': '#d69600',
+    'box': '#edf0f5', 'box_near': '#edf0f5', 'box_center': '#e2ebfa', 'box_line': '#7d8998', 'box_mark': '#1a5fc4',
+    # The scope. A lane with one signal says by its color whether the value is right: trace where nothing differs, wrong
+    # and changed where it does, with the value that was wanted or that the baseline has beside it. A lane with several
+    # signals takes the numbered colors to tell them apart.
+    'axis': '#525d6b', 'trace': '#0f6cb0', 'wrong': '#d3202c', 'changed': '#b84a08', 'wanted': '#8a6100',
+    'baseline': '#7a3ad1', 'checked': '#2f9150', 'cursor': '#161b22', 'cursor_b': '#0a7a3d', 'shade_step': '#1a9c86',
+    'shade_bad': '#d3202c', 'shade_change': '#c2500c', 'shade_window': '#3c6ebe', 'shade_held': '#b98400',
     'shade_warmup': '#787873', 'shade_invalid': '#aa0096',
-    'lane0': '#00619f', 'lane1': '#c4440f', 'lane2': '#7e2f8e', 'lane3': '#806000', 'lane4': '#17714f',
+    'lane0': '#0f6cb0', 'lane1': '#c4440f', 'lane2': '#7e2f8e', 'lane3': '#806000', 'lane4': '#17714f',
     'lane5': '#a8195b', 'lane6': '#3a46b0', 'lane7': '#5b5b57',
 }
 DARK = {
-    'window': '#1b1e20', 'base': '#141718', 'alternate': '#1a1d1f', 'button': '#2a2e31', 'text': '#e8ebec',
-    'soft': '#a3acb1', 'disabled': '#6d757a', 'line': '#3d4448', 'title': '#272b2e', 'frame': '#8f989d',
-    'accent': '#6bb8e8', 'accent_text': '#08202f', 'selected': '#23465c', 'selected_text': '#ffffff', 'white': '#ffffff',
-    'bad': '#ff958b', 'bad_back': '#48211e', 'warn': '#ecc16b', 'warn_back': '#403314', 'change': '#efb25f',
-    'change_back': '#453011', 'ok': '#8fd38f', 'ok_back': '#1f3820', 'busy': '#9acdf0', 'busy_back': '#1b3648',
-    'old': '#c5cbce', 'old_back': '#33393c', 'idle': '#c5cbce', 'idle_back': '#272b2e',
-    'held': '#858e93', 'cell_problem': '#5e2824', 'cell_failed': '#743029', 'cell_set': '#18242d',
-    'cell_expect': '#28241a', 'set': '#8cc6ee', 'expect': '#e6bc72',
-    'box': '#1f2325', 'box_near': '#292e31', 'box_center': '#3d3318', 'box_line': '#7d868b', 'box_mark': '#f0824f',
-    'axis': '#b4bcc0', 'trace': '#b7dcf4', 'shade_step': '#45c9b0', 'wanted': '#48667a', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'baseline': '#d5dadc',
-    'shade_bad': '#ff5a4a', 'shade_change': '#f0a030', 'shade_window': '#6a9cf0', 'shade_held': '#e0a82e',
+    'window': '#0e1116', 'base': '#171b22', 'field': '#0e1116', 'alternate': '#1b2028', 'button': '#232a35',
+    'hover': '#303947', 'title': '#212731', 'line': '#2e3744', 'frame': '#718093',
+    'text': '#e8ecf2', 'soft': '#a3afbf', 'disabled': '#697587',
+    'accent': '#5b9dff', 'accent_text': '#07152b', 'accent_hover': '#82b4ff', 'selected': '#1f3a63',
+    'selected_text': '#ffffff', 'white': '#ffffff',
+    'bad': '#ff7b7b', 'bad_back': '#3a1a20', 'warn': '#f0c869', 'warn_back': '#372b10', 'change': '#ffa666',
+    'change_back': '#3d2413', 'ok': '#5fd08a', 'ok_back': '#14301f', 'busy': '#8dbcff', 'busy_back': '#182c4a',
+    'old': '#bcc6d3', 'old_back': '#2a313c', 'idle': '#bcc6d3', 'idle_back': '#2a313c',
+    'held': '#8591a1', 'cell_problem': '#54252a', 'cell_failed': '#6b2c33', 'cell_set': '#152033',
+    'cell_expect': '#26221a', 'set': '#8dbcff', 'expect': '#f0c869',
+    'box': '#212731', 'box_near': '#212731', 'box_center': '#1c2c47', 'box_line': '#6b788a', 'box_mark': '#5b9dff',
+    'axis': '#a3afbf', 'trace': '#6fd3ff', 'wrong': '#ff6b6b', 'changed': '#ff9f5a', 'wanted': '#ffd34d',
+    'baseline': '#c79bff', 'checked': '#3f9d63', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'shade_step': '#45c9b0',
+    'shade_bad': '#ff6b6b', 'shade_change': '#ff9f5a', 'shade_window': '#6a9cf0', 'shade_held': '#e0a82e',
     'shade_warmup': '#a0a09a', 'shade_invalid': '#f06ae0',
     'lane0': '#6bb8e8', 'lane1': '#f59064', 'lane2': '#cf97dd', 'lane3': '#d3b14c', 'lane4': '#6cc9a2',
     'lane5': '#f08ab8', 'lane6': '#a3abf5', 'lane7': '#b9b9b3',
 }
 THEMES = {'light': LIGHT, 'dark': DARK}
 LANES = 8
+# The sizes of text in points, and the distances between and inside things in pixels. Nothing uses another one.
+TEXT, HEADING, TITLE, CARD, HERO = 10, 11, 14, 17, 19
+TIGHT, GAP, SPACE, WIDE = 4, 8, 12, 24
 # What the user can choose; system follows Windows.
 CHOICES = ('system', 'light', 'dark')
 # Texts that tell something by their color, next to their words.
-TONES = ('soft', 'bad', 'warn', 'ok', 'text')
+TONES = ('soft', 'bad', 'warn', 'ok', 'text', 'old', 'busy', 'idle', 'change', 'wanted', 'baseline')
 
 _current = 'light'
 
@@ -104,29 +115,151 @@ def set_tone(widget, tone, bold=False):
     widget.style().polish(widget)
 
 
+_images = None
+
+
+def image(name, role):
+    """A small picture for the style sheet, which takes files only; drawn once for every color."""
+    from PySide6.QtCore import QTemporaryDir
+    from studio.icons import pixmap
+
+    global _images
+    if _images is None:
+        _images = QTemporaryDir()
+    path = f'{_images.path()}/{name}-{color(role)[1:]}.png'
+    pixmap(name, role, 48).save(path)
+    return path.replace('\\', '/')
+
+
 def style_sheet():
-    """What the palette cannot say."""
+    """The look of every control. The palette gives the colors to what the sheet does not name."""
     tones = '\n'.join(f'QLabel[tone="{tone}"] {{ color: {color(tone)}; }}' for tone in TONES)
     states = '\n'.join(
         f'QLabel[badge="{state}"] {{ color: {color(state)}; background: {color(state + "_back")}; font-weight: 600; '
-        'border-radius: 3px; }' for state in ('bad', 'change'))
+        'border-radius: 6px; }' for state in ('bad', 'change'))
+    c = {name: color(name) for name in THEMES[_current]}
     return f'''{tones}
 {states}
 QLabel[strong="true"] {{ font-weight: 600; }}
-QFrame[rule="true"] {{ color: {color('line')}; }}
-QLabel[drop="true"] {{ border: 2px dashed {color('frame')}; border-radius: 6px; color: {color('soft')};
-    background: {color('alternate')}; font-size: 11pt; }}
-QLabel#toolbarScenario {{ color: {color('soft')}; }}
-QToolBar {{ background: {color('base')}; border: 0; border-bottom: 1px solid {color('line')}; padding: 4px 8px;
-    spacing: 4px; }}
-QToolBar#details-bar {{ border-bottom: 0; border-top: 1px solid {color('line')}; padding: 1px 8px; }}
-QToolButton[primary="true"], QPushButton[primary="true"] {{ background: {color('accent')}; color: {color('accent_text')};
-    border: 1px solid {color('accent')}; border-radius: 4px; padding: 4px 12px; font-weight: 600; }}
-QToolButton[primary="true"]:hover, QPushButton[primary="true"]:hover {{ border-color: {color('text')}; }}
-QToolButton[primary="true"]:disabled, QPushButton[primary="true"]:disabled {{ background: {color('title')};
-    color: {color('disabled')}; border-color: {color('line')}; }}
-QPushButton[primary="true"]:focus {{ border: 2px solid {color('text')}; }}
-QToolTip {{ color: {color('text')}; background: {color('base')}; border: 1px solid {color('line')}; }}
+QFrame[rule="true"] {{ color: {c['line']}; }}
+QFrame[card="true"] {{ background: {c['field']}; border-radius: 8px; }}
+QFrame[card="true"] QLabel[strong="true"] {{ font-size: {CARD}pt; }}
+QLabel[drop="true"] {{ border: 2px dashed {c['frame']}; border-radius: 10px; color: {c['soft']};
+    background: {c['base']}; font-size: {HEADING}pt; }}
+QLabel#toolbarScenario {{ color: {c['soft']}; }}
+
+QDialog, QMessageBox {{ background: {c['base']}; }}
+QWidget[panel="true"] {{ background: {c['base']}; border-radius: 10px; }}
+QMainWindow::separator {{ background: {c['window']}; width: {GAP}px; height: {GAP}px; }}
+QMainWindow::separator:hover {{ background: {c['accent']}; }}
+QSplitter::handle {{ background: {c['window']}; }}
+QSplitter::handle:hover {{ background: {c['accent']}; }}
+QDockWidget {{ font-weight: 600; color: {c['soft']}; }}
+QDockWidget::title {{ background: {c['window']}; padding: 4px 8px; text-align: left; }}
+
+QToolBar {{ background: {c['window']}; border: 0; padding: 8px 0 0 0; spacing: 4px; }}
+QToolBar#toolbar {{ padding: 8px 0 0 0; }}
+QToolBar#details-bar {{ padding: 6px 0 6px 0; }}
+
+QPushButton, QToolButton {{ background: {c['button']}; color: {c['text']}; border: 1px solid transparent;
+    border-radius: 6px; padding: 5px 12px; }}
+QToolButton {{ padding: 5px 9px; }}
+QToolButton[autoRaise="true"] {{ background: transparent; }}
+QPushButton:hover, QToolButton:hover {{ background: {c['hover']}; }}
+QPushButton:pressed, QToolButton:pressed {{ background: {c['line']}; }}
+QPushButton:checked, QToolButton:checked {{ background: {c['selected']}; color: {c['selected_text']}; }}
+QPushButton:focus, QToolButton:focus {{ border-color: {c['accent']}; }}
+QPushButton:disabled, QToolButton:disabled {{ color: {c['disabled']}; }}
+QToolButton::menu-button {{ border: 0; border-left: 1px solid {c['line']}; width: 18px; }}
+QToolButton::menu-arrow {{ image: url("{image('down', 'soft')}"); width: 12px; height: 12px; }}
+QToolButton[popupMode="1"] {{ padding-right: 24px; }}
+QToolButton::menu-indicator {{ image: none; }}
+QPushButton[primary="true"], QToolButton[primary="true"], QPushButton:default {{ background: {c['accent']};
+    color: {c['accent_text']}; font-weight: 600; }}
+QPushButton[primary="true"]:hover, QToolButton[primary="true"]:hover, QPushButton:default:hover {{
+    background: {c['accent_hover']}; }}
+QPushButton[primary="true"]:focus, QPushButton:default:focus {{ border: 2px solid {c['text']}; }}
+QPushButton[primary="true"]:disabled, QToolButton[primary="true"]:disabled, QPushButton:default:disabled {{
+    background: {c['button']}; color: {c['disabled']}; }}
+QToolButton[segment="true"] {{ background: {c['window']}; color: {c['soft']}; border-radius: 6px; padding: 5px 14px; }}
+QToolButton[segment="true"]:hover {{ color: {c['text']}; background: {c['button']}; }}
+QToolButton[segment="true"]:checked {{ background: {c['hover']}; color: {c['text']}; font-weight: 600; }}
+QToolButton[segment="true"]:disabled {{ color: {c['disabled']}; }}
+QToolButton[segment="true"]:focus {{ border-color: {c['accent']}; }}
+
+QLineEdit, QComboBox, QAbstractSpinBox {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['frame']};
+    border-radius: 6px; padding: 4px 8px; selection-background-color: {c['selected']};
+    selection-color: {c['selected_text']}; }}
+QPlainTextEdit, QTextEdit, QTextBrowser {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['line']};
+    border-radius: 6px; padding: 4px; selection-background-color: {c['selected']};
+    selection-color: {c['selected_text']}; }}
+QPlainTextEdit[entry="true"], QTextEdit[entry="true"] {{ border-color: {c['frame']}; }}
+QLineEdit:hover, QComboBox:hover {{ border-color: {c['soft']}; }}
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border-color: {c['accent']}; }}
+QLineEdit:disabled, QComboBox:disabled, QPlainTextEdit:disabled {{ color: {c['disabled']}; border-color: {c['line']}; }}
+QLineEdit > QToolButton {{ background: transparent; padding: 0; border: 0; }}
+QAbstractItemView QLineEdit {{ border-radius: 0; padding: 0 3px; }}
+QComboBox::drop-down {{ border: 0; width: 22px; }}
+QComboBox::down-arrow {{ image: url("{image('down', 'soft')}"); width: 12px; height: 12px; }}
+QComboBox QAbstractItemView {{ background: {c['button']}; border: 1px solid {c['line']}; outline: 0; }}
+
+QCheckBox, QRadioButton {{ spacing: 8px; }}
+QCheckBox:disabled {{ color: {c['disabled']}; }}
+QCheckBox::indicator, QAbstractItemView::indicator, QMenu::indicator {{ width: 14px; height: 14px;
+    border: 1px solid {c['frame']}; border-radius: 4px; background: {c['field']}; }}
+QCheckBox::indicator:hover, QAbstractItemView::indicator:hover {{ border-color: {c['accent']}; }}
+QCheckBox::indicator:checked, QAbstractItemView::indicator:checked, QMenu::indicator:checked {{
+    background: {c['accent']}; border-color: {c['accent']}; image: url("{image('check', 'accent_text')}"); }}
+QAbstractItemView::indicator:indeterminate {{ border-color: {c['accent']}; image: url("{image('dash', 'accent')}"); }}
+QCheckBox::indicator:disabled {{ border-color: {c['line']}; }}
+QCheckBox:focus {{ color: {c['accent']}; }}
+
+QMenu {{ background: {c['button']}; border: 1px solid {c['line']}; padding: 5px; }}
+QMenu::item {{ padding: 6px 28px 6px 10px; border-radius: 5px; }}
+QMenu::item:selected {{ background: {c['selected']}; color: {c['selected_text']}; }}
+QMenu::item:disabled {{ color: {c['disabled']}; background: transparent; }}
+QMenu::icon {{ padding-left: 8px; }}
+QMenu::indicator {{ margin-left: 8px; }}
+QMenu::separator {{ height: 1px; background: {c['line']}; margin: 5px 8px; }}
+QMenu::right-arrow {{ image: url("{image('right', 'soft')}"); width: 12px; height: 12px; margin-right: 6px; }}
+QToolTip {{ color: {c['text']}; background: {c['button']}; border: 1px solid {c['frame']}; padding: 4px 6px; }}
+
+QAbstractItemView {{ background: {c['base']}; border: 0; outline: 0; gridline-color: {c['line']};
+    alternate-background-color: {c['alternate']}; selection-background-color: {c['selected']};
+    selection-color: {c['selected_text']}; }}
+QTableView {{ border: 1px solid {c['line']}; border-radius: 6px; }}
+QTreeView::item, QListView::item {{ min-height: 26px; border: 0; }}
+QTreeView::item:hover:!selected, QListView::item:hover:!selected {{ background: {c['button']}; }}
+QTreeView::item:selected, QListView::item:selected {{ background: {c['selected']}; color: {c['selected_text']}; }}
+QTreeView::branch {{ background: {c['base']}; }}
+QTreeView::branch:selected {{ background: {c['selected']}; }}
+QTreeView::branch:has-children:closed {{ image: url("{image('right', 'soft')}"); }}
+QTreeView::branch:has-children:open {{ image: url("{image('down', 'soft')}"); }}
+QHeaderView {{ background: {c['base']}; border: 0; }}
+QHeaderView::section {{ background: {c['base']}; color: {c['soft']}; border: 0; border-bottom: 1px solid {c['line']};
+    padding: 5px 6px; font-weight: 600; }}
+QTableCornerButton::section {{ background: {c['base']}; border: 0; border-bottom: 1px solid {c['line']}; }}
+
+QTabBar {{ background: transparent; qproperty-drawBase: 0; }}
+QTabBar::tab {{ background: transparent; color: {c['soft']}; border: 0; border-radius: 6px; padding: 6px 16px;
+    margin: 0 2px 4px 0; }}
+QTabBar::tab:hover {{ color: {c['text']}; background: {c['button']}; }}
+QTabBar::tab:selected {{ background: {c['hover']}; color: {c['text']}; font-weight: 600; }}
+QTabWidget::pane {{ border: 0; }}
+
+QScrollArea {{ border: 0; background: transparent; }}
+QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 0; }}
+QScrollBar::handle {{ background: {c['disabled']}; border-radius: 4px; margin: 2px; }}
+QScrollBar::handle:vertical {{ min-height: 28px; }}
+QScrollBar::handle:horizontal {{ min-width: 28px; }}
+QScrollBar::handle:hover {{ background: {c['frame']}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QAbstractScrollArea::corner {{ background: transparent; }}
+
+QProgressBar {{ background: {c['field']}; border: 0; border-radius: 4px; text-align: center; color: {c['text']}; }}
+QProgressBar::chunk {{ background: {c['accent']}; border-radius: 4px; }}
 '''
 
 
@@ -143,16 +276,6 @@ def palette():
         result.setColor(role, qcolor(name))
     for role in (roles.WindowText, roles.Text, roles.ButtonText):
         result.setColor(QPalette.ColorGroup.Disabled, role, qcolor('disabled'))
-    return result
-
-
-def outlined():
-    """The palette of fields and check boxes. Fusion draws their outline as a darker window color, which nobody sees on a
-    dark window."""
-    from PySide6.QtGui import QPalette
-
-    result = palette()
-    result.setColor(QPalette.ColorRole.Window, qcolor('disabled').lighter(140))
     return result
 
 

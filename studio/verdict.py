@@ -63,7 +63,7 @@ class VerdictBar(QFrame):
         self.icon = QLabel()
         self.word = QLabel()
         font = self.word.font()
-        font.setPointSize(15)
+        font.setPointSize(theme.TITLE)
         font.setBold(True)
         self.word.setFont(font)
         self.scenario = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
@@ -78,7 +78,7 @@ class VerdictBar(QFrame):
         self.assumptions_button = QPushButton()
         self.assumptions_button.clicked.connect(self.show_assumptions.emit)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 7, 12, 7)
+        layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
         layout.setSpacing(12)
         head = QHBoxLayout()
         head.setSpacing(12)
@@ -124,10 +124,10 @@ class VerdictBar(QFrame):
     def renew(self):
         """Take the colors of the state from the theme."""
         tone, name = STYLES[self.state]
-        self.setStyleSheet(f'#verdictBar {{ background: {theme.color(tone + "_back")}; '
-                           f'border-bottom: 1px solid {theme.color("line")}; }} '
-                           f'#verdictBar QLabel {{ color: {theme.color(tone)}; }}')
-        self.icon.setPixmap(pixmap(name, tone, 32))
+        self.setStyleSheet(f'#verdictBar {{ background: {theme.color("base")}; border-radius: 10px; '
+                           f'border-left: 5px solid {theme.color(tone)}; }}')
+        theme.set_tone(self.word, tone)
+        self.icon.setPixmap(pixmap(name, tone, 28))
 
     def set_action(self, action):
         self.action_button.setVisible(action is not None)
