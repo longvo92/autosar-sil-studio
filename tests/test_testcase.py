@@ -1,4 +1,5 @@
 """Test cases: steps, expected values judged on the record, problems of a file, and what a result keeps of them."""
+import copy
 import json
 import re
 from pathlib import Path
@@ -227,6 +228,25 @@ class TestReading(unittest.TestCase):
                             (['X=-1'], 'negative'), (['X=1', 'X=2'], 'twice')):
             with self.assertRaisesRegex(ValueError, part):
                 parse_tolerances(texts, None)
+
+    def test_a_boolean_and_an_enumeration_are_exact(self):
+        # Texts beside numbers: 1 +/- 1 would accept what stands for A and for C.
+        self.model = copy.deepcopy(self.model)
+        column = next(item for item in self.model['columns'] if (item['kind'], item['name']) == ('signal', 'Out_Cold'))
+        entry = next(item for item in self.model['description']['signals'] if item['name'] == 'Out_Cold')
+        column['scaling'] = None
+        for change, reason in (({'type': 'uint8'}, 'an enumeration'), ({'type': 'boolean'}, 'a boolean')):
+            column.update(change)
+            entry['enum'] = [[0, 'A'], [1, 'B'], [2, 'C']]
+            for raw in ({}, {'raw': True}):
+                step = {'time_ms': 20, 'expect': {'Out_Cold': {'equals': 1, 'tolerance': 1, **raw}}}
+                self.assertIn(f'expect Out_Cold: {reason} is compared exactly', self.problems(step))
+            step = {'time_ms': 20, 'expect': {'Out_Cold': 1}}
+            self.assertIn(f'--tolerance Out_Cold: {reason} is compared exactly',
+                          self.problems(step, outside=parse_tolerances(['Out_Cold=1'], None)))
+            self.assertIn(f'tolerances, Out_Cold: {reason} is compared exactly',
+                          self.problems(step, tolerances={'Out_Cold': {'value': 1}}))
+            self.assertEqual((self.encode(step)[0].checks[0].low, self.encode(step)[0].checks[0].high), (1, 1))
 
     def test_raw_values(self):
         data, columns = self.encode({'time_ms': 10, 'set': {'In_Level': {'raw': 7}, 'In_Cold': {'raw': 40}},

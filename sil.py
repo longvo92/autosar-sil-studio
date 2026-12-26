@@ -192,7 +192,8 @@ def main():
     parser.add_argument('--tolerance', metavar='SIGNAL=VALUE', action='append',
                         help='Physical tolerance of a signal in test cases that give none; repeat for more signals')
     parser.add_argument('--time-tolerance-ms', metavar='N',
-                        help='How early or late an expected value of a test case may come if the test case does not say')
+                        help='How early or late an expected value of a test case may come if the test case does not say; '
+                             'it must then hold until the end of that time')
     parser.add_argument('--baseline', type=Path, metavar='DIR',
                         help='Compare each scenario with DIR/NAME.silbase of an earlier run')
     parser.add_argument('--save-baseline', type=Path, metavar='DIR',

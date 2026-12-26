@@ -337,10 +337,13 @@ class Reader:
 
     def default_value(self, name, value, origin):
         full = self.names.find(name, 'expect.')
-        check(self.names.columns[self.model['expected'][full]]['type'] != 'boolean',
-              'a boolean is compared exactly')
+        self.not_exact(self.names.columns[self.model['expected'][full]])
         check(value >= 0, 'a tolerance must not be negative')
         self.values[full] = value, origin
+
+    def not_exact(self, column):
+        check(column['type'] != 'boolean', 'a boolean is compared exactly')
+        check(not self.names.quantity(column).texts, 'an enumeration is compared exactly')
 
     def separate(self):
         """Let every check end before the time in which the next one of its signal may already come true.
@@ -429,6 +432,7 @@ class Reader:
             check(tolerance >= 0, 'tolerance must not be negative')
             if tolerance:
                 check(not isinstance(wanted, (bool, str)), 'a tolerance needs a number')
+                self.not_exact(column)
                 middle = exact(wanted)
                 low, high = (self.between(quantity, middle - tolerance, middle + tolerance))
                 # Only drawn, so the nearest raw value will do.
