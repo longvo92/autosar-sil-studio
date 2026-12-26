@@ -379,7 +379,7 @@ class CaseDocument:
         head = {name: item for name, item in self.head.items() if name != key}
         if value not in (None, '', {}):
             head[key] = value
-        order = ('description', 'requirement', 'time_tolerance_ms', 'tolerances')
+        order = ('description', 'requirement', 'draft', 'time_tolerance_ms', 'tolerances')
         self._become(head=dict(sorted(head.items(), key=lambda item: order.index(item[0]) if item[0] in order else 9)))
 
 

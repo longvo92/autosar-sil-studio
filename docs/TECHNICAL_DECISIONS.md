@@ -144,6 +144,10 @@ The default CLI performs generation, validation, build and replay in a temporary
 
 ### Comparison policy and JUnit
 
+`--describe FILE` (`sil_describe.py`) writes what a test case can name, for a person or a program without the project: every input with type, unit, physical range, resolution, texts, initial value and readers, every name that can be expected, the schedule, the rules of the format and an example that is valid for the project. `--check-test FILE` says whether a run would accept a test case, by encoding it like a run; it exits with 1 if not. Both read the project and need no compiler. The catalog holds signal names of the project, so whether it may be given to an online service is for its owner to decide.
+
+`"draft": true` marks a test case whose expected values nobody has approved. It runs and is judged like any other, and says so among the assumptions, in the report of a suite and beside its requirement. The test case window has a check box for it. A new expected value should come from a requirement: one that was read from a run confirms the code with itself.
+
 `--suite DIR` (`sil_suite.py`) runs every test case and scenario below a folder, in the order of their names.
 
 - Unlike a batch, each file is read, replayed and judged on its own after the build. What is wrong with one, a program that crashes included, is the result of that test. There is no limit for the time of a test.

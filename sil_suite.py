@@ -81,14 +81,15 @@ def find_tests(folder, project):
 
 
 def head_of(path, kind):
-    """The description and the requirement of a test case, as far as they can be read."""
-    if kind != 'test case':
-        return '', ''
-    try:
-        spec = read_json(path)
-    except FAULTS:
-        return '', ''
-    return tuple(spec[name] if isinstance(spec.get(name), str) else '' for name in ('description', 'requirement'))
+    """What a test case says about itself, as far as it can be read."""
+    spec = {}
+    if kind == 'test case':
+        try:
+            spec = read_json(path)
+        except FAULTS:
+            pass
+    return {'draft': spec.get('draft') is True,
+            **{name: spec[name] if isinstance(spec.get(name), str) else '' for name in ('description', 'requirement')}}
 
 
 class Suite:
@@ -101,8 +102,7 @@ class Suite:
 
     def run(self, executable, directory, name, path, kind, problem):
         """Return the result of one test, a dictionary that the report keeps."""
-        description, requirement = head_of(path, kind)
-        result = {'name': name, 'kind': kind, 'description': description, 'requirement': requirement,
+        result = {'name': name, 'kind': kind, **head_of(path, kind),
                   'verdict': 'ERROR', 'expected': 'ERROR', 'baseline': None, 'lines': [], 'notes': [], 'sha256': '',
                   'duration_ms': None, 'checks': None, 'failed_checks': None, 'seconds': 0}
         start = time.perf_counter()
@@ -289,12 +289,10 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         # A release that cannot be built has a report as well, in which no test is good.
         data['error'] = f'The program could not be built, so no test ran: {fault_text(exc)}'
-        data['tests'] = [{'name': name, 'kind': kind, 'description': '', 'requirement': '', 'verdict': 'ERROR',
+        data['tests'] = [{'name': name, 'kind': kind, **head_of(path, kind), 'verdict': 'ERROR',
                           'expected': 'ERROR', 'baseline': None, 'lines': ['not run'], 'notes': [],
                           'sha256': hash_file(path), 'duration_ms': None, 'checks': None, 'failed_checks': None,
                           'seconds': 0} for name, path, kind, _ in tests]
-        for test, (_, path, kind, _) in zip(data['tests'], tests):
-            test['description'], test['requirement'] = head_of(path, kind)
         finish()
         raise
     with tempfile.TemporaryDirectory(prefix='suite-', dir=work) as temporary:
@@ -307,7 +305,9 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
     if junit is not None and junit.path is not None:
         junit.publish(junit_suite(data['tests']))
     changes = finish()
-    console('\n'.join([summary_text(data['tests']), *(f'Not a test: {name} ({reason})' for name, reason in others),
+    drafts = [test['name'] for test in data['tests'] if test['draft']]
+    console('\n'.join([summary_text(data['tests']),
+                       *([f'{len(drafts)} of them are drafts that nobody has approved'] if drafts else []), *(f'Not a test: {name} ({reason})' for name, reason in others),
                        *(change_lines(changes, previous.name) if changes else []),
                        *([f'Report: {html}'] if html else [])]))
     return exit_code([test['verdict'] for test in data['tests']])

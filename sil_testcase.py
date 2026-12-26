@@ -47,6 +47,9 @@ def parse_tolerances(texts, time_ms):
     return Tolerances(values, None if time_ms is None else number(time_ms, LAST_TICK_MS))
 
 
+DRAFT = 'this test case is a draft: nobody has approved what it expects'
+
+
 def is_test_case(spec):
     return isinstance(spec, dict) and 'steps' in spec
 
@@ -358,7 +361,9 @@ class Reader:
         return time // self.tick
 
     def read(self, spec):
-        only(spec, ('description', 'requirement', 'steps', 'duration_ms', 'tolerances', 'time_tolerance_ms'))
+        only(spec, ('description', 'requirement', 'steps', 'duration_ms', 'tolerances', 'time_tolerance_ms',
+                    'draft'))
+        check(isinstance(spec.get('draft', False), bool), 'draft must be true or false')
         for name in ('description', 'requirement'):
             check(isinstance(spec.get(name, ''), str), f'{name} must be a text')
         check(isinstance(spec['steps'], list) and spec['steps'], 'steps must be a list with one step at least')
@@ -628,6 +633,8 @@ def write_test_dataset(spec, dataset, fields, model, tick, hashes, tolerances=No
         for start, raw in test.inputs[name]:
             changes.setdefault(start, {})[len(columns) - 1] = raw
     notes += tolerance_notes(test.checks, tick)
+    if spec.get('draft'):
+        notes.append(DRAFT)
     write_rows(dataset, fields, columns, changes, test.ticks)
     return ScenarioData(list(columns), test.ticks, expected=False, notes=notes, hashes=hashes, checks=test.checks)
 

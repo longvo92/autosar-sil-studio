@@ -105,6 +105,12 @@ class TestReport(unittest.TestCase):
         self.assertEqual(text.split('<script type')[0].count('input X held at 0'), 1)
         self.assertIn('Tolerances</p><ul><li>tolerance of Y: 1', text)
         self.assertIn('1 of 3 tests are not good', text)
+        self.assertNotIn('drafts', text)
+        data['tests'][0]['draft'] = True
+        text = report_text(data)
+        self.assertIn('1 of the tests are drafts', text)
+        # A requirement that only a draft covers must not look covered.
+        self.assertIn('a</a> <span class="warn">(draft)</span>', text.split('<h2>Requirements</h2>')[1].split('</table>')[0])
 
     def test_only_a_whole_report_is_read(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -440,6 +440,10 @@ class CaseEditor(Dialog):
                                      ('Duration, ms', self.duration, 2), ('Time tolerance, ms', self.slack, 1)):
             head.addWidget(QLabel(label))
             head.addWidget(edit, stretch)
+        self.draft = QCheckBox('Draft')
+        self.draft.setToolTip('Nobody has approved yet what this test case expects. A run and the report of a suite say so.')
+        self.draft.clicked.connect(self._draft_clicked)
+        head.addWidget(self.draft)
 
         self.view = StepView(self)
 
@@ -639,6 +643,12 @@ class CaseEditor(Dialog):
     def _show_head(self):
         for key, edit in self._heads.items():
             edit.setText(str(self.document.head.get(key, '')))
+        self.draft.setChecked(self.document.head.get('draft') is True)
+
+    def _draft_clicked(self, checked):
+        self.document.set_head('draft', True if checked else None)
+        self.timer.start()
+        self._show_state()
 
     def cells(self):
         """[(row of the document, part, signal)] of the selected cells of signals."""

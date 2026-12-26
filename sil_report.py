@@ -69,6 +69,10 @@ def verdict(text):
     return f'<span class="verdict {COLORS[text]}">{escape(text)}</span>'
 
 
+def draft_mark(test):
+    return ' <span class="warn">(draft)</span>' if test.get('draft') else ''
+
+
 def link(name, known):
     return f'<a href="#{anchor(name)}">{escape(name)}</a>' if name in known else escape(name)
 
@@ -105,7 +109,7 @@ def requirement_part(tests):
     for name in sorted(found, key=str.casefold):
         worst = min((test['verdict'] for test in found[name]), key=ORDER.index)
         rows.append(f'<tr><td>{escape(name)}</td><td>{verdict(worst)}</td>'
-                    f'<td>{", ".join(link(test["name"], known) for test in found[name])}</td></tr>')
+                    f'<td>{", ".join(link(test["name"], known) + draft_mark(test) for test in found[name])}</td></tr>')
     more = f'<p class="soft">Without a requirement: {", ".join(link(name, known) for name in without)}</p>' if without else ''
     return ('<h2>Requirements</h2><table><thead><tr><th>Requirement</th><th>Verdict</th><th>Tests</th></tr></thead>'
             f'<tbody>{"".join(rows)}</tbody></table>{more}')
@@ -141,7 +145,7 @@ def test_part(test, common):
             f'<p>Assumptions of this test</p>{listed(map(escape, others))}' if others else '']
     title = f' <span class="soft">{escape(test["description"])}</span>' if test['description'] else ''
     return (f'<details id="{anchor(test["name"])}" data-verdict="{test["verdict"]}" data-good="{int(good)}"'
-            f'{"" if good else " open"}><summary>{verdict(test["verdict"])}{escape(test["name"])}{title}</summary>'
+            f'{"" if good else " open"}><summary>{verdict(test["verdict"])}{escape(test["name"])}{draft_mark(test)}{title}</summary>'
             f'<div>{"".join(body)}</div></details>')
 
 
@@ -150,6 +154,7 @@ def report_text(data, changes=None):
     tests = sorted(data['tests'], key=lambda test: ORDER.index(test['verdict']))
     counts = Counter(test['verdict'] for test in tests)
     good = sum(counts[name] for name in GOOD)
+    drafts = sum(bool(test.get('draft')) for test in tests)
     known, common = {test['name'] for test in tests}, shared_notes(tests)
     settings = data['settings']
     compiler = ' '.join([settings['backend'], *([Path(settings['compiler']).name] if settings['compiler'] else []),
@@ -170,6 +175,7 @@ def report_text(data, changes=None):
         f'<p class="soft">{escape("; ".join(facts))}</p>',
         f'<p class="total {"good" if good == len(tests) else "bad"}">{total}</p>',
         '<p>' + ', '.join(f'{counts[name]} {verdict(name)}' for name in reversed(ORDER) if counts[name]) + '</p>',
+        f'<p class="warn">{drafts} of the tests are drafts: nobody has approved what they expect.</p>' if drafts else '',
         f'<pre class="bad">{escape(data["error"])}</pre>' if data['error'] else '',
         change_part(changes, known), requirement_part(tests),
         f'<h2>Tests</h2><div class="filter" hidden>{filters}</div>', *(test_part(test, common) for test in tests),
