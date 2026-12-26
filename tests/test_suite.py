@@ -1,6 +1,7 @@
 """A suite: every file of a folder is accounted for, one bad test stops no other, and the report says what changed."""
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -8,7 +9,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from sil_report import read_report, report_text
-from sil_suite import compare_reports, find_tests
+from sil_suite import change_lines, compare_reports, find_tests
 from tests.test_result import run
 
 
@@ -30,7 +31,7 @@ class TestFolder(unittest.TestCase):
                  '.git/d.json': '{"steps": []}',
                  # A slip in the name of the key must not make a test disappear.
                  'slip.json': '{"step": []}', 'broken.json': '{', 'twice.json': '{"steps": [], "steps": []}',
-                 'empty.json': '{}', 'number.json': '1'}
+                 'empty.json': '{}', 'number.json': '1', 'semi.csv': 'time_ms;set.X\n0;1\n', 'void.csv': ''}
         for name, text in files.items():
             (self.root / name).parent.mkdir(exist_ok=True)
             (self.root / name).write_text(text, encoding='utf-8')
@@ -38,10 +39,26 @@ class TestFolder(unittest.TestCase):
         self.assertEqual({name: kind for name, _, kind, problem in tests if not problem},
                          {'A.json': 'log scenario', 'b.json': 'test case', 'sub/c.csv': 'CSV scenario'})
         self.assertEqual([name for name, _, _, problem in tests if problem],
-                         ['broken.json', 'empty.json', 'number.json', 'slip.json', 'twice.json'])
+                         ['broken.json', 'empty.json', 'number.json', 'semi.csv', 'slip.json', 'twice.json', 'void.csv'])
         self.assertEqual(dict(others), {'project.json': 'the project', 'other project.json': 'a project',
                                         'map.csv': 'a table without time_ms', 'policy.json': 'a comparison policy',
                                         'batch.json': 'a batch list'})
+        self.assertEqual([name for name, *_ in tests], sorted((name for name, *_ in tests), key=str.casefold))
+        # A folder that cannot be read is no empty folder.
+        from unittest.mock import patch
+        walk = os.walk
+
+        def denied(folder, onerror):
+            for root, folders, names in walk(folder):
+                if Path(root).name == 'sub':
+                    onerror(PermissionError(13, 'Access is denied', root))
+                else:
+                    yield root, folders, names
+
+        with patch('sil_suite.os.walk', denied):
+            tests, _ = find_tests(self.root, self.root / 'project.json')
+        self.assertIn(('sub', 'folder', 'the folder cannot be read: Access is denied'),
+                      [(name, kind, problem) for name, _, kind, problem in tests])
         for folder, part in ((self.root / 'none', 'is not a folder'), (self.root / 'void', 'has no test case')):
             (self.root / 'void').mkdir(exist_ok=True)
             with self.assertRaisesRegex(ValueError, part):
@@ -68,7 +85,16 @@ class TestReport(unittest.TestCase):
                       result('d', 'PASS'), result('same', 'PASS'), result('fresh', 'FAIL'), sources={'a/b.c': '2'})
         self.assertEqual(compare_reports(old, new), {
             'broken': ['a'], 'fixed': ['b'], 'still bad': ['c'], 'new': ['fresh'], 'removed': ['gone'],
-            'edited': ['b'], 'sources': ['a/b.c']})
+            'edited': ['b'], 'sources': ['a/b.c'], 'verdicts': {
+                'a': ['PASS', 'NOT CHECKED'], 'b': ['FAIL', 'PASS'], 'c': ['ERROR', 'FAIL'], 'd': ['UNCHANGED', 'PASS']}})
+        lines = '\n'.join(change_lines(compare_reports(old, new), 'old.html'))
+        self.assertIn('2 with another verdict: c (ERROR -> FAIL), d (UNCHANGED -> PASS)', lines)
+        self.assertNotIn('every test has', lines)
+        self.assertIn('every test has', '\n'.join(change_lines(compare_reports(old, old), 'old.html')))
+        # The same scenario file with another DBC is another test; one that failed early does not know its files.
+        first, second = (results(result('log', 'PASS', files={'v.dbc': digest})) for digest in '12')
+        self.assertEqual(compare_reports(first, second)['edited'], ['log'])
+        self.assertEqual(compare_reports(first, results(result('log', 'ERROR', files={})))['edited'], [])
         text = report_text(new, {'name': 'old.html', 'created': old['created'], **compare_reports(old, new)})
         for part in ('No longer good', 'Good again', 'No longer in the suite', 'a/b.c', 'old.html'):
             self.assertIn(part, text)
@@ -104,6 +130,9 @@ class TestReport(unittest.TestCase):
         self.assertIn('Without a requirement: <a href="#test-c">c</a>', text)
         self.assertEqual(text.split('<script type')[0].count('input X held at 0'), 1)
         self.assertIn('Tolerances</p><ul><li>tolerance of Y: 1', text)
+        # Also a tolerance that every test used stays with the tests.
+        both = report_text(results(*(result(name, 'PASS', notes=['tolerance of Y: 1']) for name in 'ab')))
+        self.assertEqual(both.split('<script type')[0].count('tolerance of Y: 1'), 2)
         self.assertIn('1 of 3 tests are not good', text)
         self.assertNotIn('drafts', text)
         data['tests'][0]['draft'] = True
@@ -167,25 +196,29 @@ class TestSuite(unittest.TestCase):
         (self.tests / 'broken.json').write_text('{"steps": [', encoding='utf-8')
         (self.tests / 'z.csv').write_text('time_ms,status.RP_Nv_ReadLimit,out.RP_Nv_ReadLimit.Limit,expect.' + LIMIT
                                           + '\n0,0,800,0\n10,0,800,1\n', encoding='utf-8')
+        (self.tests / 'crash.csv').write_text((self.tests / 'z.csv').read_text(encoding='utf-8').replace(
+            'time_ms', 'time_ms,set.RP_Vehicle_Speed').replace('\n0,', '\n0,2500,').replace('\n10,', '\n10,2500,'),
+            encoding='utf-8')
         first, junit = self.root / 'r1.html', self.root / 'r1.xml'
         done = self.suite('--html', first, '--junit', junit)
         self.assertEqual(done.returncode, 1, done.stdout)
         found = {test['name']: test for test in read_report(first)['tests']}
         self.assertEqual({name: test['verdict'] for name, test in found.items()},
-                         {'a good.json': 'PASS', 'broken.json': 'ERROR', 'crash.json': 'FAIL', 'silent.json': 'NOT CHECKED',
+                         {'a good.json': 'PASS', 'broken.json': 'ERROR', 'crash.json': 'FAIL', 'crash.csv': 'FAIL', 'silent.json': 'NOT CHECKED',
                           'sub/bad.json': 'FAIL', 'typo.json': 'ERROR', 'z.csv': 'FAIL'})
         self.assertIn(f'FAIL 100 ms {LIMIT} is 50, expected 60', found['sub/bad.json']['lines'][0])
         self.assertIn('RP_Vehicle_Sped', '\n'.join(found['typo.json']['lines']))
         self.assertIn('code 7', '\n'.join(found['crash.json']['lines']))
+        self.assertIn('code 7', '\n'.join(found['crash.csv']['lines']))
         self.assertTrue(all(test['lines'] for test in found.values() if test['verdict'] != 'PASS'), found)
-        self.assertIn('7 tests: 1 PASS, 1 NOT CHECKED, 3 FAIL, 2 ERROR', done.stdout)
+        self.assertIn('8 tests: 1 PASS, 1 NOT CHECKED, 4 FAIL, 2 ERROR', done.stdout)
         suite = ET.parse(junit).getroot()
-        self.assertEqual([suite.get(name) for name in ('tests', 'failures', 'errors', 'skipped')], ['7', '3', '2', '1'])
+        self.assertEqual([suite.get(name) for name in ('tests', 'failures', 'errors', 'skipped')], ['8', '4', '2', '1'])
         self.assertEqual(suite.find('testcase[@name="a good.json"]/properties/property[@name="requirement"]').get('value'),
                          'REQ-1')
 
         # The next release: other code, one test repaired, one removed, one new.
-        for name in ('typo.json', 'broken.json', 'silent.json', 'z.csv'):
+        for name in ('typo.json', 'broken.json', 'silent.json', 'z.csv', 'crash.csv'):
             (self.tests / name).unlink()
         crash.unlink()
         self.write('sub/bad.json')
@@ -195,7 +228,7 @@ class TestSuite(unittest.TestCase):
         done = self.suite('--html', second, '--previous', first)
         self.assertEqual(done.returncode, 1, done.stdout)
         text = done.stdout.split('Since r1.html:')[1]
-        for part in ('1 no longer good: a good.json', '1 new: new.json', '5 no longer there: ',
+        for part in ('1 no longer good: a good.json (PASS -> FAIL)', '1 new: new.json', '6 no longer there: ',
                      '1 with another content: sub/bad.json'):
             self.assertIn(part, text)
         self.assertIn('mapping/control.c', second.read_text(encoding='utf-8').split('Source files that differ')[1][:80])
@@ -226,6 +259,12 @@ class TestSuite(unittest.TestCase):
                           'new.json': ('PASS', None, 'PASS')})
         self.assertIn('no baseline of this test', found['new.json']['lines'][0])
         self.assertEqual(len(json.loads((self.root / 'work' / 'changes.json').read_text(encoding='utf-8'))), 2)
+        # A crash after it does not take the list of changes away.
+        crash = self.write('z.json', lambda spec: spec['steps'][0]['set'].update(RP_Vehicle_Speed=250))
+        shutil.copy(folder / 'a.silbase', folder / 'z.silbase')
+        self.suite('--baseline', folder)
+        self.assertEqual(len(json.loads((self.root / 'work' / 'changes.json').read_text(encoding='utf-8'))), 2)
+        crash.unlink()
         # One damaged baseline is the problem of its test.
         (folder / 'a.silbase').write_bytes(b'PK')
         done = self.suite('--baseline', folder)
@@ -252,7 +291,25 @@ class TestSuite(unittest.TestCase):
         done = self.suite('--tolerance', f'{LIMIT}=0.5', '--html', report)
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn('value +/- 0.5 (command line)', report.read_text(encoding='utf-8').split('<script type')[0])
+        # What cannot be written is said before the build, and an option without any use is a slip.
+        done = self.suite('--html', self.tests)
+        self.assertIn('is a folder', done.stdout)
+        self.assertNotIn('close.json', done.stdout)
+        done = self.suite('--html', report, '--junit', self.tests)
+        self.assertEqual((done.returncode, 'close.json' in done.stdout), (1, False), done.stdout)
+        self.assertIn('the suite has none', self.suite('--warmup-ms', '10').stdout)
         for options in (('--scenario', 'x.json'), ('--save-result', 'x.silrun'), ('--previous', report),
                         ('--stage', 'build')):
             self.assertEqual(self.suite(*options).returncode, 2, options)
         self.assertEqual(run(self.folder / 'project.json', '--html', report).returncode, 2)
+
+    def test_the_tolerances_of_a_policy_are_named(self):
+        (self.tests / 'c.csv').write_text('time_ms,set.RP_Vehicle_Gear,expect.' + LIMIT + '\n0,1,3\n', encoding='utf-8')
+        self.write('steps.json')
+        policy, report = self.root / 'policy.json', self.root / 'p.html'
+        policy.write_text(json.dumps({f'expect.{LIMIT}': {'mode': 'absolute', 'tolerance': 60000}}), encoding='utf-8')
+        done = self.suite('--policy', policy, '--html', report)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        notes = {test['name']: '\n'.join(test['notes']) for test in read_report(report)['tests']}
+        self.assertIn(f'tolerance of {LIMIT}: raw value +/- 60000 (comparison policy)', notes['c.csv'])
+        self.assertNotIn('policy', notes['steps.json'])

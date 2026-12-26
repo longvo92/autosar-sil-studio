@@ -7,6 +7,7 @@ known other file, or it is an error.
 from collections import Counter
 import csv
 from datetime import datetime
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -39,6 +40,10 @@ def file_kind(path):
     if path.suffix.lower() == '.csv':
         with path.open(encoding='utf-8-sig', newline='') as stream:
             header = next(csv.reader(stream, strict=True), [])
+        check(header, 'the file is empty')
+        # Saved with other separators, or with something before the time.
+        check(header[0] == 'time_ms' or 'time_ms' not in ' '.join(header).casefold(),
+              'its first line names time_ms, but is not that of a scenario: time_ms first, separated by commas')
         return ('CSV scenario', '') if header[:1] == ['time_ms'] else (None, 'a table without time_ms')
     data = read_json(path)
     if isinstance(data, dict):
@@ -57,13 +62,24 @@ def file_kind(path):
 def find_tests(folder, project):
     """Return ([(name, path, kind, problem)], [(name, reason)]) of the JSON and CSV files below a folder."""
     check(folder.is_dir(), f'The suite {folder} is not a folder')
-    tests, others = [], []
-    for path in sorted(folder.rglob('*'), key=lambda path: path.relative_to(folder).as_posix().casefold()):
-        relative = path.relative_to(folder)
-        if path.suffix.lower() not in ('.json', '.csv') or not path.is_file() \
-                or any(part.startswith('.') for part in relative.parts):
-            continue
-        name = relative.as_posix()
+    tests, others, files = [], [], []
+
+    def unreadable(exc):
+        # Whatever is in there, nobody would notice that it does not run.
+        path = Path(exc.filename)
+        tests.append((path.relative_to(folder).as_posix(), path, 'folder', f'the folder cannot be read: {exc.strerror}'))
+
+    for root, folders, names in os.walk(folder, onerror=unreadable):
+        folders[:] = [name for name in folders if not name.startswith('.')]
+        for name in list(folders):
+            path = Path(root, name)
+            if path.is_symlink() or getattr(os.path, 'isjunction', lambda _: False)(path):
+                folders.remove(name)
+                others.append((path.relative_to(folder).as_posix(), 'a link to a folder, which is not followed'))
+        files += [Path(root, name) for name in names
+                  if not name.startswith('.') and Path(name).suffix.lower() in ('.json', '.csv')]
+    for path in files:
+        name = path.relative_to(folder).as_posix()
         if path.resolve() == project:
             others.append((name, 'the project'))
             continue
@@ -77,7 +93,15 @@ def find_tests(folder, project):
         else:
             others.append((name, reason))
     check(tests, f'The suite {folder} has no test case and no scenario')
-    return tests, others
+    return tuple(sorted(items, key=lambda item: item[0].casefold()) for items in (tests, others))
+
+
+def digest_of(path):
+    """The SHA-256 of a file, or '' if it cannot be read, which is an error of its own."""
+    try:
+        return hash_file(path)
+    except OSError:
+        return ''
 
 
 def head_of(path, kind):
@@ -103,11 +127,11 @@ class Suite:
     def run(self, executable, directory, name, path, kind, problem):
         """Return the result of one test, a dictionary that the report keeps."""
         result = {'name': name, 'kind': kind, **head_of(path, kind),
-                  'verdict': 'ERROR', 'expected': 'ERROR', 'baseline': None, 'lines': [], 'notes': [], 'sha256': '',
+                  'verdict': 'ERROR', 'expected': 'ERROR', 'baseline': None, 'lines': [], 'notes': [],
+                  'sha256': digest_of(path), 'files': {},
                   'duration_ms': None, 'checks': None, 'failed_checks': None, 'seconds': 0}
         start = time.perf_counter()
         try:
-            result['sha256'] = hash_file(path)
             check(not problem, problem)
             self.replay(executable, directory, path, result)
         except FAULTS as exc:
@@ -123,6 +147,8 @@ class Suite:
                              tolerances=options['tolerances'])
         # The bytes that were read decide what was tested, not those of a moment before.
         result['sha256'] = data.hashes[path]
+        # A log, a DBC or a mapping decides the inputs as well.
+        result['files'] = {file.name: digest for file, digest in sorted(data.hashes.items()) if file != path}
         if options['warmup'] and not data.log and data.checks is None:
             data.warmup = options['warmup']
         result['duration_ms'] = data.ticks * tick
@@ -130,6 +156,7 @@ class Suite:
         result['notes'] = [*assumption_lines(self.state.get('assumptions', []), data.columns), *data.notes,
                            *([f'warm-up: ticks before {data.warmup} ms are not judged'] if data.warmup else [])]
         baselines, missing = self.baselines(result['name'], path)
+        result['notes'] += self.policy_notes(data, baselines is not None and baselines.loaded is not None)
         command = [executable, dataset.name, '--quiet', *(['--warmup', str(data.warmup)] if data.warmup else []),
                    *(['--record', record.name] if baselines or data.checks else [])]
         done = subprocess.run(command, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -141,6 +168,9 @@ class Suite:
             lines = lines[-KEPT_LINES:]
             if not judged:
                 lines.append(f'FAIL the native replay ended with code {done.returncode} and without a verdict')
+            elif done.returncode != 1 or not lines:
+                # 1 is the code of a wrong value, which has its line.
+                lines.append(f'FAIL the native replay ended with code {done.returncode}')
         if data.checks is not None:
             outcome.expected, more = TestJudge(self.state, [path], [data], lambda _: record).process(0, outcome.expected)
             result['failed_checks'] = len(data.failed)
@@ -163,10 +193,21 @@ class Suite:
         if not old and not new:
             return None, missing
         result = Baselines(self.state, self.work, [path], old and old.parent, new and new.parent,
-                           self.options['keep_changes'])
-        # One list and one look at the sources for all tests.
-        result.results, result.sources = self.changes, self.sources
+                           self.options['keep_changes'], self.changes)
+        result.sources = self.sources
         return result, missing
+
+    def policy_notes(self, data, compared):
+        """The tolerances of --policy that this test used; they turn a FAIL or a CHANGED into a good verdict."""
+        policy, model = self.state['settings']['policy'], self.state.get('model')
+        if not policy or not compared and (data.checks is not None or not data.expected):
+            return []
+        if model is None:
+            return [f'tolerance of the comparison policy {Path(policy).name}']
+        columns = [*model['columns'], *model['irv_columns']]
+        return [f'tolerance of {name.removeprefix("expect.")}: raw value +/- {columns[index]["tolerance"]:.9g} (comparison '
+                'policy)' for name, index in model['expected'].items()
+                if columns[index].get('tolerance') and (compared or name in data.columns)]
 
 
 def baseline_path(folder, name):
@@ -201,6 +242,12 @@ def compare_reports(old, new):
     def good(test):
         return test['verdict'] in GOOD
 
+    def edited(name):
+        first, second = before[name], after[name]
+        # A test that ended in an error may not know its other files.
+        known = first.get('files') and second.get('files')
+        return first['sha256'] != second['sha256'] or bool(known) and first['files'] != second['files']
+
     sources = [side['sources'] for side in (old, new)]
     return {
         'broken': [name for name in both if good(before[name]) and not good(after[name])],
@@ -209,7 +256,9 @@ def compare_reports(old, new):
         'new': [name for name in after if name not in before],
         'removed': [name for name in before if name not in after],
         # A test that passes again may have been changed instead of the code.
-        'edited': [name for name in both if before[name]['sha256'] != after[name]['sha256']],
+        'edited': [name for name in both if edited(name)],
+        'verdicts': {name: [before[name]['verdict'], after[name]['verdict']] for name in both
+                     if before[name]['verdict'] != after[name]['verdict']},
         'sources': sorted(name for name in {*sources[0], *sources[1]} if sources[0].get(name) != sources[1].get(name))}
 
 
@@ -244,12 +293,25 @@ def summary_text(tests):
 
 def change_lines(changes, previous):
     """The differences from the earlier report for the console."""
-    words = (('broken', 'no longer good'), ('fixed', 'good again'), ('new', 'new'), ('removed', 'no longer there'),
-             ('edited', 'with another content'))
-    lines = [f'  {len(changes[key])} {text}: {", ".join(changes[key][:10])}'
-             + (f' and {len(changes[key]) - 10} more' if len(changes[key]) > 10 else '')
-             for key, text in words if changes[key]]
+    moved = {name: f'{name} ({old} -> {new})' for name, (old, new) in changes['verdicts'].items()}
+    told = {*changes['broken'], *changes['fixed']}
+    found = {**{key: changes[key] for key in ('broken', 'fixed', 'new', 'removed', 'edited')},
+             'moved': [name for name in moved if name not in told]}
+    words = (('broken', 'no longer good'), ('fixed', 'good again'), ('moved', 'with another verdict'), ('new', 'new'),
+             ('removed', 'no longer there'), ('edited', 'with another content'))
+    lines = [f'  {len(found[key])} {text}: '
+             + ', '.join(name if key == 'edited' else moved.get(name, name) for name in found[key][:10])
+             + (f' and {len(found[key]) - 10} more' if len(found[key]) > 10 else '')
+             for key, text in words if found[key]]
     return [f'Since {previous}:', *(lines or ['  every test has the verdict that it had'])]
+
+
+def check_target(path):
+    """Say before the build that a report could not be written after the last test."""
+    check(not path.is_dir(), f'{path} is a folder, so no report can be written there')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=path.parent):
+        pass
 
 
 def run_suite(state, work, folder, options, *, build=None, html=None, previous=None, junit=None):
@@ -270,7 +332,15 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
     old = read_report(previous) if previous else None
     if html:
         check(previous is None or html != previous, 'The new report would replace the earlier one that it is compared with')
-        html.parent.mkdir(parents=True, exist_ok=True)
+        check_target(html)
+    if junit is not None and junit.path is not None:
+        check_target(junit.path)
+    kinds = {kind for _, _, kind, problem in tests if not problem}
+    check(not options['tolerances'] or 'test case' in kinds,
+          '--tolerance and --time-tolerance-ms apply to test cases, and the suite has none')
+    check(options['warmup'] is None or kinds & {'CSV scenario', 'BLF mapping'},
+          '--warmup-ms applies to CSV scenarios, and the suite has none')
+    (work / 'changes.json').unlink(missing_ok=True)
     suite = Suite(state, work, options)
     data = {'format': 1, 'project': Path(state['project']).name, 'id': state['id'][:12], 'suite': folder.name,
             'created': datetime.now().astimezone().isoformat(timespec='seconds'), 'tick_ms': state['tick'],
@@ -291,7 +361,7 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
         data['error'] = f'The program could not be built, so no test ran: {fault_text(exc)}'
         data['tests'] = [{'name': name, 'kind': kind, **head_of(path, kind), 'verdict': 'ERROR',
                           'expected': 'ERROR', 'baseline': None, 'lines': ['not run'], 'notes': [],
-                          'sha256': hash_file(path), 'duration_ms': None, 'checks': None, 'failed_checks': None,
+                          'sha256': digest_of(path), 'files': {}, 'duration_ms': None, 'checks': None, 'failed_checks': None,
                           'seconds': 0} for name, path, kind, _ in tests]
         finish()
         raise
@@ -302,9 +372,9 @@ def run_suite(state, work, folder, options, *, build=None, html=None, previous=N
             console(f'{result["verdict"]:<12}{result["name"]}')
             if result['verdict'] not in GOOD:
                 console('\n'.join(f'    {line}' for line in result['lines']))
+    changes = finish()
     if junit is not None and junit.path is not None:
         junit.publish(junit_suite(data['tests']))
-    changes = finish()
     drafts = [test['name'] for test in data['tests'] if test['draft']]
     console('\n'.join([summary_text(data['tests']),
                        *([f'{len(drafts)} of them are drafts that nobody has approved'] if drafts else []), *(f'Not a test: {name} ({reason})' for name, reason in others),

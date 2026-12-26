@@ -11,6 +11,7 @@ import tempfile
 
 from sil_contract import check
 from sil_suite import GOOD, ORDER, requirement_names
+from sil_testcase import DRAFT
 
 
 FORMAT = 1
@@ -53,7 +54,7 @@ d=>{if(d.dataset.good!=='1')d.open=true}));
 """
 CHANGES = (('broken', 'No longer good', 'bad'), ('fixed', 'Good again', 'good'), ('still bad', 'Still not good', 'bad'),
            ('new', 'New', ''), ('removed', 'No longer in the suite', 'warn'),
-           ('edited', 'The file of the test was changed', 'warn'))
+           ('edited', 'The test or its data was changed', 'warn'))
 
 
 def anchor(name):
@@ -84,10 +85,15 @@ def listed(items):
 def change_part(changes, known):
     if changes is None:
         return ''
+
+    def moved(name, key):
+        found = changes['verdicts'].get(name) if key != 'edited' else None
+        return f' <span class="soft">({escape(" to ".join(found))})</span>' if found else ''
+
     head = f'<h2>Since the last report</h2><p class="soft">Compared with {escape(changes["name"])} of ' \
            f'{escape(moment(changes["created"]))}</p>'
     rows = [f'<tr><th scope="row" class="{color}">{escape(label)}</th><td class="number">{len(changes[key])}</td>'
-            f'<td>{", ".join(link(name, known) for name in changes[key])}</td></tr>'
+            f'<td>{", ".join(link(name, known) + moved(name, key) for name in changes[key])}</td></tr>'
             for key, label, color in CHANGES if changes[key]]
     sources = changes['sources']
     text = f'Source files that differ: {escape(", ".join(sources))}' if sources else \
@@ -121,7 +127,8 @@ def shared_notes(tests):
     if len(ran) < 2:
         return []
     common = set(ran[0]).intersection(*ran[1:])
-    return [note for note in ran[0] if note in common]
+    # What makes a verdict milder, or doubtful, stays with its test.
+    return [note for note in ran[0] if note in common and not note.startswith('tolerance of ') and note != DRAFT]
 
 
 def test_part(test, common):
