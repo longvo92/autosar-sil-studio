@@ -438,6 +438,16 @@ class Run:
             self._cache[key] = result
         return self._cache[key]
 
+    def wanted_text(self, column, tick, equal, physical=True, unit='', tolerance=True):
+        """Everything that is expected in a tick: the value, given as the text equal, and the limits. A step can have
+        both, and either of them can be what the run missed."""
+        parts = []
+        for text, limits in ((equal, False), (self.limit_text(column, tick, physical), True)):
+            if text:
+                parts.append(self.with_tolerance(column, tick, text, physical, unit, limits) if tolerance
+                             else text + unit)
+        return ' and '.join(parts)
+
     def with_tolerance(self, column, tick, text, physical=True, unit='', limits=False):
         """Add to an expected value, or to limits, in words how far and how long the actual one may differ from it."""
         slack, reach = (float(series[tick]) for series in self._allowed(column, limits))

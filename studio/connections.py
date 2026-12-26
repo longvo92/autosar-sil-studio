@@ -310,7 +310,8 @@ class Connections(QWidget):
         self.scene.addItem(link)
         self.scene.addItem(text)
         self.links[column.key] = link
-        self.texts.append((column, text, place))
+        # A signal with several readers has a link to each of them.
+        self.texts.append((column, text, link, place))
 
     def refresh(self, tick, physical=True):
         """Show the values at a tick next to the signals; a hidden drawing does that when it is shown."""
@@ -318,7 +319,7 @@ class Connections(QWidget):
         run = self.run_data
         if run is None or not self.isVisible():
             return
-        for column, text, place in self.texts:
+        for column, text, link, place in self.texts:
             tick = min(tick, run.ticks - 1)
             sample = run.sample(column, tick)
             value = sample.physical if physical else sample.raw
@@ -328,6 +329,6 @@ class Connections(QWidget):
             tone = 'bad' if tick in run.marked_ticks(column, MISMATCH) else \
                 'change' if tick in run.marked_ticks(column, CHANGE) else None
             text.show(column.label, shown, place)
-            for item in (text, self.links[column.key]):
+            for item in (text, link):
                 item.show_state(tone)
             text.setToolTip(f'{column.name} = {shown}\nClick to add it to the scope')

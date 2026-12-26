@@ -22,7 +22,7 @@ LIGHT = {
     'held': '#717b88', 'cell_problem': '#ffdcd9', 'cell_failed': '#f9c0bb', 'cell_set': '#eff5fd',
     'cell_expect': '#fdf8e8', 'set': '#1a56ab', 'expect': '#7a5200',
     # The drawing of the connections.
-    'box': '#edf0f5', 'box_near': '#edf0f5', 'box_center': '#e2ebfa', 'box_line': '#7d8998', 'box_mark': '#1a5fc4',
+    'box': '#edf0f5', 'box_center': '#e2ebfa', 'box_line': '#7d8998', 'box_mark': '#1a5fc4',
     # The scope. A lane with one signal says by its color whether the value is right: trace where nothing differs, wrong
     # and changed where it does, with the value that was wanted or that the baseline has beside it. A lane with several
     # signals takes the numbered colors to tell them apart.
@@ -44,7 +44,7 @@ DARK = {
     'old': '#bcc6d3', 'old_back': '#2a313c', 'idle': '#bcc6d3', 'idle_back': '#2a313c',
     'held': '#8591a1', 'cell_problem': '#54252a', 'cell_failed': '#6b2c33', 'cell_set': '#152033',
     'cell_expect': '#26221a', 'set': '#8dbcff', 'expect': '#f0c869',
-    'box': '#212731', 'box_near': '#212731', 'box_center': '#1c2c47', 'box_line': '#6b788a', 'box_mark': '#5b9dff',
+    'box': '#212731', 'box_center': '#1c2c47', 'box_line': '#6b788a', 'box_mark': '#5b9dff',
     'axis': '#a3afbf', 'trace': '#6fd3ff', 'wrong': '#ff6b6b', 'changed': '#ff9f5a', 'wanted': '#ffd34d',
     'baseline': '#c79bff', 'checked': '#3f9d63', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'shade_step': '#45c9b0',
     'shade_bad': '#ff6b6b', 'shade_change': '#ff9f5a', 'shade_window': '#6a9cf0', 'shade_held': '#e0a82e',
@@ -164,6 +164,7 @@ QPushButton, QToolButton {{ background: {c['button']}; color: {c['text']}; borde
     border-radius: 6px; padding: 5px 12px; }}
 QToolButton {{ padding: 5px 9px; }}
 QPushButton[compact="true"] {{ padding: 5px 9px; }}
+QToolButton[compact="true"] {{ padding: 5px 6px; }}
 QToolButton[autoRaise="true"] {{ background: transparent; }}
 QPushButton:hover, QToolButton:hover {{ background: {c['hover']}; }}
 QPushButton:pressed, QToolButton:pressed {{ background: {c['line']}; }}

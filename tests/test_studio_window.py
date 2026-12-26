@@ -817,7 +817,7 @@ class TestViews(WindowCase):
             self.mouse(window, QEvent.Type.MouseButtonRelease, end, left, nobody)
 
         # A drag of the cursor moves it; a drag elsewhere pans.
-        drag(self.point(window, 0, 200), self.point(window, 0, 100))
+        drag(self.point(window, 0, 200), self.point(window, 0, 105))
         self.assertEqual(scope.cursor, 10)
         scope.set_x_range(100, 300)
         drag(self.point(window, 0, 250), self.point(window, 0, 200))
@@ -3657,6 +3657,145 @@ class TestReviewFindings(WindowCase):
         wait(window.run_finished)
         settle()
         self.assertEqual((window.comparing, window.baseline_folder), (False, str(project.parent / 'baselines')))
+
+
+class TestRedesignFindings(WindowCase):
+    """One test for each finding of the review of the new look."""
+
+    def shown(self, name, change=lambda metadata, entries: None):
+        """The hand-made result, after a change of its content."""
+        from sil_result import read_result, write_result
+        from studio.model import Run
+        from tests.test_studio_model import hand_made
+
+        window = self.window()
+        window.open_project(write_project(self.root / name))
+        with tempfile.TemporaryDirectory() as folder:
+            path = hand_made(folder)
+            metadata, entries = read_result(path)
+            change(metadata, entries)
+            path.unlink()
+            write_result(path, metadata, entries)
+            run = Run.load(path)
+        window.show_run(run, {'scenario': window.scenario(), 'settings': window.settings_key()})
+        settle()
+        return window
+
+    def test_a_lane_is_green_only_where_all_its_signals_were_compared(self):
+        window = self.shown('merged')
+        scope = window.scope
+
+        def lanes(*keys):
+            """One lane with these signals."""
+            for lane in list(scope.lane_keys()):
+                for key in lane:
+                    scope.remove_column(key)
+            for key in keys:
+                scope.add_column(key)
+            for index in range(len(scope.lanes) - 1, 0, -1):
+                scope.merge(index, index - 1)
+            settle()
+            self.assertEqual([sorted(lane) for lane in scope.lane_keys()], [sorted(keys)])
+
+        def green():
+            return [len(lane.judged['checked'].pairs) for lane in scope.lanes]
+
+        lanes('signal:Mode')
+        self.assertGreater(green()[0], 0)
+        self.assertIn('green below', scope.lanes[0].legend_text)
+        # Nobody compared the speed, so nothing may say that the lane is right.
+        lanes('signal:Speed', 'signal:Mode')
+        self.assertEqual(green(), [0])
+        self.assertNotIn('green below', scope.lanes[0].legend_text)
+        # Two compared signals are right together, and a difference of either is red.
+        lanes('signal:Torque', 'signal:Mode')
+        self.assertGreater(green()[0], 0)
+        self.assertEqual(window.run_data.ticks, 8)
+        wrong = {tick for start, end in scope.lanes[0].judged['wrong'].pairs / 10 for tick in range(int(start), int(end))}
+        self.assertEqual(wrong, {2, 5, 6})
+
+    def test_a_missed_limit_is_shown_beside_a_met_value(self):
+        """The value -3 was met, but "at most -4" also holds in that tick: "is -3, expected -3" explains nothing."""
+        from sil_result import pack
+
+        def limit(metadata, entries):
+            none = float('nan')
+            entries['expected/0'] = pack([5, 15, -25, 35, 45, 55, 65, 75], 'sint16')
+            entries['mismatch/0'] = pack([2], 'uint32')
+            entries['judged/0'] = pack(list(range(8)), 'uint32')
+            entries['low/0'], entries['high/0'] = pack([none] * 8, 'float64'), pack([none, none, -4.0] + [none] * 5, 'float64')
+            metadata['expected'][0].update(judged='judged/0', low='low/0', high='high/0', checks=[])
+            metadata['mismatches'][0].update(count=1, first_tick=2)
+
+        window = self.shown('both', limit)
+        window.follow('signal:Torque')
+        window.scope.set_cursor(2)
+        settle()
+        both = '-3 and at most -4'
+        self.assertEqual(wanted(window), both)
+        self.assertIn('expected -3  [Nm] and at most -4  [Nm]', window.signals.items['signal:Torque'].toolTip(0))
+        self.assertIn(f'expected {both};', window.verdict.sentence.full)
+        self.assertIn('expected -3 Nm and at most -4 Nm',
+                      window.scope.lanes[window.scope.lane_of('signal:Torque')].legend_text)
+        window.inspector.values_section.set_open(True)
+        table = window.inspector.values.table
+        self.assertIn(both, [table.item(row, column).text() for row in range(table.rowCount())
+                             for column in range(table.columnCount()) if table.item(row, column)])
+
+    def test_every_reader_of_a_wrong_signal_has_a_red_link(self):
+        from studio.connections import Link
+
+        window = self.shown('readers', lambda metadata, _: metadata['composition']['signals'][1]['readers'].append('sensor'))
+        window.follow('signal:Torque')
+        window.scope.show_view('connections')
+        window.scope.set_cursor(2)
+        settle()
+        links = [link for column, _, link, _ in window.connections.texts if column.key == 'signal:Torque']
+        self.assertEqual(len(links), 2)
+        self.assertEqual({link.pen().color().name() for link in links}, {theme_color('bad')})
+        self.assertTrue(all(isinstance(link, Link) for link in links))
+
+    def test_a_list_away_from_the_other_one_has_a_title_to_drag(self):
+        from PySide6.QtCore import Qt
+
+        window = self.shown('docks')
+        docks = window.suite_dock, window.signal_dock
+        self.assertTrue(all(dock.titleBarWidget() is not None for dock in docks))
+        window.signal_dock.setFloating(True)
+        settle()
+        self.assertEqual([dock.titleBarWidget() for dock in docks], [None, None])
+        window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, window.signal_dock)
+        window.signal_dock.setFloating(False)
+        settle()
+        self.assertFalse(window.signal_dock.isFloating())
+        self.assertIsNone(window.signal_dock.titleBarWidget())
+        window.tabifyDockWidget(window.suite_dock, window.signal_dock)
+        window._title_docks()
+        self.assertTrue(all(dock.titleBarWidget() is not None for dock in docks))
+
+    def test_many_differences_are_not_filled(self):
+        """Filling them took most of a second for every step of the wheel."""
+        import numpy as np
+        from PySide6.QtGui import QBrush
+        from studio.scope import Between
+
+        random, times = np.random.default_rng(1), np.arange(4000.0)
+        area = Between(QBrush())
+        area.set_lines(times, random.random(4000), random.random(4000))
+        self.assertTrue(area.path.isEmpty())
+        area.set_lines(times[:100], random.random(100), random.random(100))
+        self.assertGreater(area.path.elementCount(), 100)
+
+    def test_the_key_of_the_connections_needs_a_result(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        window = self.window()
+        QTest.keyClick(window, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+        window.open_project(write_project(self.root / 'early'))
+        QTest.keyClick(window, Qt.Key.Key_2, Qt.KeyboardModifier.ControlModifier)
+        settle()
+        self.assertEqual(window.scope.shown_view, 'scope')
 
 
 class TestInputFaults(TestViews):

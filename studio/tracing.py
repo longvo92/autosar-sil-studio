@@ -199,9 +199,11 @@ class Board(QWidget):
         wrong = tick in run.marked_ticks(column, self.trace.kind)
         if wrong:
             other = sample.baseline if self.trace.kind == CHANGE else sample.expected
-            if other is not None:
-                text += (', before ' if self.trace.kind == CHANGE else ', expected ') \
-                    + enum_text(column, converted(column, other, physical))
+            other = enum_text(column, converted(column, other, physical))
+            if self.trace.kind != CHANGE:
+                other = run.wanted_text(column, tick, other, physical, tolerance=False)
+            if other:
+                text += f', {"before" if self.trace.kind == CHANGE else "expected"} {other}'
         place = QRectF(rectangle.left() + 8, rectangle.top() + 2, self.name_width - 14, 18)
         font, bold = self.font(), self.font()
         bold.setBold(True)

@@ -410,10 +410,10 @@ class MainWindow(QMainWindow):
         self.signal_dock = self._dock('Signals', 'signals', self.signals, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.tabifyDockWidget(self.suite_dock, self.signal_dock)
         for dock in (self.suite_dock, self.signal_dock):
-            # Their tabs name them, and are dragged to move them; alone in a window of its own a list needs a title.
-            dock.setTitleBarWidget(QWidget())
-            dock.topLevelChanged.connect(lambda floating, dock=dock: QTimer.singleShot(
-                0, dock, lambda: dock.setTitleBarWidget(None if dock.isFloating() else QWidget())))
+            for moved in (dock.topLevelChanged, dock.dockLocationChanged):
+                # Not at once: Qt is still moving the dock.
+                moved.connect(lambda *_: QTimer.singleShot(0, self, self._title_docks))
+        self._title_docks()
         # The name of the dock in stored layouts is that of the panel that it replaced.
         self.inspector_dock = self._dock('Inspector', 'values', self.inspector, Qt.DockWidgetArea.RightDockWidgetArea)
         self.bottom_dock = self._dock('Details', 'details', self.tabs, Qt.DockWidgetArea.BottomDockWidgetArea)
@@ -423,6 +423,16 @@ class MainWindow(QMainWindow):
         self._shortcut('Ctrl+F', self, self.focus_search)
         escape = self._shortcut('Escape', self.tabs, self.close_details)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def _title_docks(self):
+        """The tabs of Tests and Signals name them and are dragged to move them. Away from each other they have no tab,
+        and each needs a title bar for that."""
+        for dock in (self.suite_dock, self.signal_dock):
+            alone, bar = dock.isFloating() or not self.tabifiedDockWidgets(dock), dock.titleBarWidget()
+            if alone == (bar is not None):
+                dock.setTitleBarWidget(None if alone else QWidget())
+                if bar is not None:
+                    bar.deleteLater()
 
     def _shortcut(self, keys, parent, slot):
         shortcut = QShortcut(QKeySequence(keys), parent)
@@ -437,7 +447,7 @@ class MainWindow(QMainWindow):
         bar.toggleViewAction().setEnabled(False)
         self.detail_buttons = {}
         self._shortcut('Ctrl+1', self, self.show_differences)
-        self._shortcut('Ctrl+2', self, lambda: self.scope.show_view(CONNECTIONS))
+        self._shortcut('Ctrl+2', self, self.show_connections)
         for name, title, number in DETAILS:
             button = QToolButton()
             button.setText(title)
@@ -563,6 +573,11 @@ class MainWindow(QMainWindow):
             self.signals.window().activateWindow()
             self.signals.search.setFocus()
             self.signals.search.selectAll()
+
+    def show_connections(self):
+        # The key also works where no result is shown; the next one would then open without its curves.
+        if self.scope.isVisible():
+            self.scope.show_view(CONNECTIONS)
 
     def show_differences(self):
         """The signals that differ, in the list."""
@@ -1500,10 +1515,9 @@ class MainWindow(QMainWindow):
             tick, column = first
             sample = run.sample(column, tick)
             actual = 'has no value' if sample.physical is None else f'is {sample.text or number_text(sample.physical)}'
-            limits = run.limit_text(column, tick)
-            wanted = column.enum.get(int(sample.expected), number_text(sample.expected)) \
-                if sample.expected is not None else limits
-            wanted = f', expected {run.with_tolerance(column, tick, wanted, limits=sample.expected is None)}' if wanted else ''
+            wanted = run.wanted_text(column, tick, '' if sample.expected is None else
+                                     column.enum.get(int(sample.expected), number_text(sample.expected)))
+            wanted = f', expected {wanted}' if wanted else ''
             writer = f'; written by {column.writer}' if column.writer else ''
             return f'At {run.time_ms(tick)} ms {column.label} {actual}{wanted}{writer}.'
         if verdict == 'CHANGED':

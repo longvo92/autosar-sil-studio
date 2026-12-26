@@ -21,10 +21,10 @@ class TestTheme(WindowCase):
 
         self.assertEqual(theme.LIGHT.keys(), theme.DARK.keys())
         surfaces = {'text': ('window', 'base', 'button', 'title', 'bad_back', 'change_back', 'cell_problem', 'cell_failed',
-                             'cell_set', 'cell_expect', 'box_center'),
-                    'soft': ('window', 'base', 'box_center'), 'accent': ('window', 'base'),
+                             'cell_set', 'cell_expect', 'box', 'box_center'),
+                    'soft': ('window', 'base', 'box', 'box_center'), 'accent': ('window', 'base'),
                     'selected_text': ('selected',), 'accent_text': ('accent',), 'set': ('window', 'button'),
-                    'expect': ('window', 'button'), 'busy': ('box_near',), 'bad': ('window', 'base'),
+                    'expect': ('window', 'button'), 'busy': ('box',), 'bad': ('window', 'base'),
                     'warn': ('window', 'base'), 'change': ('window', 'base'), 'ok': ('window', 'base'),
                     **{f'lane{index}': ('base',) for index in range(theme.LANES)}}
         for name, colors in theme.THEMES.items():

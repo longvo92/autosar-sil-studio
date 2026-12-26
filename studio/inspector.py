@@ -443,12 +443,8 @@ class Inspector(QWidget):
     def _show_wanted(self, column, sample):
         """What the scenario expects and what the baseline has, as far as there are any."""
         run, tick, physical = self.run_data, self.scope.cursor, self.scope.physical
-        text = run.limit_text(column, tick, physical)
-        if text:
-            text = run.with_tolerance(column, tick, text, physical, limits=True)
-        if sample.expected is not None:
-            text = run.with_tolerance(column, tick, enum_text(column, converted(column, sample.expected, physical)), physical)
-        self.wanted.show_text(text)
+        self.wanted.show_text(run.wanted_text(
+            column, tick, enum_text(column, converted(column, sample.expected, physical)), physical))
         self.before.show_text('' if sample.baseline is None
                               else enum_text(column, converted(column, sample.baseline, physical)))
 

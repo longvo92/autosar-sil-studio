@@ -33,15 +33,14 @@ def difference_text(run, column, kind):
     sample = run.sample(column, tick)
     other = sample.expected if kind == MISMATCH else sample.baseline
     actual = 'no value' if sample.physical is None else number_text(sample.physical)
-    limits = run.limit_text(column, tick) if kind == MISMATCH else ''
-    wanted = limits or 'no value' if other is None else number_text(other)
+    wanted = '' if other is None else number_text(other)
     if sample.text:
         actual += f' {sample.text}'
     if other is not None and column.enum and int(other) in column.enum:
         wanted += f' {column.enum[int(other)]}'
     unit = f'  [{column.unit}]' if column.unit else ''
-    wanted = run.with_tolerance(column, tick, wanted, unit=unit, limits=other is None) if kind == MISMATCH \
-        else wanted + unit
+    wanted = run.wanted_text(column, tick, wanted, unit=unit) if kind == MISMATCH else wanted and wanted + unit
+    wanted = wanted or f'no value{unit}'
     what = 'differs from its expected value' if kind == MISMATCH else 'differs from the baseline'
     return (f'{what} in {len(ticks)} tick{"" if len(ticks) == 1 else "s"}, first at {run.time_ms(tick)} ms: '
             f'now {actual}, {"expected" if kind == MISMATCH else "baseline"} {wanted}')

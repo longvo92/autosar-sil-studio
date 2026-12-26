@@ -77,8 +77,9 @@ class Spans(pg.GraphicsObject):
 class Between(pg.GraphicsObject):
     """The area between a value and the one that was wanted, so that the eye finds how far they are apart."""
 
-    # With more pieces than this the area is a pattern that tells nothing and takes long to draw.
-    MOST = 400
+    # With more points than this the lines cross each other so often that the area tells nothing. Filling it took longer
+    # than all the rest of the scope.
+    MOST = 1000
 
     def __init__(self, brush):
         super().__init__()
@@ -87,8 +88,8 @@ class Between(pg.GraphicsObject):
     def set_lines(self, times, first, second):
         self.prepareGeometryChange()
         self.path = QPainterPath()
-        pieces = spans(np.flatnonzero(np.isfinite(first) & np.isfinite(second)))
-        for start, end in pieces if len(pieces) <= self.MOST else ():
+        both = np.flatnonzero(np.isfinite(first) & np.isfinite(second))
+        for start, end in spans(both) if len(both) <= self.MOST else ():
             points = [*zip(times[start:end].tolist(), first[start:end].tolist()),
                       *zip(times[start:end][::-1].tolist(), second[start:end][::-1].tolist())]
             self.path.addPolygon(QPolygonF([QPointF(*point) for point in points]))
@@ -459,6 +460,8 @@ class Scope(QWidget):
         bar.setSpacing(2)
         for widget in (self.fit_button, self.difference_button, self.previous_button, self.next_button,
                        self.fit_cursors_button, self.zoom_box, self.second_button):
+            # The width of this row is what the panels at the sides have to give way to.
+            widget.setProperty('compact', True)
             bar.addWidget(widget)
         bar.addStretch(1)
 
@@ -868,17 +871,21 @@ class Scope(QWidget):
         return source
 
     def _judged(self, columns):
-        """Three masks of ticks: compared and right, wrong, and changed since the baseline; the worst one of a tick."""
+        """Three masks of ticks: compared and right, wrong, and changed since the baseline; the worst one of a tick.
+        Right are only the ticks in which every signal of the lane was compared."""
         run = self.run_data
-        compared, wrong, changed = (np.zeros(run.ticks, dtype=bool) for _ in range(3))
+        right = np.full(run.ticks, bool(columns))
+        wrong, changed = (np.zeros(run.ticks, dtype=bool) for _ in range(2))
         warm = np.arange(run.ticks) * run.tick_ms >= run.warmup_ms
         for column in columns:
+            compared = np.zeros(run.ticks, dtype=bool)
             for data in (run.expected(column), run.baseline(column), *(run.limits(column) or ())):
                 if data is not None:
                     compared |= np.isfinite(data) & warm
+            right &= compared
             wrong[run.marked_ticks(column, MISMATCH)] = True
             changed[run.marked_ticks(column, CHANGE)] = True
-        return compared & ~wrong & ~changed, wrong, changed & ~wrong
+        return right & ~wrong & ~changed, wrong, changed & ~wrong
 
     def _differing(self, source, kind):
         """The values of a source where they are not those of the run: the only place where a second line tells more."""
@@ -1072,9 +1079,12 @@ class Scope(QWidget):
                     f'{escape(shown)}</span>')
             for kind, other, name, role in (('bad', sample.expected, 'expected', 'wanted'),
                                             ('change', sample.baseline, 'baseline', 'baseline')):
-                if tone == kind and other is not None:
-                    text += (f' &nbsp;<span style="color:{theme.color(role)}">{name} '
-                             f'{escape(enum_text(column, converted(column, other, self.physical)) + unit)}</span>')
+                if tone == kind:
+                    other = enum_text(column, converted(column, other, self.physical))
+                    other = run.wanted_text(column, self.cursor, other, self.physical, unit, tolerance=False) \
+                        if kind == 'bad' else other and other + unit
+                    if other:
+                        text += f' &nbsp;<span style="color:{theme.color(role)}">{name} {escape(other)}</span>'
             parts.append(text)
         if lane.is_preview:
             parts = [lane.notes[0], *parts, *lane.notes[1:]]
