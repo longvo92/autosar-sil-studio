@@ -445,7 +445,12 @@ class MainWindow(QMainWindow):
             for widget in (*docks, self.bottom_dock, self.details_bar):
                 widget.hide()
         self.center.setCurrentWidget(page)
-        if show:
+        if show and self.editing:
+            # Beside the test case there is no room for the docks, which would be squeezed and stay so.
+            self.verdict_toolbar.show()
+            self.details_bar.show()
+            self._hide_docks(self._layout)
+        elif show:
             self.verdict_toolbar.show()
             restored = self._layout is not None and self.restoreState(self._layout)
             self.bottom_dock.hide()
@@ -456,8 +461,6 @@ class MainWindow(QMainWindow):
             if not restored:
                 self.layout().activate()
                 self._size_docks()
-            if self.editing:
-                self._hide_docks(self._layout if restored else None)
         self._show_bar()
 
     # -- the bottom area --------------------------------------------------------------
@@ -807,6 +810,8 @@ class MainWindow(QMainWindow):
             self._layout = layout
 
     def closeEvent(self, event):
+        # Taken before the test case closes, whose docks come back with a size that is not theirs yet.
+        layout = self._dock_layout()
         if not self._close_editor():
             event.ignore()
             return
@@ -815,8 +820,8 @@ class MainWindow(QMainWindow):
             self.engine.process and self.engine.process.waitForFinished(10000)
         if self.isVisible():
             self.settings.setValue('window/geometry', self.saveGeometry())
-            if self._dock_layout() is not None:
-                self.settings.setValue('studio/layout', self._dock_layout())
+            if layout is not None:
+                self.settings.setValue('studio/layout', layout)
             self.save_state()
         self.suite.forget()
         self.settings.sync()
@@ -1940,6 +1945,10 @@ class MainWindow(QMainWindow):
 
     def _editor_closed(self):
         editor, self.case_editor = self.case_editor, None
+        # Its width would leave no room for the docks, so the window has to know at once that it is gone.
+        editor.hide()
+        QApplication.sendPostedEvents(self.bench, QEvent.Type.LayoutRequest)
+        self.layout().activate()
         editor.deleteLater()
         self.scope.set_band()
         if self._result_shown:

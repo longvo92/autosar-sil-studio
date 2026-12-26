@@ -305,6 +305,35 @@ class TestEditor(WindowCase):
         # The docks slide to their size.
         wait_until(lambda: window.inspector_dock.width() > 300, 10)
 
+    def test_closing_the_window_while_editing_keeps_the_layout(self):
+        window, editor = self.editor('layout')
+        window.settings.remove('studio/layout')
+        window._layout = None
+        editor.save_and_run()
+        wait(window.run_finished)
+        settle()
+        # The docks of this first result were never on the screen, so there is no layout to remember.
+        self.assertTrue(window.close())
+        self.assertIsNone(window.settings.value('studio/layout'))
+        again = self.window()
+        again.open_project(window.project)
+        again.run()
+        wait(again.run_finished)
+        wait_until(lambda: again.inspector_dock.width() > 300, 10)
+        # A result that comes while a test case is edited does not squeeze the layout that is stored by now.
+        self.assertTrue(again.close())
+        third = self.window()
+        third.open_project(window.project)
+        third.edit_test_case()
+        # As wide as with a larger font.
+        third.case_editor.setMinimumWidth(1000)
+        wait(third.case_editor.loaded)
+        third.case_editor.save_and_run()
+        wait(third.run_finished)
+        settle()
+        third._close_editor()
+        wait_until(lambda: third.inspector_dock.width() > 300, 10)
+
     def test_every_way_to_run_takes_the_test_case_as_it_is_shown(self):
         window, editor = self.editor('ways')
         path, folder = editor.path, editor.path.parent
