@@ -261,7 +261,7 @@ class TestVerdicts(WindowCase):
         self.assertEqual([inspector.ticks.runnables.item(row, 2).text() for row in range(2)], ['Step', 'Run'])
         inspector.values_section.set_open(True)
         self.assertEqual(inspector.open_sections(), ['values'])
-        self.assertIn('A: 120 ms (tick 12)', window.scope.readout.text())
+        self.assertIn('A: 120 ms (tick 12)', window.scope.readout.toolTip())
         lane, = window.scope.lanes
         self.assertEqual(lane.curves[-1][2].max(), 4.0)
         window.scope.units.setCurrentIndex(1)
@@ -1094,7 +1094,7 @@ class TestViews(WindowCase):
         click(view.links['signal:In_Value'])
         self.assertIsNotNone(scope.lane_of('signal:In_Value'))
         scope.set_cursor(7)
-        self.assertEqual([(text.text(), text.value.text()) for _, text, _ in view.texts], [('In_Value', '0.7')])
+        self.assertEqual([(text.text(), text.value.text()) for _, text, *_ in view.texts], [('In_Value', '0.7')])
 
         # Export of the visible signals and of the picture.
         target = project.parent / 'visible.csv'
