@@ -73,6 +73,14 @@ python sil.py project.json --log-to-test drive.json --output drive-test.json
 
 It holds the same inputs in every tick, but names a value only where it changes. Change them and add what you expect; the log is not needed any more.
 
+For a release, run a whole folder of test cases and scenarios and keep its report:
+
+```
+python sil.py project.json --suite tests/release --html release-2.html --previous release-1.html
+```
+
+A broken test does not stop the others. The report is one HTML file with every verdict, the requirements, the tolerances and what changed since the earlier report.
+
 A log scenario is a JSON file next to the log:
 
 ```json

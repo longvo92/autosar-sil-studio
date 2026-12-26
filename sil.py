@@ -97,6 +97,19 @@ def run_in_workspace(args, work, report):
         if args.stage == 'build':
             build_workspace(work, state, cache, prototype_tool)
             return
+        if args.suite is not None:
+            from sil_suite import run_suite
+            from sil_testcase import parse_tolerances
+            check(not state['settings']['coverage'], '--suite does not collect coverage')
+            options = {'tolerances': parse_tolerances(args.tolerance, args.time_tolerance_ms),
+                       'warmup': None if args.warmup_ms is None else number(args.warmup_ms, 2147483647),
+                       'baseline': args.baseline and args.baseline.resolve(),
+                       'save_baseline': args.save_baseline and args.save_baseline.resolve(),
+                       'keep_changes': args.work_dir is not None}
+            return run_suite(state, work, args.suite.resolve(), options,
+                             build=(cache, prototype_tool) if args.stage == 'all' else None,
+                             html=args.html and args.html.resolve(), previous=args.previous and args.previous.resolve(),
+                             junit=report)
         scenarios = scenario_paths(args.scenario, args.batch, state['default'])
         coverage_dir = args.coverage_dir.resolve() if args.coverage_dir else None
         if state['settings']['coverage']:
@@ -191,6 +204,12 @@ def main():
                         help='CSV, test case JSON, log scenario JSON or BLF mapping JSON; repeat to replay in order '
                              '(default: manifest scenario)')
     parser.add_argument('--batch', type=Path, action='append', help='JSON array of scenario paths, appended in order')
+    parser.add_argument('--suite', type=Path, metavar='DIR',
+                        help='Run every test case and scenario below DIR; one that is broken does not stop the others')
+    parser.add_argument('--html', type=Path, metavar='FILE',
+                        help='Write the report of --suite as one HTML file; an existing file is replaced')
+    parser.add_argument('--previous', type=Path, metavar='FILE',
+                        help='The HTML report of an earlier release, to name what changed since then')
     parser.add_argument('--policy', type=Path, help='JSON comparison policies for expected fields (default: exact)')
     parser.add_argument('--junit', type=Path, help='Write a JUnit XML regression report')
     parser.add_argument('--warmup-ms', metavar='N', help='Do not judge the ticks before N ms of CSV scenarios')
@@ -273,8 +292,17 @@ def main():
             parser.error('--log-to-test only reads a log scenario; it takes --output, --work-dir and --cflag only')
         check(args.output.suffix.lower() == '.json', f'The test case {args.output} needs the ending .json')
         check(not args.output.exists(), f'The test case {args.output} exists already and is never replaced')
+    if args.suite is None and (args.html or args.previous):
+        parser.error('--html and --previous belong to --suite')
+    if args.suite is not None:
+        if args.scenario or args.batch or args.save_result:
+            parser.error('--suite takes its scenarios from the folder; leave out --scenario, --batch and --save-result')
+        if args.stage in ('generate', 'build') or args.coverage or args.coverage_dir:
+            parser.error('--suite belongs to the replay stage and does not collect coverage')
+        if args.previous and not args.html:
+            parser.error('--previous needs --html')
     if args.export_manifest:
-        replay_options = (args.scenario, args.batch, args.junit, args.quiet, args.warmup_ms is not None,
+        replay_options = (args.scenario, args.batch, args.suite, args.junit, args.quiet, args.warmup_ms is not None,
                           args.tolerance, args.time_tolerance_ms is not None, args.baseline, args.save_baseline, args.save_result)
         if args.stage != 'all' or args.check_prototypes or any(replay_options):
             parser.error('--export-manifest is independent of generation, build and replay stages')
@@ -299,7 +327,7 @@ def main():
             parser.error('--debug needs --work-dir, which keeps the program for the debugger')
     if args.stage != 'all' and args.work_dir is None:
         parser.error('--work-dir is required for individual stages')
-    replay_options = (args.scenario, args.batch, args.junit, args.quiet, args.warmup_ms is not None, args.tolerance,
+    replay_options = (args.scenario, args.batch, args.suite, args.junit, args.quiet, args.warmup_ms is not None, args.tolerance,
                       args.time_tolerance_ms is not None, args.baseline, args.save_baseline, args.save_result)
     if args.stage in ('generate', 'build') and any(replay_options):
         parser.error('Scenarios, quiet output and JUnit reporting belong to the replay stage')

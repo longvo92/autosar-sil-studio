@@ -144,6 +144,15 @@ The default CLI performs generation, validation, build and replay in a temporary
 
 ### Comparison policy and JUnit
 
+`--suite DIR` (`sil_suite.py`) runs every test case and scenario below a folder, in the order of their names.
+
+- Unlike a batch, each file is read, replayed and judged on its own after the build. What is wrong with one, a program that crashes included, is the result of that test. There is no limit for the time of a test.
+- No file is passed over in silence. A JSON file is a test, a known other file (project, policy, batch list) or an ERROR, so a slip such as `"step"` for `"steps"` is noticed. A CSV file without `time_ms` counts as another file. The report lists the other files; hidden folders are left out.
+- The exit code is that of a batch. `--junit` names the tests by their path below the folder.
+- `--baseline` and `--save-baseline` keep one file per test at the same relative path. A test without a baseline is judged by its expected values and says so; a folder without any baseline of the suite is an error before the build.
+- `--html FILE` writes one self-contained file. It holds the results as JSON as well, so `--previous FILE` needs only the report that was archived with the earlier release. It names the tests that are no longer good, good again, new, removed or changed in their content, and the source files that differ. These differences do not change the exit code.
+- If the program cannot be built, the report says so and no test in it is good.
+
 `--quiet` passes the same argument to the native program, which then prints only the failing line, `FAIL`, `PASS` or `NOT CHECKED`; the assumption list is still printed. Verdicts and exit codes are unchanged. Quiet replay starts the executable directly on both backends, numbers the lines of a batch as CTest does, and writes the JUnit structure of the direct backend. A work directory of an earlier version has to be regenerated for it. A scenario without any `expect.` column runs as NOT CHECKED on the command line; the library helper `generate()` still rejects it.
 
 `ctest -V` holds the whole output of a test in memory: about 1.2 GB for the 540 MB trace of 50 SWCs over 30,000 ticks, and it crashed once at that size. When the datasets of a CMake replay exceed 4 MiB, the executable is started directly and its lines are streamed with the same `N: ` numbers, without the CTest header and summary. The JUnit report then keeps the last 1000 lines of each trace, which include any failure, and says how many were omitted.
