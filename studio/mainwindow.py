@@ -329,6 +329,7 @@ class MainWindow(QMainWindow):
         self.scope.cursor_changed.connect(self._cursor_changed)
         self.scope.lanes_changed.connect(self._lanes_changed)
         self.scope.column_picked.connect(self._show_connections)
+        self.scope.trace_view.board.picked.connect(self.select)
 
         self.mismatches = MismatchPanel()
         self.mismatches.opened.connect(self.open_mark)
@@ -342,6 +343,7 @@ class MainWindow(QMainWindow):
         self.inspector.sections_chosen.connect(self._keep_sections)
         self.connections.picked.connect(self.follow)
         self.connections.component_picked.connect(self.inspector.show_component)
+        self.scope.trace_view.board.component_picked.connect(self.inspector.show_component)
         self.connections.travel.connect(self.inspector.travel)
         self.inspector.set_open_sections(stored(self.settings.value('studio/open_sections', ''), [], texts))
         self.output = OutputPanel()

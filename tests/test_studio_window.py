@@ -626,6 +626,99 @@ class TestVerdicts(WindowCase):
         shutil.rmtree(work)
 
 
+class TestLanesAndTrace(WindowCase):
+    def test_flags_values_at_the_cursor_and_the_difference(self):
+        from studio import theme
+        from studio.scope import is_flag
+
+        window = self.window()
+        window.open_project(write_project(self.root / 'flags'))
+        self.run_scenario(window, 'wrong.csv')
+        self.assert_state(window, 'FAIL')
+        run, scope = window.run_data, window.scope
+        flag = next(column for column in run.columns if is_flag(column) and column.kind == 'signal')
+        wrong = run.first('mismatch')[1]
+        scope._rebuild([[wrong], [flag]])
+        settle()
+        tall, low = scope.lanes
+        self.assertEqual((tall.flag, low.flag), (False, True))
+        self.assertLess(low.box.height(), tall.box.height())
+        self.assertEqual(set(tall.colors.values()), {'trace'})
+        # The name stands with its value, in the color of a difference only where there is one.
+        ticks = run.marked_ticks(wrong, 'mismatch')
+        right = next(tick for tick in range(run.ticks) if tick not in ticks)
+        scope.set_cursor(right)
+        self.assertIn(wrong.label, tall.legend_text)
+        self.assertNotIn(theme.color('bad'), tall.legend_text)
+        scope.set_cursor(int(ticks[0]))
+        self.assertIn(theme.color('bad'), tall.legend_text)
+        self.assertIn('pale: expected', tall.legend_text)
+        # Fit difference shows all of the span and leaves the cursor inside it.
+        scope.set_cursor(right)
+        scope.fit()
+        scope.set_current(wrong.key)
+        scope.fit_difference()
+        self.assertIn(scope.cursor, ticks)
+        self.assertLessEqual(scope.x_range[0], run.time_ms(int(ticks[0])))
+        shown = scope.x_range
+        scope.set_current(flag.key)
+        scope.fit_difference()
+        self.assertEqual(scope.x_range, shown, 'A signal without a difference changes nothing')
+        # Two signals of one lane keep colors that tell them apart.
+        scope.merge(1, 0)
+        self.assertEqual(len(set(scope.lanes[0].colors.values())), 2)
+        self.assertNotIn('trace', scope.lanes[0].colors.values())
+
+    def test_the_fault_trace_shares_time_cursor_and_selection(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        window = self.window()
+        window.open_project(write_project(self.root / 'trace'))
+        self.run_scenario(window, 'good.csv')
+        scope, view = window.scope, window.scope.trace_view
+        # Nothing differs, so there is no way to show.
+        self.assertFalse(scope.trace_button.isEnabled())
+        QTest.keyClick(scope, Qt.Key.Key_G)
+        self.assertFalse(scope.tracing)
+        self.run_scenario(window, 'wrong.csv')
+        self.assert_state(window, 'FAIL')
+        lanes = scope.lane_keys()
+        scope.trace_button.click()
+        settle()
+        self.assertTrue(view.isVisible())
+        self.assertFalse(scope.scroll.isVisible() or scope.ruler.isVisible())
+        self.assertEqual([(stage.instance, stage.state) for stage in view.trace.stages],
+                         [(None, 'given'), ('ctrl', 'starts')])
+        self.assertIn('starts in ctrl at 250 ms', view.sentence.text())
+        # A click on the names selects, one on the curves moves the cursor, a drag moves the time.
+        board = view.board
+        rows = {column.key: rectangle.center().toPoint() for rectangle, column in board.rows}
+        QTest.mouseClick(board, Qt.MouseButton.LeftButton, pos=QPoint(board.left - 30, rows['signal:In_Value'].y()))
+        self.assertEqual(window.inspector.target, ('column', 'signal:In_Value'))
+        self.assertIsNotNone(view.trace.stage_of('ctrl'), 'A signal of the way keeps the way')
+        QTest.mouseClick(board, Qt.MouseButton.LeftButton,
+                         pos=QPoint(round(board.x_of(105)), rows['signal:In_Value'].y()))
+        self.assertEqual(scope.cursor, 10)
+        self.assertGreater(len(set(board.grab().toImage().pixelColor(x, 60).name()
+                                   for x in range(board.width()))), 2)
+        scope.zoom_at(250, 0.5)
+        before, y = scope.x_range, rows['signal:Out_Value'].y()
+        QTest.mousePress(board, Qt.MouseButton.LeftButton, pos=QPoint(board.left + 200, y))
+        QTest.mouseMove(board, QPoint(board.left + 100, y))
+        QTest.mouseRelease(board, Qt.MouseButton.LeftButton, pos=QPoint(board.left + 100, y))
+        self.assertGreater(scope.x_range[0], before[0])
+        self.assertEqual(scope.cursor, 10)
+        # Back to the same lanes; a result without a difference leaves the trace.
+        scope.trace_button.click()
+        settle()
+        self.assertEqual((scope.scroll.isVisible(), scope.ruler.isVisible(), scope.lane_keys()), (True, True, lanes))
+        scope.trace_button.click()
+        self.run_scenario(window, 'good.csv')
+        self.assertFalse(scope.tracing)
+        self.assertTrue(scope.scroll.isVisible())
+
+
 class TestViews(WindowCase):
     """One run; scope, connections, persisted state and export."""
 

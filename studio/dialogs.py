@@ -1291,6 +1291,9 @@ Where the component ran before an input was written, a note below that input say
 where the order does not tell.
 Click a wrong input to follow it; <b>Back</b> returns. If the values the component used are right and its output is
 wrong, look for the fault in that component.</p>
+<p><b>Fault trace</b> shows this way at once: the components from the start of the difference to those that took it
+over, on one time axis. <i>Starts here</i> means that everything other components gave it was compared and matches up to
+there; <i>First seen here</i> means that something was not compared, which the line above names.</p>
 <p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value
 is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
 <h2>5. Compare a new release</h2>
@@ -1299,10 +1302,10 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 <p>A click plots a signal in a preview lane that the next click replaces; its check box keeps it. The list shows
 <b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
 <b>Cursor B</b> measures differences. Rest the mouse on a curve to read its value. <b>Previous change</b> and
-<b>Next change</b> move the cursor to where the selected signal changes. <b>Fit time</b> and <b>Fit values</b>, in
-the menu of <b>Fit</b>, leave the other axis alone; the menu of a lane (right click) fixes its value range.
+<b>Next change</b> move the cursor to where the selected signal changes. In the menu of <b>Fit</b>, <b>Fit time</b> and
+<b>Fit values</b> leave the other axis alone, and <b>Fit difference</b> shows where the selected signal differs; the menu of a lane (right click) fixes its value range.
 <b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in the shown time.
-Thick line: expected; thin lines beside it: tolerance; blue: time in which the value may come; triangles: limits of a
+Beside the name of a lane stands the value at the cursor. Wide pale line: expected; thin lines beside it: tolerance; blue: time in which the value may come; triangles: limits of a
 test case; dashed: baseline; points: logged. Red: mismatch; orange:
 changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
 <b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
@@ -1321,10 +1324,11 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <tr><td>Ctrl+F</td><td>Search the signals</td></tr>
 <tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>
 <tr><td>Escape</td><td>Close the area below the scope</td></tr>
+<tr><td>G</td><td>Fault trace</td></tr>
 <tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>
 <tr><td>Ctrl+Left / Ctrl+Right</td><td>Previous / next change of the selected signal</td></tr>
 <tr><td>F / C / Z / B</td><td>Fit the run / fit the cursors / zoom box / cursor B</td></tr>
-<tr><td>T / V</td><td>Fit time / fit values</td></tr>
+<tr><td>T / V / D</td><td>Fit time / fit values / fit the difference</td></tr>
 <tr><td>Ctrl+E / Ctrl+Shift+E</td><td>Export CSV / picture</td></tr>
 <tr><td>Ctrl+, / F1</td><td>Run settings / this help</td></tr>
 </table>

@@ -1,0 +1,317 @@
+"""The fault trace on the screen: one row of components per step of the way, all on one time axis with one cursor."""
+import math
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QLabel, QScrollArea, QToolTip, QVBoxLayout, QWidget
+
+import numpy as np
+
+from studio import theme
+from studio.model import CHANGE, decimate, spans
+from studio.trace import CLEAN, GIVEN, LOOP, OPEN, PASSED, SEEN, STARTS
+from studio.values import converted, enum_text
+
+
+STAGE_WIDTH, NAME_WIDTH, RIGHT = 196, 176, 16
+HEAD, ROW, FLAG_ROW, PAD = 26, 62, 42, 8
+RAIL = 22
+# state: (words, tone)
+WORDS = {STARTS: ('Starts here', 'bad'), SEEN: ('First seen here', 'bad'), LOOP: ('Part of a loop', 'bad'),
+         PASSED: ('Got a wrong value', 'bad'), CLEAN: ('Matches up to there', 'ok'), OPEN: ('Not compared', 'warn'),
+         GIVEN: ('Set by the scenario', 'soft')}
+
+
+def nice_step(width, pixels, least=90):
+    """A round distance in ms between two labels of the time axis."""
+    wanted = max(width * least / max(pixels, 1), 1)
+    power = 10 ** math.floor(math.log10(wanted))
+    return next(factor * power for factor in (1, 2, 5, 10) if factor * power >= wanted)
+
+
+class Board(QWidget):
+    """Draws the stages. A click on a component or a signal selects it, one in the plot moves the cursor."""
+
+    component_picked = Signal(object)
+    picked = Signal(str)
+
+    def __init__(self, scope, parent=None):
+        super().__init__(parent)
+        self.scope, self.trace, self.is_flag = scope, None, None
+        # [(rectangle, stage)] and [(rectangle, column)] of what is drawn.
+        self.stages, self.rows = [], []
+        self._down = None
+        self.setMouseTracking(True)
+
+    def set_trace(self, trace, is_flag):
+        self.trace, self.is_flag = trace, is_flag
+        self.arrange()
+
+    def arrange(self):
+        """Give every stage and row its place; free height goes to the rows."""
+        self.stages, self.rows = [], []
+        stages = self.trace.stages if self.trace else []
+        heights = [[FLAG_ROW if self.is_flag(column) else ROW for column in stage.columns] for stage in stages]
+        needed = HEAD + sum(max(sum(rows), 74) + 2 * PAD for rows in heights)
+        self.setMinimumHeight(needed)
+        extra = min(max((self.height() - needed) / max(sum(map(len, heights)), 1), 0), 46)
+        top = float(HEAD)
+        for stage, rows in zip(stages, heights):
+            height = max(sum(rows) + extra * len(rows), 74) + 2 * PAD
+            self.stages.append((QRectF(0, top, STAGE_WIDTH, height), stage))
+            place = top + PAD
+            for column, row in zip(stage.columns, rows):
+                self.rows.append((QRectF(STAGE_WIDTH, place, self.width() - STAGE_WIDTH - RIGHT, row + extra), column))
+                place += row + extra
+            top += height
+        self.update()
+
+    def sizeHint(self):
+        return QSize(500, max(self.minimumHeight(), 200))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    # -- time ---------------------------------------------------------------------------
+
+    @property
+    def left(self):
+        return STAGE_WIDTH + NAME_WIDTH
+
+    @property
+    def plot_width(self):
+        return max(self.width() - self.left - RIGHT, 1)
+
+    def x_of(self, ms):
+        low, high = self.scope.x_range
+        return self.left + (ms - low) / (high - low) * self.plot_width
+
+    def time_at(self, x):
+        low, high = self.scope.x_range
+        return low + (x - self.left) / self.plot_width * (high - low)
+
+    # -- drawing ------------------------------------------------------------------------
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), theme.qcolor('base'))
+        if self.trace is None or not self.trace.stages:
+            return
+        run, clip = self.trace.run, QRectF(self.left, 0, self.plot_width, self.height())
+        low, high = self.scope.x_range
+        step = nice_step(high - low, self.plot_width)
+        painter.setPen(theme.qcolor('soft'))
+        painter.drawText(QRectF(RAIL + 24, 0, 100, HEAD), Qt.AlignmentFlag.AlignVCenter, 'time, ms')
+        for number in range(math.ceil(low / step), math.floor(high / step) + 1):
+            x = self.x_of(number * step)
+            painter.setPen(theme.qcolor('soft'))
+            if x < self.width() - 40:
+                painter.drawText(QRectF(x + 3, 0, 90, HEAD), Qt.AlignmentFlag.AlignVCenter, f'{number * step:.10g}')
+            painter.setPen(theme.qcolor('line', 130))
+            painter.drawLine(QPointF(x, HEAD - 6), QPointF(x, self.height()))
+        selected = self.scope.current
+        for rectangle, stage in self.stages:
+            self._stage(painter, rectangle, stage)
+        for rectangle, column in self.rows:
+            if column.key == selected:
+                painter.fillRect(QRectF(rectangle.left(), rectangle.top(), NAME_WIDTH, rectangle.height()),
+                                 theme.qcolor('selected'))
+            painter.save()
+            painter.setClipRect(clip)
+            self._curve(painter, rectangle, column)
+            painter.restore()
+            self._name(painter, rectangle, column)
+        x = self.x_of(run.time_ms(self.scope.cursor))
+        if self.left <= x <= self.left + self.plot_width:
+            painter.setPen(QPen(theme.qcolor('cursor'), 1))
+            painter.drawLine(QPointF(x, HEAD - 4), QPointF(x, self.height()))
+
+    def _stage(self, painter, rectangle, stage):
+        words, tone = WORDS[stage.state]
+        first, last = stage is self.trace.stages[0], stage is self.trace.stages[-1]
+        middle = rectangle.top() + 24
+        painter.setPen(theme.qcolor('line'))
+        painter.drawLine(QPointF(0, rectangle.bottom()), QPointF(self.width(), rectangle.bottom()))
+        above = 'line' if stage.state != PASSED else 'bad'
+        below = 'bad' if stage.tick is not None else 'line'
+        if not first:
+            painter.setPen(QPen(theme.qcolor(above), 3))
+            painter.drawLine(QPointF(RAIL, rectangle.top()), QPointF(RAIL, middle))
+        if not last:
+            painter.setPen(QPen(theme.qcolor(below), 3))
+            painter.drawLine(QPointF(RAIL, middle), QPointF(RAIL, rectangle.bottom()))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(theme.qcolor(tone), 3))
+        painter.setBrush(theme.qcolor(tone if stage.state in (STARTS, SEEN, LOOP) else 'base'))
+        painter.drawEllipse(QPointF(RAIL, middle), 6.5, 6.5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        font, bold = self.font(), self.font()
+        bold.setBold(True)
+        bold.setPointSize(font.pointSize() + 1)
+        place = QRectF(RAIL + 24, middle - 12, STAGE_WIDTH - RAIL - 32, 20)
+        lines = [(stage.instance or 'Scenario inputs', bold, 'text'), (words, font, tone)]
+        if stage.tick is not None:
+            lines.append((f'from {self.trace.run.time_ms(stage.tick)} ms', font, 'soft'))
+        if stage.more:
+            lines.append((f'{stage.more} more signal{"s" if stage.more > 1 else ""}', font, 'soft'))
+        for text, style, color in lines:
+            painter.setFont(style)
+            painter.setPen(theme.qcolor(color))
+            painter.drawText(place, Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
+                text, Qt.TextElideMode.ElideMiddle, int(place.width())))
+            place.translate(0, 17)
+        painter.setFont(font)
+
+    def _name(self, painter, rectangle, column):
+        run, tick, physical = self.trace.run, self.scope.cursor, self.scope.physical
+        sample = run.sample(column, tick)
+        value = sample.physical if physical else sample.raw
+        text = 'no value' if value is None else enum_text(column, value) + (
+            f' {column.unit}' if column.unit and physical else '')
+        wrong = tick in run.marked_ticks(column, self.trace.kind)
+        if wrong:
+            other = sample.baseline if self.trace.kind == CHANGE else sample.expected
+            if other is not None:
+                text += (', before ' if self.trace.kind == CHANGE else ', expected ') \
+                    + enum_text(column, converted(column, other, physical))
+        place = QRectF(rectangle.left() + 8, rectangle.top() + 2, NAME_WIDTH - 14, 18)
+        font, bold = self.font(), self.font()
+        bold.setBold(True)
+        for line, style, color in ((column.label, bold, 'text'), (text, font, 'bad' if wrong else 'soft')):
+            painter.setFont(style)
+            painter.setPen(theme.qcolor(color))
+            painter.drawText(place, Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
+                line, Qt.TextElideMode.ElideMiddle, int(place.width())))
+            place.translate(0, 16)
+        painter.setFont(font)
+
+    def _curve(self, painter, rectangle, column):
+        run, physical = self.trace.run, self.scope.physical
+        low, high = self.scope.x_range
+        area = rectangle.adjusted(0, 5, 0, -5)
+        shade = theme.qcolor('shade_bad', 55)
+        for start, end in spans(run.marked_ticks(column, self.trace.kind)) * run.tick_ms:
+            if end > low and start < high:
+                left, right = self.x_of(max(start, low)), self.x_of(min(end, high))
+                painter.fillRect(QRectF(left, rectangle.top(), max(right - left, 1.5), rectangle.height()), shade)
+        actual = run.series(column, physical)
+        other = run.baseline(column, physical) if self.trace.kind == CHANGE else run.expected(column, physical)
+        start = max(int(low // run.tick_ms) - 1, 0)
+        stop = min(int(math.ceil(high / run.tick_ms)) + 1, run.ticks)
+        values = [data[np.isfinite(data)] for data in (actual, other) if data is not None]
+        values = np.concatenate(values) if values else np.empty(0)
+        if not len(values):
+            return
+        bottom, top = float(values.min()), float(values.max())
+        if self.is_flag(column):
+            bottom, top = min(bottom, 0), max(top, 1)
+        if bottom == top:
+            bottom, top = bottom - 1, top + 1
+        bins = int(self.plot_width * self.devicePixelRatioF() * (stop - start) * run.tick_ms / (high - low)) + 2
+        for data, pen in ((other, QPen(theme.qcolor('wanted'), 5)), (actual, QPen(theme.qcolor('trace'), 1.5))):
+            if data is None:
+                continue
+            ticks, points = decimate(data, start, stop, bins)
+            if np.count_nonzero(np.diff(points)) > 600:
+                pen.setWidth(1)
+            painter.setPen(pen)
+            x = self.left + (ticks * run.tick_ms - low) / (high - low) * self.plot_width
+            y = area.bottom() - (points - bottom) / (top - bottom) * area.height()
+            # A gap, such as a tick without a check, ends one line and starts the next.
+            valid = np.isfinite(y)
+            for first, last in spans(np.flatnonzero(valid)):
+                painter.drawPolyline(QPolygonF([QPointF(*point) for point in zip(x[first:last].tolist(),
+                                                                                y[first:last].tolist())]))
+
+    # -- the mouse ----------------------------------------------------------------------
+
+    def row_at(self, position):
+        return next((column for rectangle, column in self.rows if rectangle.contains(position)), None)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.trace is not None:
+            self._down = event.position(), self.scope.x_range, False
+
+    def mouseMoveEvent(self, event):
+        position = event.position()
+        if self._down is None:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if position.x() < self.left else
+                           Qt.CursorShape.CrossCursor)
+            return
+        start, (low, high), moved = self._down
+        if start.x() >= self.left and (moved or abs(position.x() - start.x()) > 4):
+            self._down = start, (low, high), True
+            shift = (start.x() - position.x()) / self.plot_width * (high - low)
+            self.scope.set_x_range(low + shift, high + shift)
+
+    def mouseReleaseEvent(self, event):
+        if self._down is None:
+            return
+        (start, _, moved), self._down = self._down, None
+        if moved:
+            return
+        if start.x() >= self.left:
+            self.scope.set_cursor(self.trace.run.tick_at(self.time_at(start.x())))
+            return
+        column = self.row_at(start)
+        if column is not None:
+            self.picked.emit(column.key)
+            return
+        stage = next((stage for rectangle, stage in self.stages if rectangle.contains(start)), None)
+        if stage is not None:
+            self.component_picked.emit(stage.instance)
+
+    def wheelEvent(self, event):
+        # As in the scope: over the names the wheel scrolls, over the curves it zooms.
+        if self.trace is None or event.position().x() < self.left:
+            event.ignore()
+            return
+        event.accept()
+        self.scope.zoom_at(self.time_at(event.position().x()), 0.8 ** (event.angleDelta().y() / 120))
+
+    def event(self, event):
+        if event.type() == event.Type.ToolTip:
+            column = self.row_at(QPointF(event.pos()))
+            if column is not None and event.pos().x() < self.left:
+                QToolTip.showText(event.globalPos(), column.name, self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(event)
+
+
+class TraceView(QWidget):
+    def __init__(self, scope, parent=None):
+        super().__init__(parent)
+        self.sentence = QLabel()
+        self.sentence.setWordWrap(True)
+        self.sentence.setContentsMargins(12, 8, 12, 8)
+        self.sentence.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        font = self.sentence.font()
+        font.setPointSize(11)
+        self.sentence.setFont(font)
+        self.board = Board(scope)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(self.board)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.sentence)
+        layout.addWidget(self.scroll, 1)
+
+    @property
+    def trace(self):
+        return self.board.trace
+
+    def set_trace(self, trace, is_flag=None):
+        self.board.set_trace(trace, is_flag)
+        self.sentence.setText(trace.sentence().replace('_', '_\u200b') if trace else '')
+
+    def holds(self, key):
+        """Whether a signal is drawn."""
+        return any(column.key == key for _, column in self.board.rows)

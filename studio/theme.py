@@ -20,8 +20,9 @@ LIGHT = {
     'cell_expect': '#fbf7e9', 'set': '#00518a', 'expect': '#7a4a00',
     # The drawing of the connections.
     'box': '#ffffff', 'box_near': '#f1f3f4', 'box_center': '#fff6dd', 'box_line': '#828a8f', 'box_mark': '#c4440f',
-    # The scope. A lane with several signals takes the numbered colors.
-    'axis': '#3f474b', 'trace': '#1d3f58', 'cursor': '#111111', 'cursor_b': '#0a7a3d', 'baseline': '#222222',
+    # The scope. A lane with one signal has the color of a trace, so that red and orange stand for a difference alone;
+    # a lane with several signals takes the numbered colors to tell them apart.
+    'axis': '#3f474b', 'trace': '#1d3f58', 'wanted': '#b9d3e2', 'cursor': '#111111', 'cursor_b': '#0a7a3d', 'baseline': '#222222',
     'shade_bad': '#c42418', 'shade_change': '#e88a00', 'shade_window': '#3c6ebe', 'shade_held': '#d69600',
     'shade_warmup': '#787873', 'shade_invalid': '#aa0096',
     'lane0': '#00619f', 'lane1': '#c4440f', 'lane2': '#7e2f8e', 'lane3': '#806000', 'lane4': '#17714f',
@@ -37,7 +38,7 @@ DARK = {
     'held': '#858e93', 'cell_problem': '#5e2824', 'cell_failed': '#743029', 'cell_set': '#18242d',
     'cell_expect': '#28241a', 'set': '#8cc6ee', 'expect': '#e6bc72',
     'box': '#1f2325', 'box_near': '#292e31', 'box_center': '#3d3318', 'box_line': '#7d868b', 'box_mark': '#f0824f',
-    'axis': '#b4bcc0', 'trace': '#b7dcf4', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'baseline': '#d5dadc',
+    'axis': '#b4bcc0', 'trace': '#b7dcf4', 'wanted': '#48667a', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'baseline': '#d5dadc',
     'shade_bad': '#ff5a4a', 'shade_change': '#f0a030', 'shade_window': '#6a9cf0', 'shade_held': '#e0a82e',
     'shade_warmup': '#a0a09a', 'shade_invalid': '#f06ae0',
     'lane0': '#6bb8e8', 'lane1': '#f59064', 'lane2': '#cf97dd', 'lane3': '#d3b14c', 'lane4': '#6cc9a2',
@@ -108,7 +109,7 @@ def style_sheet():
     tones = '\n'.join(f'QLabel[tone="{tone}"] {{ color: {color(tone)}; }}' for tone in TONES)
     states = '\n'.join(
         f'QLabel[badge="{state}"] {{ color: {color(state)}; background: {color(state + "_back")}; font-weight: 600; '
-        'padding: 2px 6px; border-radius: 3px; }' for state in ('bad', 'change'))
+        'border-radius: 3px; }' for state in ('bad', 'change'))
     return f'''{tones}
 {states}
 QLabel[strong="true"] {{ font-weight: 600; }}

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePo
                                QWidget)
 
 from studio.icons import set_icon
-from studio.model import CHANGE, IRVS, MISMATCH, number_text
+from studio.model import AFTER, BEFORE, CHANGE, IRVS, MISMATCH, MIXED, UNKNOWN, number_text, read_order
 from studio.values import (CHANGE_COLOR, AllValues, FitTable, TickTables, converted, enum_text, fill, keep_low,
                            line)
 from studio.verdict import ElidedLabel
@@ -127,6 +127,7 @@ class Inspector(QWidget):
         self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._font(self.value, 15)
         self.mark = QLabel()
+        self.mark.setContentsMargins(8, 3, 8, 3)
         self.details = QLabel()
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -377,12 +378,12 @@ class Inspector(QWidget):
         kinds = [kind for kind in (MISMATCH, CHANGE) if tick in run.marked_ticks(column, kind)]
         self.mark.setVisible(bool(kinds))
         if kinds:
-            self.mark.setText('\n'.join(MARKS[kind][0] for kind in kinds))
+            # The text comes after the style, because the label measures its room when the text changes.
+            self.mark.clear()
             self.mark.setProperty('badge', MARKS[kinds[0]][1])
             self.mark.style().unpolish(self.mark)
             self.mark.style().polish(self.mark)
-            # The room around the text came with the style.
-            self.mark.updateGeometry()
+            self.mark.setText('\n'.join(MARKS[kind][0] for kind in kinds))
         self.details.setText(self._details(column, sample).replace('_', '_\u200b'))
         self.details.setVisible(bool(self.details.text()))
 
@@ -537,18 +538,10 @@ class Inspector(QWidget):
         self._show_readers()
 
     def _order_note(self, order, served, writer, reader):
-        """What the order of the runnables of the tick says about the value that reader used, or ''. order names the
-        component of every scheduled runnable that ran, in the order in which they ran; served the components whose
-        server functions were called, at times that order does not show."""
-        reads = [position for position, instance in enumerate(order) if instance == reader]
-        writes = [position for position, instance in enumerate(order) if instance == writer]
-        if (reads or reader in served) and (writes or writer in served) and served & {reader, writer}:
-            return NOTE_SERVED
-        if not reads or not writes or min(reads) > max(writes):
-            return ''
-        if max(reads) < min(writes):
-            return NOTE_BEFORE if self.scope.cursor else NOTE_FIRST
-        return NOTE_MIXED
+        """What the order of the runnables of the tick says about the value that reader used, or ''; see
+        read_order."""
+        return {AFTER: '', BEFORE: NOTE_BEFORE if self.scope.cursor else NOTE_FIRST, MIXED: NOTE_MIXED,
+                UNKNOWN: NOTE_SERVED}[read_order(order, served, writer, reader)]
 
     def _cell(self, column, tick):
         """(text, value to compare) of a column at a tick."""
