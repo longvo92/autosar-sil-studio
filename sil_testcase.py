@@ -4,6 +4,7 @@ A test case is one continuous run. An input keeps its value until a later step s
 the components. The native replay only applies the inputs and records every value; the expected values are judged here,
 on the record, because a check may cover a span of time or ask for a value to be reached.
 """
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from fractions import Fraction
 import json
@@ -14,9 +15,36 @@ from sil_contract import INTEGER_RANGES, check, float32_number, number
 
 
 LAST_TICK_MS = 2147483647
-CHECK_KEYS = ('equals', 'tolerance', 'min', 'max', 'until_ms', 'within_ms', 'raw')
+CHECK_KEYS = ('equals', 'tolerance', 'time_tolerance_ms', 'min', 'max', 'until_ms', 'within_ms', 'raw')
 # Failed checks that are printed; the number of the others is given.
 LISTED = 20
+
+
+@dataclass
+class Tolerances:
+    """The tolerances of the command line, for what a test case leaves open."""
+
+    # {name of a signal: physical value}
+    values: dict = field(default_factory=dict)
+    time_ms: int | None = None
+
+    def __bool__(self):
+        return bool(self.values) or self.time_ms is not None
+
+
+def parse_tolerances(texts, time_ms):
+    """Read the SIGNAL=VALUE texts and the milliseconds of the command line."""
+    values = {}
+    for text in texts or []:
+        name, separator, value = (part.strip() for part in text.partition('='))
+        check(separator and name, f'--tolerance {text}: write SIGNAL=VALUE')
+        check(name not in values, f'--tolerance gives {name} twice')
+        try:
+            values[name] = exact(float(value))
+        except ValueError:
+            raise ValueError(f'--tolerance {text}: {value or "nothing"} is not a number') from None
+        check(values[name] >= 0, f'--tolerance {text}: a tolerance must not be negative')
+    return Tolerances(values, None if time_ms is None else number(time_ms, LAST_TICK_MS))
 
 
 def is_test_case(spec):
@@ -45,6 +73,18 @@ class Check:
     # For the display: the raw value of an equality, or the physical limits.
     equals: object = None
     limits: tuple = (None, None)
+    # The physical tolerance of an equality and the ticks that the value may come early or late, each with its origin.
+    tolerance: float = 0
+    tolerance_from: str = ''
+    slack: int = 0
+    slack_from: str = ''
+    # The last tick as it was written: slack makes a check longer, a check after it may make it shorter.
+    nominal: int = 0
+
+    @property
+    def due(self):
+        """The tick from which on the value must stay, unless the run ends before."""
+        return min(self.first + self.slack, self.last)
 
     def accepts(self, value):
         return (math.isfinite(value) and (self.low is None or value >= self.low)
@@ -52,11 +92,19 @@ class Check:
 
     def failing(self, values, available):
         """The ticks that fail; the last one of the span if the value was never reached."""
-        good = [(available is None or available[tick]) and self.accepts(values[tick])
-                for tick in range(self.first, self.last + 1)]
+        def good(tick):
+            return (available is None or available[tick]) and self.accepts(values[tick])
+
         if self.reach:
-            return [] if any(good) else [self.last]
-        return [self.first + position for position, passed in enumerate(good) if not passed]
+            return [] if any(good(tick) for tick in range(self.first, self.last + 1)) else [self.last]
+        if self.slack:
+            # The value that holds at the end must have come in time and stayed since.
+            tick = self.last
+            while tick >= max(self.first - self.slack, 0) and good(tick):
+                tick -= 1
+            if tick < self.due:
+                return []
+        return [tick for tick in range(self.due, self.last + 1) if not good(tick)]
 
 
 @dataclass
@@ -206,9 +254,12 @@ class Names:
 class Reader:
     """Read the steps and collect every problem, so that one message names all of them."""
 
-    def __init__(self, fields, model, tick):
+    def __init__(self, fields, model, tick, tolerances=None):
         self.names, self.tick = Names(fields, model), tick
         self.model, self.problems, self.test = model, [], TestCase()
+        # {replay field: (physical value, its origin)} and the same for ticks; '' stands for every signal.
+        self.values, self.slacks = {}, {}
+        self.outside = tolerances or Tolerances()
 
     def attempt(self, where, action, *arguments):
         try:
@@ -224,10 +275,11 @@ class Reader:
         return time // self.tick
 
     def read(self, spec):
-        only(spec, ('description', 'requirement', 'steps', 'duration_ms'))
+        only(spec, ('description', 'requirement', 'steps', 'duration_ms', 'tolerances', 'time_tolerance_ms'))
         for name in ('description', 'requirement'):
             check(isinstance(spec.get(name, ''), str), f'{name} must be a text')
         check(isinstance(spec['steps'], list) and spec['steps'], 'steps must be a list with one step at least')
+        self.defaults(spec)
         previous, last = -1, 0
         for position, step in enumerate(spec['steps'], 1):
             start = self.attempt(f'step {position}', self.start, step, previous)
@@ -240,7 +292,8 @@ class Reader:
                 self.attempt(f'{where}, set {name}', self.set, start, name, value)
             for name, value in step.get('expect', {}).items():
                 found = self.attempt(f'{where}, expect {name}', self.expect, position, start, name, value)
-                last = max(last, found.last if found else 0)
+                if found:
+                    last = max(last, found.nominal if found.slack_from == 'command line' else found.last)
         self.test.ticks = last + 1
         if 'duration_ms' in spec:
             ticks = self.attempt('duration_ms', self.time, spec['duration_ms'], 'the duration')
@@ -248,11 +301,79 @@ class Reader:
                 self.problems.append(f'duration_ms: the last step or check is at {last * self.tick} ms, so the test '
                                      f'must last {(last + 1) * self.tick} ms at least')
             self.test.ticks = ticks or self.test.ticks
+        self.separate()
+        for item in self.test.checks:
+            # A tolerance of the command line must not change how long the run lasts.
+            item.last = min(item.last, self.test.ticks - 1)
         self.complete()
         if self.problems:
             count = len(self.problems)
             raise ValueError('\n  '.join([f'{count} problem{"s" * (count > 1)} in the test case', *self.problems]))
         return self.test
+
+    def defaults(self, spec):
+        """Read the tolerances that hold where a check gives none: the test case goes before the command line."""
+        for name, value in self.outside.values.items():
+            self.attempt(f'--tolerance {name}', self.default_value, name, value, 'command line')
+        if self.outside.time_ms is not None:
+            ticks = self.attempt('--time-tolerance-ms', self.time, self.outside.time_ms, 'the time tolerance')
+            self.slacks[''] = ticks or 0, 'command line'
+        if 'time_tolerance_ms' in spec:
+            ticks = self.attempt('time_tolerance_ms', self.time, spec['time_tolerance_ms'], 'the time tolerance')
+            self.slacks[''] = ticks or 0, 'test case'
+        given = spec.get('tolerances', {})
+        check(isinstance(given, dict), 'tolerances must be an object of signals')
+        for name, entry in given.items():
+            self.attempt(f'tolerances, {name}', self.default, name, entry)
+
+    def default(self, name, entry):
+        only(entry, ('value', 'time_ms'))
+        check(entry, 'give value, time_ms or both')
+        full = self.names.find(name, 'expect.')
+        if 'time_ms' in entry:
+            self.slacks[full] = self.time(entry['time_ms'], 'time_ms'), 'test case'
+        if 'value' in entry:
+            self.default_value(name, exact(entry['value']), 'test case')
+
+    def default_value(self, name, value, origin):
+        full = self.names.find(name, 'expect.')
+        self.not_exact(self.names.columns[self.model['expected'][full]])
+        check(value >= 0, 'a tolerance must not be negative')
+        self.values[full] = value, origin
+
+    def not_exact(self, column):
+        check(column['type'] != 'boolean', 'a boolean is compared exactly')
+        check(not self.names.quantity(column).texts, 'an enumeration is compared exactly')
+
+    def separate(self):
+        """Let every check end before the time in which the next one of its signal may already come true.
+
+        A check that reaches into a later one is meant to hold together with it, such as a limit for the whole run,
+        and stays as it is.
+        """
+        by_field = {}
+        for item in self.test.checks:
+            by_field.setdefault(item.field, []).append(item)
+        for items in by_field.values():
+            # The check of every position or later that may come true first.
+            earliest = list(items)
+            for position in range(len(items) - 2, -1, -1):
+                if earliest[position + 1].first - earliest[position + 1].slack < items[position].first - items[position].slack:
+                    earliest[position] = earliest[position + 1]
+            starts = [item.first for item in items]
+            for item in items:
+                position = bisect_right(starts, item.nominal)
+                if item.reach or position == len(items):
+                    continue
+                other = earliest[position]
+                end = other.first - other.slack - 1
+                if item.first + item.slack > end:
+                    self.problems.append(
+                        f'expect {item.field.removeprefix("expect.")}: the time tolerances of step {item.step} '
+                        f'({item.first * self.tick} ms, {item.slack * self.tick} ms) and step {other.step} '
+                        f'({other.first * self.tick} ms, {other.slack * self.tick} ms) overlap; '
+                        'make one of them smaller')
+                item.last = min(item.last, end)
 
     def start(self, step, previous):
         only(step, ('time_ms', 'set', 'expect', 'comment'), ('time_ms',))
@@ -287,24 +408,38 @@ class Reader:
         check('tolerance' not in spec or 'equals' in spec, 'tolerance belongs to equals')
         check(not {'until_ms', 'within_ms'} <= spec.keys(), 'give either until_ms or within_ms')
         last, reach = start, 'within_ms' in spec
+        check(not reach or 'time_tolerance_ms' not in spec, 'within_ms already gives the time that the value may take')
         if reach:
             last = start + self.time(spec['within_ms'], 'within_ms')
         elif 'until_ms' in spec:
             last = self.time(spec['until_ms'], 'until_ms')
             check(last >= start, 'until_ms is before the step')
+        slack, slack_from = 0, ''
+        if 'time_tolerance_ms' in spec:
+            slack, slack_from = self.time(spec['time_tolerance_ms'], 'time_tolerance_ms'), 'step'
+        elif not reach:
+            slack, slack_from = self.slacks.get(full) or self.slacks.get('', (0, ''))
+        nominal, tolerance, tolerance_from = last, 0, ''
         equals, limits = None, (None, None)
         if 'equals' in spec:
-            wanted, tolerance = spec['equals'], exact(spec.get('tolerance', 0))
+            wanted = spec['equals']
+            if 'tolerance' in spec:
+                tolerance, tolerance_from = exact(spec['tolerance']), 'step'
+            elif full in self.values and not isinstance(wanted, (bool, str)):
+                tolerance, tolerance_from = self.values[full]
+                check(not tolerance or not spec.get('raw'),
+                      f'the tolerance of the {tolerance_from} is physical; give a raw one in this check')
             check(tolerance >= 0, 'tolerance must not be negative')
             if tolerance:
                 check(not isinstance(wanted, (bool, str)), 'a tolerance needs a number')
+                self.not_exact(column)
                 middle = exact(wanted)
                 low, high = (self.between(quantity, middle - tolerance, middle + tolerance))
                 # Only drawn, so the nearest raw value will do.
                 raw = quantity.to_raw(wanted)
                 equals = float32_number(float(raw)) if quantity.type == 'float32' else \
                     min(max(round(raw), INTEGER_RANGES[quantity.type][0]), INTEGER_RANGES[quantity.type][1])
-                text = f'{decimal(middle)} with a tolerance of {decimal(tolerance)}'
+                text = f'{decimal(middle)} +/- {decimal(tolerance)}'
             else:
                 low = high = equals = quantity.single(wanted)
                 text = quantity.show(equals)
@@ -323,7 +458,13 @@ class Reader:
             limits = tuple(None if value is None else float(value) for value in limits)
         if spec.get('raw'):
             text += ' (raw)'
-        result = Check(full, index, column, position, start, last, reach, low, high, text, quantity, equals, limits)
+            shown = self.names.quantity(column)
+            if isinstance(shown.scaling, (list, tuple)):
+                tolerance *= abs(shown.factors()[1] / shown.factors()[2])
+        if slack:
+            text += f', time +/- {slack * self.tick} ms'
+        result = Check(full, index, column, position, start, max(last, start + slack), reach, low, high, text, quantity,
+                       equals, limits, float(tolerance), tolerance_from, slack, slack_from, nominal)
         self.test.checks.append(result)
         return result
 
@@ -353,7 +494,28 @@ class Reader:
                 self.problems.append(f'{name.removeprefix("set.")} needs a value at 0 ms')
 
 
-def write_test_dataset(spec, dataset, fields, model, tick, hashes):
+def tolerance_notes(checks, tick_ms):
+    """Name every tolerance that was used and where it came from: a wide one turns a FAIL into a PASS."""
+    used = {}
+    for item in checks:
+        for kind, amount, origin in (('value', item.tolerance, item.tolerance_from),
+                                     ('time', item.slack * tick_ms, item.slack_from)):
+            if amount:
+                text = f'{kind} +/- {decimal(amount)}' + (' ms' if kind == 'time' else '')
+                used.setdefault(item.field, {}).setdefault((text, origin), []).append(str(item.step))
+    notes = []
+    for name, found in used.items():
+        parts = []
+        for (text, origin), steps in found.items():
+            if origin == 'step':
+                more = f' and {len(steps) - 5} more' if len(steps) > 5 else ''
+                origin = f'step{"s" * (len(steps) > 1)} {", ".join(steps[:5])}{more}'
+            parts.append(f'{text} ({origin})')
+        notes.append(f'tolerance of {name.removeprefix("expect.")}: {"; ".join(parts)}')
+    return notes
+
+
+def write_test_dataset(spec, dataset, fields, model, tick, hashes, tolerances=None):
     """Write the inputs of one test case as a replay dataset and return what the run has to know about it."""
     from sil_logs import write_rows
     from sil_scenarios import ScenarioData
@@ -361,7 +523,7 @@ def write_test_dataset(spec, dataset, fields, model, tick, hashes):
     check(model is not None, 'A test case needs a composition project')
     check(model.get('test_cases'), 'This work directory was generated by an older version that cannot run test cases; '
                                    'regenerate it')
-    reader = Reader(fields, model, tick)
+    reader = Reader(fields, model, tick, tolerances)
     test = reader.read(spec)
     columns, changes, notes = {}, {}, []
     # Columns follow the order of the composition, so that equal inputs give equal datasets.
@@ -377,6 +539,7 @@ def write_test_dataset(spec, dataset, fields, model, tick, hashes):
                          f'{first[0] * tick} ms')
         for start, raw in test.inputs[name]:
             changes.setdefault(start, {})[len(columns) - 1] = raw
+    notes += tolerance_notes(test.checks, tick)
     write_rows(dataset, fields, columns, changes, test.ticks)
     return ScenarioData(list(columns), test.ticks, expected=False, notes=notes, hashes=hashes, checks=test.checks)
 
@@ -409,6 +572,8 @@ def judge(checks, rows, ticks, columns, tick_ms):
         line = f'FAIL {tick * tick_ms} ms {name} {value}, expected {item.text}'
         if item.reach:
             line += f' within {(item.last - item.first) * tick_ms} ms, never reached'
+        elif item.slack and item.due < item.first + item.slack and item.due == item.last:
+            line += f'; the run ends at {item.last * tick_ms} ms, before the time tolerance does'
         elif len(bad) > 1:
             line += f'; {len(bad)} ticks fail up to {bad[-1] * tick_ms} ms'
         lines.append(f'{line} (step {item.step})')

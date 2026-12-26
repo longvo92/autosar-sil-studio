@@ -769,8 +769,36 @@ class TestViews(WindowCase):
         self.assertEqual([tick for tick, value in enumerate(run.expected(column)) if value == value], [10, 52, 70])
         self.assertEqual(run.limits(column, False)[1][20], 700)
         lane, = window.scope.lanes
-        self.assertEqual([role for role, *_ in lane.curves], ['expected', 'high', 'actual'])
-        self.assertIn('triangles: limits', lane.legend_text)
+        self.assertEqual([role for role, *_ in lane.curves],
+                         ['expected', 'band', 'band', 'high', 'actual'])
+        for part in ('triangles: limits', 'thin: tolerance', 'blue: time tolerance'):
+            self.assertIn(part, lane.legend_text)
+        # The tolerance stands beside the expected value, in the units that are shown.
+        window.follow('signal:PP_Control_SpeedLimit')
+        window.scope.set_cursor(70)
+        self.assertIn('expected 80 \u00b1 0.1', window.inspector.details.text())
+        self.assertEqual(run.with_tolerance(column, 70, '800', False), '800 \u00b1 1')
+        self.assertEqual(run.with_tolerance(column, 52, '0'), '0, within 20 ms')
+        self.assertEqual(run.time_windows(column), [(500, 520)])
+        low, high = run.bands(column)
+        self.assertAlmostEqual(low[70], 79.9)
+        self.assertAlmostEqual(high[70], 80.1)
+
+        # The settings of a run give what the test case leaves open; other scenarios do not get them.
+        window.run_settings.tolerances = ['PP_Control_SpeedLimit=30']
+        window.run_settings.time_tolerance_ms = '20'
+        spec['steps'][0]['set']['RP_Vehicle_Gear'] = 1
+        spec['steps'][1]['expect']['PP_Control_SpeedLimit'] = 45
+        spec['steps'][2]['expect']['PP_Control_SpeedLimit']['max'] = 80
+        (folder / 'wide.json').write_text(json.dumps(spec), encoding='utf-8')
+        window.fill_scenarios()
+        self.run_scenario(window, 'wide.json')
+        self.assert_state(window, 'PASS')
+        window.follow('signal:PP_Control_SpeedLimit')
+        window.scope.set_cursor(10)
+        self.assertIn('expected 45 \u00b1 30, \u00b1 20 ms', window.inspector.details.text())
+        self.assertTrue(any('30 (command line)' in line for line in window.run_data.assumptions))
+        window.run_settings.tolerances, window.run_settings.time_tolerance_ms = [], ''
 
         self.run_scenario(window, 'broken.json')
         self.assert_state(window, 'ERROR')
@@ -3062,9 +3090,19 @@ class TestDialogs(WindowCase):
         window.add_scenario(dialog.created)
         self.assertEqual(window.scenario(), dialog.created)
 
-        settings = RunSettingsDialog(RunSettings('10', 'p.json', ['/DA=1', '/DB=2']), window).settings()
+        settings = RunSettingsDialog(RunSettings('10', 'p.json', ['/DA=1', '/DB=2'], ['A=1'], '20'), window).settings()
         self.assertEqual(settings.arguments(),
-                         ['--warmup-ms', '10', '--policy', 'p.json', '--cflag=/DA=1', '--cflag=/DB=2'])
+                         ['--warmup-ms', '10', '--policy', 'p.json', '--cflag=/DA=1', '--cflag=/DB=2',
+                          '--tolerance=A=1', '--time-tolerance-ms', '20'])
+        # A line that the engine cannot read keeps the dialog open.
+        dialog = RunSettingsDialog(RunSettings(tolerances=['Speed 0.5']), window)
+        dialog.message = lambda text: self.messages.append(text)
+        dialog._accept()
+        self.assertIn('write SIGNAL=VALUE', self.messages.pop())
+        self.assertEqual(dialog.result(), 0)
+        dialog.tolerances.setPlainText('Speed=0.5')
+        dialog._accept()
+        self.assertEqual(dialog.result(), 1)
         self.assertTrue(HelpDialog(window).windowTitle())
 
 

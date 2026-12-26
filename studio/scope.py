@@ -479,10 +479,11 @@ class Scope(QWidget):
                 value = sample.physical if self.physical else sample.raw
             text = f'{column.label}: ' + ('no value' if value is None else enum_text(column, value) + unit)
             if sample.expected is not None:
-                text += f', expected {enum_text(column, converted(column, sample.expected, self.physical))}{unit}'
+                wanted = enum_text(column, converted(column, sample.expected, self.physical))
+                text += f', expected {run.with_tolerance(column, tick, wanted, self.physical, unit)}'
             limits = run.limit_text(column, tick, self.physical)
             if limits:
-                text += f', expected {limits}{unit}'
+                text += f', expected {run.with_tolerance(column, tick, limits, self.physical, unit, limits=True)}'
             lines.append(text)
         return '\n'.join(lines)
 
@@ -697,6 +698,12 @@ class Scope(QWidget):
             return None if found is None or np.isnan(found[side]).all() else found[side]
         return source
 
+    def _band(self, side):
+        def source(column, physical):
+            found = self.run_data.bands(column, physical)
+            return None if found is None else found[side]
+        return source
+
     def _fill(self, lane):
         """Create the items of one lane; update_curves gives them their points."""
         run, plot = self.run_data, lane.plot
@@ -712,12 +719,17 @@ class Scope(QWidget):
             shade = Spans(QBrush(color))
             shade.set_spans(spans(np.unique(np.concatenate(ticks))) * run.tick_ms)
             items.append((shade, -25))
+        # When an expected value may come true.
+        windows = Spans(QBrush(QColor(60, 110, 190, 38)))
+        windows.set_spans(sorted(span for column in lane.columns for span in run.time_windows(column)))
+        items.append((windows, -28))
         # A single NaN or infinity is a gap that no pixel of a long run shows.
         invalid = [run.invalid_ticks(column) for column in lane.columns]
         bad = Spans(QBrush(QColor(170, 0, 150, 230)), strip=8)
         bad.set_spans(spans(np.unique(np.concatenate(invalid))) * run.tick_ms)
         items.append((bad, -15))
-        lane.shades = {'warmup': warmup, 'held': strip, CHANGE: items[2][0], MISMATCH: items[3][0], 'invalid': bad}
+        lane.shades = {'warmup': warmup, 'held': strip, CHANGE: items[2][0], MISMATCH: items[3][0], 'invalid': bad,
+                       'window': windows}
         for item, z in items:
             item.setZValue(z)
             plot.addItem(item, ignoreBounds=True)
@@ -735,6 +747,8 @@ class Scope(QWidget):
                       ('baseline', run.baseline, pg.mkPen(light('#222222', 190), width=1,
                                                           style=Qt.PenStyle.DashLine),
                        pg.mkPen(light('#222222', 150), width=1, style=Qt.PenStyle.DotLine), 4),
+                      ('band', self._band(0), pg.mkPen(light(color, 120), width=1), pg.mkPen(light(color, 90), width=1), 2),
+                      ('band', self._band(1), pg.mkPen(light(color, 120), width=1), pg.mkPen(light(color, 90), width=1), 2),
                       ('low', self._limit(0), pg.mkPen(light(color, 150), width=1), pg.mkPen(light(color, 110), width=1),
                        2),
                       ('high', self._limit(1), pg.mkPen(light(color, 150), width=1),
@@ -750,7 +764,7 @@ class Scope(QWidget):
                 plot.addItem(curve, ignoreBounds=True)
                 lane.curves.append((role, column, data, curve))
                 if np.isnan(data).any():
-                    symbol, size, color_ = {'expected': ('o', 9, light(color, 90)), 'baseline': ('x', 8, '#333333'),
+                    symbol, size, color_ = {'expected': ('o', 9, light(color, 90)), 'band': ('o', 4, light(color, 120)), 'baseline': ('x', 8, '#333333'),
                                             'low': ('t1', 9, light(color, 150)), 'high': ('t', 9, light(color, 150)),
                                             'actual': ('o', 4, column_color)}[role]
                     dots = pg.ScatterPlotItem(symbol=symbol, size=size, pen=pg.mkPen(color_), brush=pg.mkBrush(color_),
@@ -774,6 +788,10 @@ class Scope(QWidget):
         roles = {role for role, *_ in lane.curves}
         keys = [text for role, text in (('expected', 'thick: expected'), ('baseline', 'dashed: baseline'))
                 if role in roles]
+        if 'band' in roles:
+            keys.append('thin: tolerance')
+        if any(run.time_windows(column) for column in lane.columns):
+            keys.append('blue: time tolerance')
         if roles & {'low', 'high'}:
             keys.append('triangles: limits')
         if lane.scatters:

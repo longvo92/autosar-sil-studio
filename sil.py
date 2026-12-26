@@ -101,6 +101,8 @@ def run_in_workspace(args, work, report):
         else:
             check(coverage_dir is None, 'Regenerate with --coverage before collecting coverage')
         warmup = None if args.warmup_ms is None else number(args.warmup_ms, 2147483647)
+        from sil_testcase import parse_tolerances
+        tolerances = parse_tolerances(args.tolerance, args.time_tolerance_ms)
         outdated = state.get('runtime', 1) < 2
         results = None
         if args.save_result:
@@ -120,7 +122,10 @@ def run_in_workspace(args, work, report):
         with tempfile.TemporaryDirectory(prefix='replay-', dir=work) as folder:
             replay_dir = Path(folder).resolve()
             datasets = prepare_replay(scenarios, replay_dir, replay_fields(state), state['tick'],
-                                      model=state.get('model'), outdated=outdated, require_expected=False)
+                                      model=state.get('model'), outdated=outdated, require_expected=False,
+                                      tolerances=tolerances)
+            check(not tolerances or any(data.checks is not None for data in datasets),
+                  '--tolerance and --time-tolerance-ms apply to test cases; a CSV scenario takes --policy')
             if warmup is not None:
                 timed = [data for data in datasets if not data.log and data.checks is None]
                 check(timed, '--warmup-ms applies to CSV scenarios; a log scenario takes warmup_ms, and a test case '
@@ -184,6 +189,11 @@ def main():
     parser.add_argument('--policy', type=Path, help='JSON comparison policies for expected fields (default: exact)')
     parser.add_argument('--junit', type=Path, help='Write a JUnit XML regression report')
     parser.add_argument('--warmup-ms', metavar='N', help='Do not judge the ticks before N ms of CSV scenarios')
+    parser.add_argument('--tolerance', metavar='SIGNAL=VALUE', action='append',
+                        help='Physical tolerance of a signal in test cases that give none; repeat for more signals')
+    parser.add_argument('--time-tolerance-ms', metavar='N',
+                        help='How early or late an expected value of a test case may come if the test case does not say; '
+                             'it must then hold until the end of that time')
     parser.add_argument('--baseline', type=Path, metavar='DIR',
                         help='Compare each scenario with DIR/NAME.silbase of an earlier run')
     parser.add_argument('--save-baseline', type=Path, metavar='DIR',
@@ -247,7 +257,7 @@ def main():
         check(not args.check_log.exists(), f'The report {args.check_log} exists already and is never replaced')
     if args.export_manifest:
         replay_options = (args.scenario, args.batch, args.junit, args.quiet, args.warmup_ms is not None,
-                          args.baseline, args.save_baseline, args.save_result)
+                          args.tolerance, args.time_tolerance_ms is not None, args.baseline, args.save_baseline, args.save_result)
         if args.stage != 'all' or args.check_prototypes or any(replay_options):
             parser.error('--export-manifest is independent of generation, build and replay stages')
         path = (args.project or DEFAULT_PROJECT).resolve()
@@ -271,8 +281,8 @@ def main():
             parser.error('--debug needs --work-dir, which keeps the program for the debugger')
     if args.stage != 'all' and args.work_dir is None:
         parser.error('--work-dir is required for individual stages')
-    replay_options = (args.scenario, args.batch, args.junit, args.quiet, args.warmup_ms is not None, args.baseline,
-                      args.save_baseline, args.save_result)
+    replay_options = (args.scenario, args.batch, args.junit, args.quiet, args.warmup_ms is not None, args.tolerance,
+                      args.time_tolerance_ms is not None, args.baseline, args.save_baseline, args.save_result)
     if args.stage in ('generate', 'build') and any(replay_options):
         parser.error('Scenarios, quiet output and JUnit reporting belong to the replay stage')
     if args.check_prototypes and args.stage in ('generate', 'replay'):

@@ -99,6 +99,10 @@ def check_metadata(metadata, entries):
 
     for item in metadata['expected']:
         series(item['data'], item['column'])
+        for entry in item.get('checks', ()):
+            if not 0 <= entry['first'] <= entry['last'] < ticks or min(entry['tolerance'], entry['slack']) < 0 \
+                    or not isinstance(entry.get('equals', 0), (int, float, type(None))):
+                raise ValueError('invalid check of a test case')
         # What only a test case has: the ticks with an expected value, and the physical limits of every tick.
         if 'judged' in item:
             tick_list(item['judged'])
@@ -303,7 +307,11 @@ class ResultWriter:
                     'high': f'high/{number}'}
             entries.update({keys['data']: pack(values, column['type']), keys['judged']: pack(sorted(judged), 'uint32'),
                             keys['low']: pack(low, 'float64'), keys['high']: pack(high, 'float64')})
-            expected.append({'column': checks[0][0].index, 'field': name, 'tolerance': 0, **keys})
+            expected.append({'column': checks[0][0].index, 'field': name, 'tolerance': 0, **keys,
+                             # Ticks and slack in ticks, the tolerance is physical; reach marks a check of within_ms.
+                             # equals is the raw value, None for a check of limits.
+                             'checks': [{'first': item.first, 'last': item.last, 'reach': item.reach, 'equals': item.equals,
+                                         'tolerance': item.tolerance, 'slack': item.slack} for item, _ in checks]})
             failed = sorted({tick for _, found in checks for tick in found})
             if failed:
                 entries[f'mismatch/{number}'] = pack(failed, 'uint32')

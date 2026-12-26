@@ -61,6 +61,8 @@ A test case sets inputs in steps and says what the outputs must be, in physical 
   {"time_ms": 500, "set": {"Plug": true}, "expect": {"SpeedLimit": {"equals": 0, "within_ms": 20}}}]}
 ```
 
+`"tolerance": 0.5` and `"time_tolerance_ms": 20` beside `equals` let the value be a little off, early or late. `--tolerance SpeedLimit=0.5` and `--time-tolerance-ms 20` do so for checks that say nothing; the report names every tolerance that was used.
+
 A log scenario is a JSON file next to the log:
 
 ```json

@@ -1,6 +1,6 @@
 """What the window needs around the command line, without Qt: folders, arguments, scenarios and messages."""
 import csv
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import math
@@ -90,6 +90,9 @@ class RunSettings:
     warmup_ms: str = ''
     policy: str = ''
     cflags: list = field(default_factory=list)
+    # For test cases that give none: SIGNAL=VALUE texts, and milliseconds.
+    tolerances: list = field(default_factory=list)
+    time_tolerance_ms: str = ''
 
     def arguments(self):
         result = []
@@ -98,6 +101,9 @@ class RunSettings:
         if self.policy:
             result += ['--policy', self.policy]
         result += [f'--cflag={flag}' for flag in self.cflags]
+        result += [f'--tolerance={text}' for text in self.tolerances]
+        if self.time_tolerance_ms:
+            result += ['--time-tolerance-ms', self.time_tolerance_ms]
         return result
 
 
@@ -114,10 +120,12 @@ def run_arguments(project, scenario, result, settings, *, baseline=None, save_ba
     folder = project_folder(project)
     if not takes_warmup(Path(scenario)):
         # The command line rejects the option.
-        settings = RunSettings('', settings.policy, settings.cflags)
+        settings = replace(settings, warmup_ms='')
+    if not takes_tolerances(Path(scenario)):
+        settings = replace(settings, tolerances=[], time_tolerance_ms='')
     if settings.policy and not Path(settings.policy).is_absolute():
         # A relative path means the project folder, not wherever the application was started.
-        settings = RunSettings(settings.warmup_ms, str(Path(project).parent / settings.policy), settings.cflags)
+        settings = replace(settings, policy=str(Path(project).parent / settings.policy))
     arguments = [project, '--work-dir', folder / 'w', '--cache-dir', folder / 'c', '--scenario', scenario,
                  '--save-result', result, '--quiet', *settings.arguments()]
     if baseline:
@@ -252,6 +260,17 @@ def takes_warmup(path):
     except (OSError, ValueError):
         return True
     return not (isinstance(data, dict) and ('log' in data or 'steps' in data))
+
+
+def takes_tolerances(path):
+    """Whether the scenario is a test case, which the tolerances of the run settings are for."""
+    if path.suffix.lower() != '.json':
+        return False
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and 'steps' in data
 
 
 def is_scenario(path):
@@ -571,7 +590,7 @@ def replace_file(path, write):
         temporary.unlink(missing_ok=True)
 
 
-def settings_summary(settings, log_scenario=False):
+def settings_summary(settings, log_scenario=False, test_case=True):
     """The run settings that change what is built or judged, in words; empty while all are at their defaults."""
     parts = []
     # A log scenario takes its warm-up from its own file.
@@ -581,6 +600,10 @@ def settings_summary(settings, log_scenario=False):
         parts.append(f'{len(settings.cflags)} compiler argument{"" if len(settings.cflags) == 1 else "s"}')
     if settings.policy:
         parts.append(f'policy {Path(settings.policy).name}')
+    if settings.tolerances and test_case:
+        parts.append(f'tolerance of {len(settings.tolerances)} signal{"" if len(settings.tolerances) == 1 else "s"}')
+    if settings.time_tolerance_ms and test_case:
+        parts.append(f'time tolerance {settings.time_tolerance_ms} ms')
     return ', '.join(parts)
 
 

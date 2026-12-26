@@ -284,6 +284,47 @@ class TestModel(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_NUMPY, 'Optional numpy is unavailable')
+class TestTolerances(unittest.TestCase):
+    """What the display says is accepted is what the verdict accepts, also where several checks hold in one tick."""
+
+    def shown(self, *checks, limits=None, scaling=None):
+        """The words and the band of the last of ten ticks."""
+        import numpy as np
+        from studio.model import Column, Run, physical_values
+
+        run = Run.__new__(Run)
+        run.ticks, run.tick_ms, run._cache = 10, 10, {}
+        column = Column(0, 'signal:X', 'signal', 'X', 'output', 'uint16', scaling)
+        full = {'first': 9, 'last': 9, 'reach': False, 'tolerance': 0, 'slack': 0, 'equals': None}
+        run._expected = {0: {'checks': [{**full, **item} for item in checks]}}
+        wanted = [item['equals'] for item in checks if item.get('equals') is not None][-1]
+        run.expected = lambda column, physical=True: np.full(
+            10, physical_values(column.scaling, wanted) if physical else wanted, dtype=float)
+        run.limits = lambda column, physical=True: None if limits is None else tuple(
+            np.full(10, value, dtype=float) for value in limits)
+        bands = run.bands(column)
+        return run.with_tolerance(column, 9, 'X'), run.with_tolerance(column, 9, 'X', limits=True), \
+            None if bands is None else (bands[0][9], bands[1][9])
+
+    def test_a_limit_gets_no_tolerance_and_cuts_the_band(self):
+        self.assertEqual(self.shown({'equals': 10, 'tolerance': 0.5}, {'first': 0, 'slack': 2},
+                                    limits=(float('nan'), 10)),
+                         ('X (9.5 to 10)', 'X, \u00b1 20 ms', (9.5, 10)))
+
+    def test_the_narrowest_of_two_checks_counts(self):
+        wide = {'first': 0, 'equals': 10, 'tolerance': 5}
+        self.assertEqual(self.shown(wide, {'equals': 10, 'tolerance': 1}), ('X \u00b1 1', 'X', (9, 11)))
+        self.assertEqual(self.shown(wide, {'equals': 14, 'tolerance': 3}), ('X (11 to 15)', 'X', (11, 15)))
+        self.assertEqual(self.shown(wide, {'equals': 10}), ('X', 'X', (10, 10)))
+        self.assertEqual(self.shown(wide, {'equals': 30, 'tolerance': 1})[0], 'X (no value meets all checks)')
+        self.assertEqual(self.shown({'equals': 10})[2], None)
+
+    def test_the_band_of_a_falling_scaling(self):
+        text, _, band = self.shown({'equals': 40, 'tolerance': 1}, scaling=['100', '-0.5', '1'])
+        self.assertEqual((text, band), ('X \u00b1 1', (79, 81)))
+
+
+@unittest.skipUnless(HAVE_NUMPY, 'Optional numpy is unavailable')
 class TestDrawing(unittest.TestCase):
     def test_short_ranges_are_drawn_step_by_step(self):
         import numpy as np
