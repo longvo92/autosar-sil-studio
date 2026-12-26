@@ -1,0 +1,81 @@
+"""Every action of the window by its name, for a person who does not know in which menu it is (Ctrl+K)."""
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QDialog, QHeaderView, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+
+ROWS = 14
+
+
+class Commands(QDialog):
+    """A field and the actions that hold its words; Enter runs the marked one."""
+
+    def __init__(self, actions, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup)
+        self.actions_shown = actions
+        self.field = QLineEdit()
+        self.field.setPlaceholderText('Type a part of a command')
+        self.field.setClearButtonEnabled(True)
+        self.list = QTreeWidget()
+        self.list.setColumnCount(2)
+        self.list.setHeaderHidden(True)
+        self.list.setRootIsDecorated(False)
+        self.list.setUniformRowHeights(True)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.header().setStretchLastSection(False)
+        self.list.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.list.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.addWidget(self.field)
+        layout.addWidget(self.list)
+        for action in actions:
+            text = action.text().replace('&', '')
+            item = QTreeWidgetItem(self.list, [text, action.shortcut().toString(
+                QKeySequence.SequenceFormat.NativeText)])
+            item.setIcon(0, action.icon())
+            item.setToolTip(0, action.toolTip())
+            # One that cannot run now stays in the list, where its tooltip says why.
+            item.setDisabled(not action.isEnabled())
+            item.setData(0, Qt.ItemDataRole.UserRole, f'{text} {action.toolTip()}'.casefold())
+        self.field.textChanged.connect(lambda _: self.filter())
+        self.field.returnPressed.connect(self.run)
+        self.field.installEventFilter(self)
+        self.list.itemClicked.connect(lambda item, _: self.run(item))
+        self.filter()
+        self.resize(560, 60 + ROWS * max(self.list.sizeHintForRow(0), 18))
+
+    def _items(self):
+        return [self.list.topLevelItem(row) for row in range(self.list.topLevelItemCount())]
+
+    def names(self):
+        """The commands that are shown now."""
+        return [item.text(0) for item in self._items() if not item.isHidden()]
+
+    def filter(self):
+        words = self.field.text().casefold().split()
+        for item in self._items():
+            item.setHidden(not all(word in item.data(0, Qt.ItemDataRole.UserRole) for word in words))
+        # A hit in the name counts more than one in the description.
+        ready = [item for item in self._items() if not item.isHidden() and not item.isDisabled()]
+        named = [item for item in ready if all(word in item.text(0).casefold() for word in words)]
+        self.list.setCurrentItem(next(iter(named or ready), None))
+
+    def step(self, delta):
+        ready = [item for item in self._items() if not item.isHidden() and not item.isDisabled()]
+        if ready:
+            current = self.list.currentItem()
+            self.list.setCurrentItem(ready[(ready.index(current) + delta) % len(ready) if current in ready else 0])
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            self.step(-1 if event.key() == Qt.Key.Key_Up else 1)
+            return True
+        return super().eventFilter(watched, event)
+
+    def run(self, item=None):
+        item = item or self.list.currentItem()
+        if item is None or item.isDisabled():
+            return
+        action = self.actions_shown[self.list.indexOfTopLevelItem(item)]
+        self.close()
+        action.trigger()

@@ -306,7 +306,7 @@ class TestVerdicts(WindowCase):
         # The name of the scenario has its own room in the bar.
         name, sentence = window.verdict.scenario, window.verdict.sentence
         self.assertGreaterEqual(name.width(), name.fontMetrics().horizontalAdvance('wrong.csv'))
-        self.assertLess(name.geometry().right(), sentence.geometry().left())
+        self.assertLess(name.geometry().bottom(), sentence.geometry().top() + 1)
         self.assertEqual(window.verdict.sentence.full,
                          'At 250 ms Out_Value is 2.6, expected 99.9; written by ctrl.')
         self.assertEqual(window.mismatches.table.rowCount(), 1)
@@ -749,7 +749,7 @@ class TestViews(WindowCase):
         (folder / 'broken.json').write_text(json.dumps(spec), encoding='utf-8')
         window = self.window()
         self.assertTrue(window.open_project(folder / 'project.json'))
-        offered = [window.scenarios.itemText(index) for index in range(window.scenarios.count())]
+        offered = [path.name for path in window.scenario_paths]
         self.assertIn('plug.json', offered)
         # The warm-up of CSV scenarios is no reason to refuse a test case.
         window.run_settings.warmup_ms = '100'
@@ -1143,21 +1143,20 @@ class TestScreens(WindowCase):
     def test_scenario_list_and_menus_reach_every_action(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
-        from studio.mainwindow import CHOICE_ROLE
 
         project = write_project(self.root / 'menus')
         window = self.window()
         window.open_project(project)
-        combo = window.scenarios
-        choices = {combo.itemData(row, CHOICE_ROLE): row for row in range(combo.count())
-                   if combo.itemData(row, CHOICE_ROLE)}
+        added = window.suite.panel.menus['Add'].menu().actions()
+        self.assertEqual([action for action in added if not action.isSeparator()],
+                         [window.act_test, window.act_log, window.act_browse, window.act_suite_open])
         asked = []
         window.ask_file = lambda title, *_: asked.append(title) or ''
-        combo.activated.emit(choices['browse'])
+        window.act_browse.trigger()
         with patch.object(window, 'new_log_scenario', lambda *_: asked.append('log')):
-            combo.activated.emit(choices['log'])
+            window.act_log.trigger()
         with patch.object(window, 'new_test_case', lambda *_: asked.append('test')):
-            combo.activated.emit(choices['test'])
+            window.act_test.trigger()
         self.assertEqual(asked, ['Choose a scenario', 'log', 'test'])
         self.assertEqual(window.scenario().name, 'good.csv')
 
@@ -1171,7 +1170,7 @@ class TestScreens(WindowCase):
         self.assertIn(window.act_new, actions)
         # The shortcuts of all actions still belong to the window.
         keys = {action.shortcut().toString() for action in window.actions()}
-        self.assertLessEqual({'Ctrl+O', 'Ctrl+N', 'Ctrl+L', 'F5', 'Shift+F5', 'F9', 'F4', 'Ctrl+B', 'Ctrl+M',
+        self.assertLessEqual({'Ctrl+K', 'Ctrl+O', 'Ctrl+N', 'Ctrl+L', 'F5', 'Shift+F5', 'F9', 'F4', 'Ctrl+B', 'Ctrl+M',
                               'Ctrl+E', 'Ctrl+Shift+E', 'Ctrl+,', 'F1'}, keys)
         window.activateWindow()
         window.ready.button.setFocus()
@@ -1181,71 +1180,86 @@ class TestScreens(WindowCase):
         wait(window.run_finished, 60)
         self.assert_state(window, 'STOPPED')
 
-    def test_wheel_and_keys_never_open_a_dialog_of_the_scenario_box(self):
-        from PySide6.QtCore import QPoint, QPointF, Qt
-        from PySide6.QtGui import QWheelEvent
+    def test_the_list_of_scenarios_is_always_there_and_keeps_their_results(self):
+        from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
-        from PySide6.QtWidgets import QApplication
-        from studio.mainwindow import CHOICE_ROLE
 
-        project = write_project(self.root / 'box')
         window = self.window()
-        window.open_project(project)
+        self.assertFalse(window.suite_dock.isVisible())
+        window.open_project(write_project(self.root / 'list'))
+        settle()
+        self.assertTrue(window.suite_dock.isVisible())
+        panel = window.suite.panel
+
+        def rows():
+            return {item.text(0): item.text(1) for item in panel.items.values()}
+
+        def stopped():
+            wait_until(lambda: not panel.timer.isActive(), 10)
+            settle()
+            return window.scenario().name, panel.tree.currentItem().text(0)
+
+        self.assertEqual(rows(), {'good.csv': '', 'open.csv': '', 'wrong.csv': ''})
+        self.assertEqual(stopped(), ('good.csv', 'good.csv'))
+        # The keys go through the list and stop at its ends.
+        panel.tree.setFocus()
+        for key, name in ((Qt.Key.Key_Down, 'open.csv'), (Qt.Key.Key_Down, 'wrong.csv'), (Qt.Key.Key_Down, 'wrong.csv'),
+                          (Qt.Key.Key_Home, 'good.csv'), (Qt.Key.Key_End, 'wrong.csv')):
+            QTest.keyClick(panel.tree, key)
+            self.assertEqual(stopped(), (name, name), key)
+        self.run_scenario(window)
+        self.assert_state(window, 'FAIL')
+        self.run_scenario(window, 'good.csv')
+        self.assert_state(window, 'PASS')
+        self.assertEqual(rows(), {'good.csv': 'PASS', 'open.csv': '', 'wrong.csv': 'FAIL'})
+        # An earlier result is a click away, and one without a result does not look like the shown one.
+        wrong = panel.items[str(window.project.parent / 'wrong.csv')]
+        panel.tree.setCurrentItem(wrong)
+        self.assertEqual(stopped(), ('wrong.csv', 'wrong.csv'))
+        self.assert_state(window, 'FAIL')
+        self.assertEqual(window.outdated, [])
+        panel.tree.setCurrentItem(panel.items[str(window.project.parent / 'open.csv')])
+        stopped()
+        self.assert_state(window, 'OUTDATED')
+        # A result that no longer fits its files says so in the list.
+        source = window.project.parent / 'ctrl.c'
+        source.write_text(source.read_text(encoding='utf-8') + '\n', encoding='utf-8')
+        window.suite.check()
+        self.assertEqual(rows(), {'good.csv': 'PASS (outdated)', 'open.csv': '', 'wrong.csv': 'FAIL (outdated)'})
+        # Another project starts with a list of its own.
+        window.open_project(write_project(self.root / 'list too'))
+        self.assertEqual(set(rows().values()), {''})
+        self.assertEqual(self.messages, [])
+
+    def test_commands_by_name(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        window = self.window()
+        dialog = window.show_commands()
+        self.assertEqual(len(dialog.names()), len(window.commands()))
+        dialog.field.setText('run')
+        # Without a project nothing can run; the list says why instead of hiding it.
+        self.assertIn('Run', dialog.names())
+        run = next(item for item in dialog._items() if item.text(0) == 'Run')
+        self.assertTrue(run.isDisabled())
+        self.assertIn('open a project first', run.toolTip(0))
+        dialog.close()
+        window.open_project(write_project(self.root / 'commands'))
         opened = []
-        window.new_log_scenario = lambda *_: opened.append('log')
-        window.browse_scenario = lambda *_: opened.append('browse')
-        combo = window.scenarios
-        rows = {combo.itemData(row, CHOICE_ROLE): row for row in range(combo.count())
-                if combo.itemData(row, CHOICE_ROLE)}
-
-        def turn(notches):
-            center = QPointF(combo.rect().center())
-            QApplication.sendEvent(combo, QWheelEvent(
-                center, QPointF(combo.mapToGlobal(combo.rect().center())), QPoint(), QPoint(0, 120 * notches),
-                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
-            settle()
-
-        def shown():
-            self.assertIsNone(combo.currentData(CHOICE_ROLE))
-            self.assertEqual(opened, [])
-            return combo.currentText()
-
-        # The wheel and the keys go through the scenarios and stop at the last one.
-        turn(-1)
-        self.assertEqual(shown(), 'open.csv')
-        for _ in range(8):
-            turn(-1)
-        self.assertEqual(shown(), 'wrong.csv')
-        self.assertEqual(window.scenario().name, 'wrong.csv')
-        turn(5)
-        self.assertEqual(shown(), 'good.csv')
-        combo.setFocus()
-        for key, name in ((Qt.Key.Key_Down, 'open.csv'), (Qt.Key.Key_PageDown, 'wrong.csv'),
-                          (Qt.Key.Key_Down, 'wrong.csv'), (Qt.Key.Key_Up, 'open.csv'), (Qt.Key.Key_End, 'wrong.csv'),
-                          (Qt.Key.Key_Home, 'good.csv'), (Qt.Key.Key_N, 'good.csv'), (Qt.Key.Key_B, 'good.csv')):
-            QTest.keyClick(combo, key)
-            settle()
-            self.assertEqual(shown(), name, key)
-
-        # A choice in the open list is deliberate: with the mouse or with Enter.
-        for choice, how in (('log', 'mouse'), ('browse', 'enter')):
-            combo.showPopup()
-            settle()
-            view = combo.view()
-            index = combo.model().index(rows[choice], 0)
-            view.scrollTo(index)
-            if how == 'mouse':
-                # The list ignores a release that follows its opening at once.
-                QTest.qWait(QApplication.doubleClickInterval() + 50)
-                QTest.mouseMove(view.viewport(), view.visualRect(index).center())
-                QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=view.visualRect(index).center())
-            else:
-                view.setCurrentIndex(index)
-                QTest.keyClick(view, Qt.Key.Key_Return)
-            settle()
-            self.assertEqual(opened, [choice], how)
-            opened.clear()
-            self.assertEqual(shown(), 'good.csv')
+        window.show_help = lambda: opened.append('help')
+        dialog = window.show_commands()
+        QTest.keyClicks(dialog.field, 'help')
+        QTest.keyClick(dialog.field, Qt.Key.Key_Return)
+        self.assertEqual(opened, ['help'])
+        dialog = window.show_commands()
+        dialog.field.setText('nothing has this name')
+        self.assertEqual(dialog.names(), [])
+        QTest.keyClick(dialog.field, Qt.Key.Key_Return)
+        dialog.field.clear()
+        QTest.keyClick(dialog.field, Qt.Key.Key_Down)
+        self.assertIsNotNone(dialog.list.currentItem())
+        dialog.close()
 
     def test_recent_projects(self):
         from PySide6.QtCore import Qt

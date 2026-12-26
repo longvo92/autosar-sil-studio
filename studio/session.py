@@ -685,6 +685,10 @@ def tick_number(value):
     return type(value) is int and value >= 0
 
 
+def valid_last_run(value):
+    return isinstance(value, dict) and all(isinstance(value.get(key), str) for key in ('text', 'time'))
+
+
 def milliseconds(value):
     return isinstance(value, str) and (not value or value.isascii() and value.isdigit())
 

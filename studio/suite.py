@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QHeade
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from sil_suite import GOOD, ORDER, RESULTS_FILE, find_tests
-from studio.icons import icon
+from studio.icons import icon, set_icon
 from studio.model import CHANGE, Run, column_key
 from studio.session import (InputWatch, baseline_file, project_folder, replace_file, suite_arguments)
 from studio.verdict import STYLES, ElidedLabel
@@ -23,6 +23,8 @@ from studio.verdict import STYLES, ElidedLabel
 
 NOT_RUN, OUTDATED = 'NOT RUN', 'OUTDATED'
 NAME_ROLE, MARK_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
+# So few scenarios are found without a search.
+FEW_TESTS = 6
 # Results that a crashed window left behind are removed after this time; another window may still use younger ones.
 KEPT_SECONDS = 7 * 24 * 3600
 # So many characters of names fit on a command line of Windows with room to spare.
@@ -48,7 +50,8 @@ class ResultReader:
 
 
 class Test:
-    """One line of the list; result is what the engine says about it, None before it ran."""
+    """One line of the list; result is what the engine says about it, None before it ran. The name is the path below the
+    folder of tests, or the whole path of a scenario that is not in that folder."""
 
     def __init__(self, name, path, kind, problem):
         self.name, self.path, self.kind, self.problem = name, path, kind, problem
@@ -83,7 +86,8 @@ class SuitePanel(QWidget):
     picked = Signal(str, object)
     menu_wanted = Signal(str, object)
 
-    def __init__(self, actions, parent=None):
+    def __init__(self, actions, menus, parent=None):
+        """menus are (icon, text, tooltip, actions, None standing for a line between them)."""
         super().__init__(parent)
         self.title = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         buttons = QHBoxLayout()
@@ -96,6 +100,22 @@ class SuitePanel(QWidget):
             buttons.addWidget(button)
             self.buttons[name] = button
         buttons.addStretch(1)
+        self.menus = {}
+        for name, text, tip, entries in menus:
+            button = set_icon(QToolButton(), name)
+            button.setText(text)
+            button.setToolTip(tip)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            button.setIconSize(QSize(16, 16))
+            button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            button.setStyleSheet('QToolButton::menu-indicator { image: none; }')
+            menu = QMenu(button)
+            menu.setToolTipsVisible(True)
+            for entry in entries:
+                menu.addAction(entry) if entry is not None else menu.addSeparator()
+            button.setMenu(menu)
+            buttons.addWidget(button)
+            self.menus[text] = button
         self.search = QLineEdit()
         self.search.setPlaceholderText('Find a test, requirement or signal')
         self.search.setClearButtonEnabled(True)
@@ -116,12 +136,14 @@ class SuitePanel(QWidget):
         self.summary = ElidedLabel()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
-        layout.addWidget(self.title)
         layout.addLayout(buttons)
+        layout.addWidget(self.title)
         layout.addLayout(find)
         layout.addWidget(self.tree, 1)
         layout.addWidget(self.summary)
-        self.items, self.folders, self.tests = {}, {}, {}
+        self.items, self.folders, self.tests, self.files = {}, {}, {}, {}
+        # The line above the scenarios that are not in the folder of tests.
+        self.others = None
         self._icons = {}
         # Walking through the list with a held key opens only the test on which it stops.
         self.timer = QTimer(self)
@@ -153,18 +175,18 @@ class SuitePanel(QWidget):
     def renew(self):
         """Draw the icons again after the theme changed."""
         self._icons = {}
-        for test in self.tests.values():
+        for test in [*self.tests.values(), *self.files.values()]:
             item = self.items[test.name]
             item.takeChildren()
             self._fill(test)
         self.refresh()
 
-    def set_tests(self, tests):
-        """Build the list anew; tests are {name: Test} in their order."""
+    def set_tests(self, tests, files):
+        """Build the list anew; tests are {name: Test} of the folder in their order, files the other scenarios."""
         name = self.current()
         self.tree.blockSignals(True)
         self.tree.clear()
-        self.items, self.folders, self.tests = {}, {}, tests
+        self.items, self.folders, self.tests, self.files, self.others = {}, {}, tests, files, None
         for test in tests.values():
             *folders, last = test.name.split('/')
             parent = self.tree.invisibleRootItem()
@@ -177,7 +199,23 @@ class SuitePanel(QWidget):
             item = self.items[test.name] = QTreeWidgetItem(parent, [last])
             item.setData(0, NAME_ROLE, test.name)
             self._fill(test)
+        parent = self.tree.invisibleRootItem()
+        if tests and files:
+            parent = self.others = QTreeWidgetItem(parent, ['Other scenarios'])
+            parent.setToolTip(0, 'Scenarios of the project that are not in the folder of tests')
+            parent.setExpanded(True)
+        names = [test.path.name for test in files.values()]
+        for test in files.values():
+            label = test.path.name if names.count(test.path.name) == 1 else f'{test.path.name} ({test.path.parent.name})'
+            item = self.items[test.name] = QTreeWidgetItem(parent, [label])
+            item.setData(0, NAME_ROLE, test.name)
+            self._fill(test)
         self.tree.blockSignals(False)
+        for button in self.buttons.values():
+            button.setVisible(bool(tests))
+        self.title.setVisible(bool(tests))
+        for widget in (self.search, self.only_bad):
+            widget.setVisible(bool(tests) or len(files) > FEW_TESTS)
         if name in self.items:
             self.select(name)
         self.refresh()
@@ -191,7 +229,8 @@ class SuitePanel(QWidget):
         item, result = self.items[test.name], test.result or {}
         state = OUTDATED if test.outdated else test.verdict
         item.setIcon(0, self._icon(state))
-        item.setText(1, f'{test.verdict} (outdated)' if test.outdated else test.verdict)
+        item.setText(1, f'{test.verdict} (outdated)' if test.outdated else test.verdict if test.result or test.name in self.tests
+                     else '')
         lines = [test.name, result.get('description', ''),
                  f'Requirement: {result["requirement"]}' if result.get('requirement') else '',
                  'Draft: nobody has approved what it expects' if result.get('draft') else '',
@@ -223,21 +262,25 @@ class SuitePanel(QWidget):
             item.setText(1, f'{good} of {len(inside)} good')
             ran = all(test.result for test in inside)
             item.setIcon(0, self._icon('PASS' if good == len(inside) else 'FAIL' if ran else NOT_RUN))
-        counts = Counter(test.verdict for test in self.tests.values() if not test.outdated)
-        outdated = sum(bool(test.outdated) for test in self.tests.values())
+        shown, word = (self.tests, 'test') if self.tests else (self.files, 'scenario')
+        counts = Counter(test.verdict for test in shown.values() if not test.outdated)
+        outdated = sum(bool(test.outdated) for test in shown.values())
         parts = [f'{counts[verdict]} {verdict}' for verdict in (*ORDER, NOT_RUN) if counts[verdict]]
-        self.summary.set_text(f'{len(self.tests)} test{"s" * (len(self.tests) != 1)}: '
-                              + ', '.join([*parts, *([f'{outdated} outdated'] if outdated else [])]))
+        self.summary.set_text(f'{len(shown)} {word}{"s" * (len(shown) != 1)}'
+                              + ''.join(f'{", " if place else ": "}{part}' for place, part in enumerate(
+                                  [*parts, *([f'{outdated} outdated'] if outdated else [])])))
         self.filter()
 
     def filter(self):
         words = self.search.text().casefold().split()
         for name, item in self.items.items():
-            test = self.tests[name]
+            test = self.tests.get(name) or self.files[name]
             result = test.result or {}
             text = ' '.join([name, result.get('description', ''), result.get('requirement', ''),
                              *(mark['name'] for mark in result.get('marks', ()))]).casefold()
-            item.setHidden(self.only_bad.isChecked() and test.good or not all(word in text for word in words))
+            item.setHidden(self.search.isVisibleTo(self) and self.only_bad.isChecked() and test.good or not all(word in text for word in words))
+        if self.others is not None:
+            self.others.setHidden(all(self.items[name].isHidden() for name in self.files))
         for key, folder in self.folders.items():
             folder.setHidden(all(item.isHidden() for name, item in self.items.items() if name.startswith(f'{key}/')))
 
@@ -264,11 +307,17 @@ class SuiteController(QObject):
         super().__init__(window)
         self.window = window
         self.folder, self.tests = None, {}
+        # {name: Test} of the scenarios that are not in the folder.
+        self.files = {}
         # What the active run has, and the report of the last run if it covers all tests.
         self.active, self.report = None, None
         # How the scope was left for each test, because each has its own signals to look at.
         self.views, self.count = {}, 0
-        self.panel = SuitePanel({'all': window.act_suite_run, 'bad': window.act_suite_bad})
+        self.panel = SuitePanel({'all': window.act_suite_run, 'bad': window.act_suite_bad}, (
+            ('new', 'Add', 'New test cases and scenarios, or those of a folder',
+             (window.act_test, window.act_log, window.act_browse, None, window.act_suite_open)),
+            ('more', '', 'The folder of tests', (window.act_suite_open, window.act_suite_next, window.act_suite_report,
+                                                 None, window.act_suite_close))))
         self.panel.picked.connect(self.show)
         self.panel.menu_wanted.connect(self._menu)
         self.timer = QTimer(self)
@@ -295,17 +344,45 @@ class SuiteController(QObject):
         self.close()
         self.folder, self.tests = folder, tests
         self.panel.title.set_text(str(folder))
-        self.panel.set_tests(tests)
-        self.window.show_suite(True)
+        self.set_files(self.window.scenario_paths)
+        self.window.show_lists()
         self.window.enable()
         return True
 
     def close(self):
+        """Leave the folder; the scenarios of the project stay in the list."""
         self.folder, self.tests, self.report, self.views = None, {}, None, {}
-        self.panel.set_tests({})
-        self.window.show_suite(False)
+        if self.window.scenario() is not None and self.window.scenario() not in self.window.scenario_paths:
+            # A test of the folder; without a result on the screen the window goes back to a scenario of the project.
+            self.window.fill_scenarios()
+            self.window.scenario_chosen()
+        else:
+            self.set_files(self.window.scenario_paths)
         self.window.enable()
         self.remove_results()
+
+    def forget(self):
+        """Drop everything that belongs to the open project."""
+        self.folder, self.tests, self.files, self.report, self.views = None, {}, {}, None, {}
+        self.panel.set_tests({}, {})
+        self.remove_results()
+
+    def set_files(self, paths):
+        """List these scenarios beside the tests of the folder; their results stay."""
+        inside = {test.path for test in self.tests.values()}
+        self.files = {str(path): self.files.get(str(path)) or Test(str(path), path, '', '')
+                      for path in paths if path not in inside}
+        # The lines stay while the same tests are listed: one of them may just be clicked.
+        if self.panel.tests is not self.tests or list(self.panel.files) != list(self.files):
+            self.panel.set_tests(self.tests, self.files)
+        self.panel.files = self.files
+        self.mark(self.window.scenario())
+
+    def mark(self, path):
+        """Show in the list which test is selected."""
+        test = self.entry_of(path)
+        if test is None or self.panel.current() != test.name:
+            self.panel.select(test.name if test else None)
 
     def _find(self, folder):
         found, _ = find_tests(folder, self.window.project, quick=True)
@@ -328,15 +405,15 @@ class SuiteController(QObject):
                     old.kind, old.problem = test.kind, test.problem
                     found[name] = old
             self.tests, self.report = found, None
-            self.panel.set_tests(found)
+            self.set_files(self.window.scenario_paths)
         self.check()
 
     def check(self):
         """Mark the results that belong to other files or settings than those of now."""
-        if self.active or not self.tests:
+        if self.active or not (self.tests or self.files):
             return
         key, seen, changed = self.window.settings_key(), {}, False
-        for test in self.tests.values():
+        for test in [*self.tests.values(), *self.files.values()]:
             if test.result is None:
                 continue
             files = []
@@ -356,6 +433,10 @@ class SuiteController(QObject):
 
     def test_of(self, path):
         return next((test for test in self.tests.values() if test.path == path), None) if path else None
+
+    def entry_of(self, path):
+        """The line of a test or of another scenario of the project."""
+        return self.test_of(path) or (self.files.get(str(path)) if path else None)
 
     def not_good(self):
         return [test.name for test in self.tests.values() if not test.good]
@@ -390,7 +471,7 @@ class SuiteController(QObject):
         """Delete the folders of results that no test of the list uses any more."""
         if self.window.project is None:
             return
-        files = [test.file for test in self.tests.values()] + [self.report]
+        files = [test.file for test in [*self.tests.values(), *self.files.values()]] + [self.report]
         used = {folder for file in files if file for folder in file.parents}
         for folder in project_folder(self.window.project).glob(f'tests-{os.getpid()}-*'):
             if folder not in used:
@@ -482,6 +563,8 @@ class SuiteController(QObject):
         if current is None:
             window.show_stopped(self.folder)
             return
+        good = sum(test.good for test in ran)
+        window._keep_last_run(f'{good} of {len(chosen)} tests good')
         self.panel.select(current.name)
         self.show(current.name)
 
@@ -489,7 +572,7 @@ class SuiteController(QObject):
 
     def show(self, name, mark=None):
         """Show the result of a test, at a signal that differs if one is given."""
-        window, test = self.window, self.tests.get(name)
+        window, test = self.window, self.tests.get(name) or self.files.get(name)
         if test is None or window.engine.running and not self.active:
             return
         if self.active:
@@ -531,8 +614,8 @@ class SuiteController(QObject):
             self.views[window.run_context['scenario']] = window.take_view()
 
     def adopt(self, path, run, file):
-        """Keep the result of a single run of one of the tests; return the file that holds it, or None."""
-        test = self.test_of(path)
+        """Keep the result of a single run; return the file that holds it, or None."""
+        test = self.entry_of(path)
         if test is None:
             return None
         try:
@@ -542,8 +625,9 @@ class SuiteController(QObject):
         except OSError:
             return None
         old = test.result or {}
-        # The report was made by a run of all tests and does not know of this one.
-        self.report = None
+        if test.name in self.tests:
+            # The report was made by a run of all tests and does not know of this one.
+            self.report = None
         test.result = {**{key: old.get(key, '') for key in ('description', 'requirement', 'draft')},
                        'verdict': run.verdict, 'lines': run.messages,
                        'marks': [{'what': what, 'kind': column.kind, 'name': column.name, 'first_ms': run.time_ms(tick),
@@ -569,12 +653,12 @@ class SuiteController(QObject):
         self.show(name)
 
     def _menu(self, name, position):
-        window, test = self.window, self.tests[name]
+        window, test = self.window, self.tests.get(name) or self.files[name]
         self.panel.timer.stop()
         self.panel.select(name)
         self.show(name)
         menu = QMenu(self.panel)
-        run = menu.addAction(icon('run'), 'Run this test', lambda: self.run([name]))
+        run = menu.addAction(icon('run'), 'Run this test', lambda: self.run([name]) if name in self.tests else window.run())
         run.setEnabled(not window.engine.running)
         shown = window.scenario() == test.path
         for action in (window.act_debug, window.act_edit_test, window.act_edit_log):

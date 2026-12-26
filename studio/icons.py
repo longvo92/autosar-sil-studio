@@ -71,6 +71,9 @@ def draw(painter, name, color):
         for x in (5, 12, 19):
             painter.drawEllipse(QPointF(x, 12), 1.6, 1.6)
         painter.setBrush(Qt.BrushStyle.NoBrush)
+    elif name == 'search':
+        painter.drawEllipse(QPointF(10.5, 10.5), 6.5, 6.5)
+        lines((15.5, 15.5), (21, 21))
     elif name == 'help':
         painter.drawEllipse(QPointF(12, 12), 9, 9)
         path = QPainterPath(QPointF(9, 9.5))

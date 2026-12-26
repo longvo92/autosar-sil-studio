@@ -87,8 +87,8 @@ class StartPage(QWidget):
         super().__init__(parent)
         _, layout = column(self, START_WIDTH)
         layout.addStretch(1)
-        layout.addWidget(heading(QLabel('Test generated code on this PC'), 18))
-        intro = QLabel('Open a project, or create one from the folder of the generated code.')
+        layout.addWidget(heading(QLabel('Projects'), 18))
+        intro = QLabel('Test the generated code of a project on this PC.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
         layout.addSpacing(8)
@@ -102,7 +102,6 @@ class StartPage(QWidget):
             buttons.addWidget(button, 1)
         layout.addLayout(buttons)
         layout.addSpacing(16)
-        layout.addWidget(heading(QLabel('Recent projects'), 11))
         self.empty = QLabel('None yet. A project appears here after it was opened.')
         theme.set_tone(self.empty, 'soft')
         layout.addWidget(self.empty)
@@ -134,8 +133,8 @@ class StartPage(QWidget):
         layout.addStretch(1)
         self.set_recent([])
 
-    def set_recent(self, paths):
-        """Show the recent projects; a file that is gone is marked. The selected entry stays selected, and the one
+    def set_recent(self, paths, last_run=lambda path: ''):
+        """Show the recent projects, each with what last_run(path) says about it; a file that is gone is marked. The selected entry stays selected, and the one
         that follows a removed one takes its place."""
         row, current = self.recent.currentRow(), self.recent.currentItem()
         chosen = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
@@ -143,7 +142,9 @@ class StartPage(QWidget):
         for path in paths:
             missing = not Path(path).is_file()
             mark = '  (missing)' if missing else ''
-            item = QListWidgetItem(f'{project_title(path)}{mark}\n{Path(path).parent}', self.recent)
+            last = last_run(path)
+            item = QListWidgetItem(f'{project_title(path)}{mark}\n{f"Last run: {last}" if last else "Not run yet"}\n'
+                                   f'{Path(path).parent}', self.recent)
             item.setData(Qt.ItemDataRole.UserRole, path)
             item.setData(Qt.ItemDataRole.UserRole + 1, missing)
             item.setIcon(icon('unchecked', 'warn') if missing else icon('open'))
@@ -235,6 +236,7 @@ class ReadyPage(QWidget):
         actions = QHBoxLayout()
         actions.setSpacing(12)
         self.button = large_button('run')
+        self.button.setProperty('primary', True)
         self.button.setMinimumHeight(56)
         self.button.setFixedWidth(280)
         self.button.clicked.connect(self.pressed.emit)

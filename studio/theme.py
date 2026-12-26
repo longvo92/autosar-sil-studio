@@ -115,6 +115,16 @@ QLabel[strong="true"] {{ font-weight: 600; }}
 QFrame[rule="true"] {{ color: {color('line')}; }}
 QLabel[drop="true"] {{ border: 2px dashed {color('frame')}; border-radius: 6px; color: {color('soft')};
     background: {color('alternate')}; font-size: 11pt; }}
+QLabel#toolbarScenario {{ color: {color('soft')}; }}
+QToolBar {{ background: {color('base')}; border: 0; border-bottom: 1px solid {color('line')}; padding: 4px 8px;
+    spacing: 4px; }}
+QToolBar#details-bar {{ border-bottom: 0; border-top: 1px solid {color('line')}; padding: 1px 8px; }}
+QToolButton[primary="true"], QPushButton[primary="true"] {{ background: {color('accent')}; color: {color('accent_text')};
+    border: 1px solid {color('accent')}; border-radius: 4px; padding: 4px 12px; font-weight: 600; }}
+QToolButton[primary="true"]:hover, QPushButton[primary="true"]:hover {{ border-color: {color('text')}; }}
+QToolButton[primary="true"]:disabled, QPushButton[primary="true"]:disabled {{ background: {color('title')};
+    color: {color('disabled')}; border-color: {color('line')}; }}
+QPushButton[primary="true"]:focus {{ border: 2px solid {color('text')}; }}
 QToolTip {{ color: {color('text')}; background: {color('base')}; border: 1px solid {color('line')}; }}
 '''
 

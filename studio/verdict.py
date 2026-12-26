@@ -1,7 +1,7 @@
 """The verdict bar: always a word and an icon, never a color alone."""
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
 from sil_scenarios import group_assumptions, inputs_without_data
 from studio import theme
@@ -48,7 +48,7 @@ class ElidedLabel(QLabel):
 
 
 # The width that a long name of a scenario or of a folder takes at most.
-NAME_WIDTH = 240
+NAME_WIDTH = 420
 
 
 class VerdictBar(QFrame):
@@ -63,7 +63,7 @@ class VerdictBar(QFrame):
         self.icon = QLabel()
         self.word = QLabel()
         font = self.word.font()
-        font.setPointSize(13)
+        font.setPointSize(15)
         font.setBold(True)
         self.word.setFont(font)
         self.scenario = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
@@ -78,12 +78,19 @@ class VerdictBar(QFrame):
         self.assumptions_button = QPushButton()
         self.assumptions_button.clicked.connect(self.show_assumptions.emit)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 4, 8, 4)
-        layout.setSpacing(10)
+        layout.setContentsMargins(14, 7, 12, 7)
+        layout.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        head.addWidget(self.word)
+        head.addWidget(self.scenario)
+        head.addStretch(1)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addLayout(head)
+        texts.addWidget(self.sentence)
         layout.addWidget(self.icon)
-        layout.addWidget(self.word)
-        layout.addWidget(self.scenario)
-        layout.addWidget(self.sentence, 1)
+        layout.addLayout(texts, 1)
         layout.addWidget(self.action_button)
         layout.addWidget(self.assumptions_button)
         self.state = 'NO PROJECT'
@@ -120,7 +127,7 @@ class VerdictBar(QFrame):
         self.setStyleSheet(f'#verdictBar {{ background: {theme.color(tone + "_back")}; '
                            f'border-bottom: 1px solid {theme.color("line")}; }} '
                            f'#verdictBar QLabel {{ color: {theme.color(tone)}; }}')
-        self.icon.setPixmap(pixmap(name, tone, 24))
+        self.icon.setPixmap(pixmap(name, tone, 32))
 
     def set_action(self, action):
         self.action_button.setVisible(action is not None)

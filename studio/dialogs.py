@@ -1262,7 +1262,7 @@ HELP = """
 <p><b>Open project...</b> or <b>New from codegen folder...</b>, or drop either on the window. For a new project check
 the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
-<p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log, and
+<p>Choose a scenario in the list on the left, or drop one. <b>Add</b> above the list makes new ones: <b>New from CAN log...</b> makes one from a BLF log, and
 <b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
 where every input gets its values, before anything is built. <b>Log to test case...</b> writes the inputs of a log
 as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b> open a table with one row per step: under
@@ -1308,6 +1308,7 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>
 <table cellpadding="2">
+<tr><td>Ctrl+K</td><td>Find a command by its name</td></tr>
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
 <tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>

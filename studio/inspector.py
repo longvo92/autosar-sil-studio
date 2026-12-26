@@ -381,6 +381,8 @@ class Inspector(QWidget):
             self.mark.setProperty('badge', MARKS[kinds[0]][1])
             self.mark.style().unpolish(self.mark)
             self.mark.style().polish(self.mark)
+            # The room around the text came with the style.
+            self.mark.updateGeometry()
         self.details.setText(self._details(column, sample).replace('_', '_\u200b'))
         self.details.setVisible(bool(self.details.text()))
 
