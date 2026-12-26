@@ -1352,7 +1352,21 @@ class TestScreens(WindowCase):
         dialog = window.show_commands()
         QTest.keyClicks(dialog.field, 'help')
         QTest.keyClick(dialog.field, Qt.Key.Key_Return)
+        settle()
         self.assertEqual(opened, ['help'])
+        # A command starts after the click that chose it. The file dialogs of Windows delete the closed list while they
+        # are open, and Qt crashed when it went on with the click after Cancel.
+        clicking = []
+        window.show_help = lambda: opened.append(bool(clicking))
+        dialog = window.show_commands()
+        item = next(item for item in dialog._items() if item.text(0) == 'Help')
+        dialog.list.scrollToItem(item)
+        dialog.list.itemClicked.connect(lambda *_: clicking.clear())
+        clicking.append(True)
+        QTest.mouseClick(dialog.list.viewport(), Qt.MouseButton.LeftButton,
+                         pos=dialog.list.visualItemRect(item).center())
+        settle()
+        self.assertEqual(opened, ['help', False])
         dialog = window.show_commands()
         dialog.field.setText('nothing has this name')
         self.assertEqual(dialog.names(), [])

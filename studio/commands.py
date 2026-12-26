@@ -1,5 +1,5 @@
 """Every action of the window by its name, for a person who does not know in which menu it is (Ctrl+K)."""
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QDialog, QHeaderView, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
@@ -78,4 +78,6 @@ class Commands(QDialog):
             return
         action = self.actions_shown[self.list.indexOfTopLevelItem(item)]
         self.close()
-        action.trigger()
+        # After the click is over: a command may open a dialog, whose event loop deletes this window, and Qt would go on
+        # with the click in a list that is gone.
+        QTimer.singleShot(0, action, action.trigger)
