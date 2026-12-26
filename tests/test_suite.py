@@ -9,6 +9,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from sil_report import read_report, report_text
+from sil_result import read_result
 from sil_suite import change_lines, compare_reports, find_tests
 from tests.test_result import run
 
@@ -302,6 +303,34 @@ class TestSuite(unittest.TestCase):
                         ('--stage', 'build')):
             self.assertEqual(self.suite(*options).returncode, 2, options)
         self.assertEqual(run(self.folder / 'project.json', '--html', report).returncode, 2)
+
+    def test_values_of_every_test_for_the_studio(self):
+        self.write('good.json')
+        self.write('bad.json', lambda spec: spec['steps'][1]['expect'].update({LIMIT: 60}))
+        self.write('crash.json', lambda spec: spec['steps'][0]['set'].update(RP_Vehicle_Speed=250))
+        (self.tests / 'broken.json').write_text('{', encoding='utf-8')
+        results = self.root / 'results'
+        done = self.suite('--save-results', results)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        first, *items, last = map(json.loads, (results / 'tests.jsonl').read_text(encoding='utf-8').splitlines())
+        self.assertIn('control.c', [item['path'] for item in first['inputs']])
+        self.assertEqual(last, {'end': True})
+        found = {item['name']: item for item in items}
+        self.assertEqual({name: (item['verdict'], bool(item['result'])) for name, item in found.items()},
+                         {'good.json': ('PASS', True), 'bad.json': ('FAIL', True), 'crash.json': ('FAIL', False),
+                          'broken.json': ('ERROR', False)})
+        self.assertEqual([(mark['what'], mark['name'], mark['first_ms']) for mark in found['bad.json']['marks']],
+                         [('mismatch', LIMIT, 100)])
+        metadata, _ = read_result(results / found['bad.json']['result'])
+        self.assertEqual((metadata['verdict'], metadata['scenario']['name']), ('FAIL', 'bad.json'))
+        # Results of two runs in one folder could be taken for each other.
+        self.assertIn('is not empty', self.suite('--save-results', results).stdout)
+        # A part of the suite, which must not look like the report of all of it.
+        done = self.suite('--test', 'good.json')
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('1 test: 1 PASS', done.stdout)
+        self.assertIn('no test gone.json', self.suite('--test', 'gone.json').stdout)
+        self.assertEqual(self.suite('--test', 'good.json', '--html', self.root / 'part.html').returncode, 2)
 
     def test_the_tolerances_of_a_policy_are_named(self):
         (self.tests / 'c.csv').write_text('time_ms,set.RP_Vehicle_Gear,expect.' + LIMIT + '\n0,1,3\n', encoding='utf-8')

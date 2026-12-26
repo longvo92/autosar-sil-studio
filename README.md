@@ -88,6 +88,8 @@ For a release, run a whole folder of test cases and scenarios and keep its repor
 python sil.py project.json --suite tests/release --html release-2.html --previous release-1.html
 ```
 
+In ASW SIL Studio, **Tests > Choose test folder** lists the same tests. **Run all** runs them, a click on a test shows its curves with the first difference, and **Debug here** stops in its code.
+
 A broken test does not stop the others. The report is one HTML file with every verdict, the requirements, the tolerances and what changed since the earlier report.
 
 A log scenario is a JSON file next to the log:

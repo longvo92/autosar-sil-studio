@@ -116,17 +116,36 @@ def check_arguments(project, scenario, report, work, cflags=()):
     return [project, '--work-dir', work, '--scenario', scenario, '--check-log', report, *(f'--cflag={flag}' for flag in cflags)]
 
 
-def run_arguments(project, scenario, result, settings, *, baseline=None, save_baseline=None):
-    """The arguments of one run of the command line."""
-    folder = project_folder(project)
-    if not takes_warmup(Path(scenario)):
-        # The command line rejects the option.
+def fitting_settings(project, settings, warmup, tolerances):
+    """The settings without those that the command line rejects for the scenarios of a run."""
+    if not warmup:
         settings = replace(settings, warmup_ms='')
-    if not is_test_case(Path(scenario)):
+    if not tolerances:
         settings = replace(settings, tolerances=[], time_tolerance_ms='')
     if settings.policy and not Path(settings.policy).is_absolute():
         # A relative path means the project folder, not wherever the application was started.
         settings = replace(settings, policy=str(Path(project).parent / settings.policy))
+    return settings
+
+
+def suite_arguments(project, folder, results, settings, kinds, *, baseline=None, only=None, report=None):
+    """The arguments of a run of the tests in a folder; kinds are those of the tests that will run."""
+    settings = fitting_settings(project, settings, bool(kinds & {'CSV scenario', 'BLF mapping'}), 'test case' in kinds)
+    work = project_folder(project)
+    arguments = [project, '--work-dir', work / 'w', '--cache-dir', work / 'c', '--suite', folder, '--save-results',
+                 results, *settings.arguments()]
+    arguments += [f'--test={name}' for name in only or ()]
+    if report:
+        arguments += ['--html', report]
+    if baseline:
+        arguments += ['--baseline', baseline]
+    return arguments
+
+
+def run_arguments(project, scenario, result, settings, *, baseline=None, save_baseline=None):
+    """The arguments of one run of the command line."""
+    folder = project_folder(project)
+    settings = fitting_settings(project, settings, takes_warmup(Path(scenario)), is_test_case(Path(scenario)))
     arguments = [project, '--work-dir', folder / 'w', '--cache-dir', folder / 'c', '--scenario', scenario,
                  '--save-result', result, '--quiet', *settings.arguments()]
     if baseline:

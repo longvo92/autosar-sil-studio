@@ -860,7 +860,7 @@ class TestViews(WindowCase):
         self.run_scenario(window, 'good.csv')
         lane = scope.lanes[scope.lane_of('signal:Out_Value')]
         self.assertEqual(lane.y_range, (-2, 8.5))
-        window._save_state()
+        window.save_state()
         self.assertIn([-2.0, 8.5], json.loads(window.settings.value(window._key('lane_ranges'))))
         scope.set_physical(False)
         self.assertIsNone(scope.lanes[scope.lane_of('signal:Out_Value')].y_range, 'a range in other units')
@@ -1500,7 +1500,7 @@ class TestInspector(WindowCase):
         window.open_project(project)
         with tempfile.TemporaryDirectory() as folder:
             run = Run.load((make or hand_made)(folder))
-        window.show_run(run, {'scenario': window.scenario(), 'settings': window._settings_key()})
+        window.show_run(run, {'scenario': window.scenario(), 'settings': window.settings_key()})
         settle()
         return window
 
@@ -1945,14 +1945,14 @@ class TestVerdictActions(WindowCase):
         window, project = self.opened('other states')
         source = project.parent / 'ctrl.c'
         window.output.append_output(f'{source}(3,1): error C2065: first\n{source}(4,1): error C2065: second\n')
-        window._show_error(window.scenario())
+        window.show_error(window.scenario())
         self.assertEqual(window.verdict.sentence.full, '2 errors, first: ctrl.c line 3: error C2065: first')
         self.assertEqual(window.verdict.action_button.text(), 'Open file')
 
         # The advice is long: the bar says what is missing, the ready page what to do about it.
         window.output.clear()
         window.output.append_output('CMake was not found\n')
-        window._show_error(window.scenario())
+        window.show_error(window.scenario())
         self.assertEqual(window.verdict.sentence.full, 'No C compiler or CMake was found.')
         self.assertIn(TOOLS_ADVICE, window.ready.note.text())
         self.assertEqual(window.verdict.action_button.text(), 'Show log')
@@ -2432,11 +2432,11 @@ class TestNewLog(WindowCase):
         spec = json.loads(path.read_text(encoding='utf-8'))
         path.write_text(json.dumps({**spec, 'start_ms': 40}), encoding='utf-8')
         window.fill_scenarios(path)
-        window._enable()
+        window.enable()
         # As after a run that failed because of the file.
         window.output.setPlainText(f'FAIL {path}: 172 problems found in the log scenario\n  Input a: b')
-        window._show_error(path)
-        window._enable()
+        window.show_error(path)
+        window.enable()
         self.assertTrue(window.ready.edit_button.isVisible() and window.act_edit_log.isEnabled())
 
         def exec_(dialog):
@@ -2597,7 +2597,7 @@ class TestSignalListAndDetails(WindowCase):
         window.open_project(project)
         with tempfile.TemporaryDirectory() as folder:
             run = Run.load((make or hand_made)(folder))
-        window.show_run(run, {'scenario': window.scenario(), 'settings': window._settings_key()})
+        window.show_run(run, {'scenario': window.scenario(), 'settings': window.settings_key()})
         settle()
         return window
 
@@ -3194,7 +3194,7 @@ class TestReviewFindings(WindowCase):
 
         def ask(*_):
             # A run ends while the dialog is open.
-            window.show_run(other, {'scenario': window.scenario(), 'settings': window._settings_key()})
+            window.show_run(other, {'scenario': window.scenario(), 'settings': window.settings_key()})
             return str(target)
 
         window.ask_save = ask
@@ -3234,7 +3234,7 @@ class TestReviewFindings(WindowCase):
         window.run_settings = RunSettings('300', str(project.parent / 'old.json'), ['-DOLD'])
         window.extra_scenarios = [str(project.parent / 'wrong.csv')]
         window.baseline_folder, window.comparing = str(project.parent), True
-        window._save_state()
+        window.save_state()
         window.settings.setValue(window._key('log_inputs'), '{"dbc": []}')
 
         class Created:

@@ -1,0 +1,191 @@
+"""The list of tests in the window: real runs of a folder, each result opened, debugged, repaired and run again."""
+import json
+import unittest
+from unittest.mock import patch
+
+from tests.test_studio_window import CONTROL, HAVE_QT, WindowCase, scenario, settle, wait, wait_until, write_project
+
+
+def test_case(path, wanted, **more):
+    """The input is 2.0, so that the program writes 2.1 from the first tick on."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    steps = [{'time_ms': 0, 'set': {'In_Value': 2.0}}, {'time_ms': 100, **({'expect': wanted} if wanted else {})}]
+    path.write_text(json.dumps({'steps': steps, **more}), encoding='utf-8')
+
+
+@unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
+class TestSuiteWindow(WindowCase):
+    def open(self, name):
+        self.folder = self.root / name
+        project = write_project(self.folder)
+        self.tests = self.folder / 'release tests'
+        test_case(self.tests / 'good.json', {'Out_Value': 2.1}, requirement='REQ-7')
+        test_case(self.tests / 'sub' / 'bad.json', {'Out_Value': 5, 'Out_Twice': 1})
+        window = self.window()
+        self.assertTrue(window.open_project(project))
+        return window
+
+    def run_suite(self, window, names=None):
+        self.assertTrue(window.suite.run(names), self.messages)
+        wait(window.run_finished)
+        settle()
+
+    def verdicts(self, window):
+        return {name: test.verdict for name, test in window.suite.tests.items()}
+
+    def pick(self, window, item):
+        window.suite.panel.tree.setCurrentItem(item)
+        wait_until(lambda: not window.suite.panel.timer.isActive(), 10)
+        settle()
+
+    def test_run_look_repair_and_run_again(self):
+        window = self.open('repair')
+        self.assertTrue(window.suite_dock.isHidden())
+        self.assertFalse(window.act_suite_run.isEnabled())
+        test_case(self.tests / 'silent.json', None)
+        (self.tests / 'broken.json').write_text('{"steps": [', encoding='utf-8')
+        scenario(self.tests / 'sub' / 'table.csv', expected=1)
+        with patch.object(window, 'ask_folder', return_value=str(self.tests)):
+            window.act_suite_open.trigger()
+        self.assertFalse(window.suite_dock.isHidden())
+        self.assertEqual(set(self.verdicts(window).values()), {'NOT RUN'})
+        self.assertTrue(window.act_suite_run.isEnabled())
+        window.act_suite_run.trigger()
+        wait(window.run_finished)
+        settle()
+        self.assertEqual(self.verdicts(window), {'broken.json': 'ERROR', 'good.json': 'PASS', 'silent.json': 'NOT CHECKED',
+                                                 'sub/bad.json': 'FAIL', 'sub/table.csv': 'PASS'}, window.output.toPlainText())
+        panel = window.suite.panel
+        self.assertEqual(panel.summary.full, '5 tests: 1 ERROR, 1 FAIL, 1 NOT CHECKED, 2 PASS')
+        self.assertEqual(panel.folders['sub'].text(1), '1 of 2 good')
+        # An error has no curves, but its reason is on the screen.
+        self.assertEqual((panel.current(), window.verdict.state), ('broken.json', 'ERROR'))
+        self.assertIn('Expecting', window.ready.log.toPlainText())
+        self.assertFalse(window.suite_dock.isHidden())
+        # The next ones have, with the cursor on the first difference.
+        window.act_suite_next.trigger()
+        self.assertEqual((panel.current(), window.verdict.state), ('silent.json', 'NOT CHECKED'))
+        window.act_suite_next.trigger()
+        self.assert_state(window, 'FAIL')
+        self.assertEqual((window.scenario().name, window.run_data.time_ms(window.scope.cursor)), ('bad.json', 100))
+        self.assertTrue(window.act_debug.isEnabled())
+        bad = panel.items['sub/bad.json']
+        self.assertEqual({bad.child(row).text(0): bad.child(row).text(1) for row in range(bad.childCount())},
+                         {'Out_Value': '100 ms', 'Out_Twice': '100 ms'})
+        twice = next(bad.child(row) for row in range(2) if bad.child(row).text(0) == 'Out_Twice')
+        window.scope.set_cursor(0)
+        self.pick(window, twice)
+        self.assertEqual((window.inspector.column.name, window.scope.cursor), ('Out_Twice', 10))
+        with patch('studio.mainwindow.find_vscode', return_value='code'), \
+                patch('studio.mainwindow.open_vscode') as opened:
+            window.act_debug.trigger()
+            wait(window.run_finished)
+        opened.assert_called_once()
+        self.assert_state(window, 'FAIL')
+        self.pick(window, panel.items['good.json'])
+        self.assert_state(window, 'PASS')
+        self.assertEqual(window.outdated, [])
+
+        # A repaired test that runs alone with F5 is good in the list as well.
+        self.pick(window, bad)
+        test_case(self.tests / 'sub' / 'bad.json', {'Out_Value': 2.1, 'Out_Twice': 42})
+        window.suite.check()
+        self.assertIn('outdated', bad.text(1))
+        self.assertEqual(self.run_scenario(window), 'PASS')
+        self.assertEqual((window.suite.tests['sub/bad.json'].good, bad.childCount(), bad.text(1)), (True, 0, 'PASS'))
+        self.assertFalse(window.act_suite_report.isEnabled())
+        # Only the others run again, and the results of the good ones stay.
+        kept = window.suite.tests['good.json'].file
+        (self.tests / 'broken.json').unlink()
+        window.suite.rescan()
+        self.assertEqual(window.suite.not_good(), ['silent.json'])
+        window.act_suite_bad.trigger()
+        wait(window.run_finished)
+        settle()
+        self.assertIn('--test=silent.json', window.output.toPlainText().splitlines()[0])
+        self.assertTrue(kept.is_file())
+        self.assertEqual(len([test for test in window.suite.tests.values() if test.good]), 3)
+
+    def test_nothing_looks_good_that_is_not_current(self):
+        window = self.open('current')
+        window.suite.open(self.tests)
+        self.run_suite(window)
+        self.assertEqual(self.verdicts(window), {'good.json': 'PASS', 'sub/bad.json': 'FAIL'})
+        source = self.folder / 'ctrl.c'
+        source.write_text(CONTROL % {'step': 2}, encoding='utf-8')
+        window.suite.check()
+        panel = window.suite.panel
+        self.assertEqual(panel.items['good.json'].text(1), 'PASS (outdated)')
+        self.assertEqual(panel.summary.full, '2 tests: 2 outdated')
+        self.assertEqual(len(window.suite.not_good()), 2)
+        # A test that is opened says so as well.
+        self.pick(window, panel.items['good.json'])
+        self.assert_state(window, 'OUTDATED')
+        self.run_suite(window)
+        self.assertEqual(self.verdicts(window), {'good.json': 'FAIL', 'sub/bad.json': 'FAIL'})
+        # A program that cannot be built leaves no verdict behind.
+        source.write_text('this is no C;\n', encoding='utf-8')
+        self.run_suite(window)
+        self.assertEqual(set(self.verdicts(window).values()), {'NOT RUN'})
+        self.assert_state(window, 'ERROR')
+        self.assertFalse(window.act_suite_report.isEnabled())
+        self.assertEqual(self.messages, [])
+
+    def test_filter_stop_report_and_the_next_session(self):
+        window = self.open('session')
+        window.suite.open(self.tests)
+        # Stopped at once: nothing has a verdict, and the window can run again.
+        self.assertTrue(window.suite.run())
+        self.assertFalse(window.act_suite_run.isEnabled())
+        window.act_stop.trigger()
+        wait(window.run_finished)
+        settle()
+        self.assert_state(window, 'STOPPED')
+        self.assertEqual(set(self.verdicts(window).values()), {'NOT RUN'})
+        self.run_suite(window)
+        panel = window.suite.panel
+        hidden = lambda: [name for name, item in panel.items.items() if item.isHidden()]  # noqa: E731
+        panel.only_bad.setChecked(True)
+        self.assertEqual(hidden(), ['good.json'])
+        panel.only_bad.setChecked(False)
+        for text, rest in (('req-7', ['sub/bad.json']), ('twice', ['good.json']), ('', [])):
+            panel.search.setText(text)
+            self.assertEqual(hidden(), rest)
+        target = self.root / 'saved.html'
+        with patch.object(window, 'ask_save', return_value=str(target)), patch.object(window, 'open_path') as opened:
+            window.act_suite_report.trigger()
+        self.assertIn('sub/bad.json', target.read_text(encoding='utf-8'))
+        opened.assert_called_once_with(target)
+        folder = window.suite.tests['good.json'].file.parents[1]
+        self.assertTrue(folder.is_dir())
+        window.close()
+        self.assertFalse(folder.exists())
+        other = self.window()
+        other.open_project(self.folder / 'project.json')
+        self.assertEqual((other.suite.folder, list(other.suite.tests)), (self.tests, ['good.json', 'sub/bad.json']))
+        self.assertFalse(other.suite_dock.isHidden())
+        # A folder that is gone is no reason for a message with every start.
+        other.act_suite_close.trigger()
+        self.assertTrue(other.suite_dock.isHidden())
+        self.assertEqual(self.messages, [])
+
+    def test_baselines_of_subfolders(self):
+        window = self.open('compared')
+        window.suite.open(self.tests)
+        self.run_suite(window, ['good.json'])
+        (self.tests / 'sub' / 'bad.json').unlink()
+        test_case(self.tests / 'sub' / 'same.json', {'Out_Value': 2.1})
+        window.suite.rescan()
+        base = self.folder / 'baselines'
+        window.choose_scenario(self.tests / 'sub' / 'same.json')
+        self.run_scenario(window, save_baseline=str(base / 'sub'))
+        window.baseline_folder, window.comparing = str(base), True
+        self.run_suite(window)
+        self.assertEqual(self.verdicts(window), {'good.json': 'PASS', 'sub/same.json': 'PASS'})
+        same = window.suite.tests['sub/same.json']
+        self.assertEqual(same.result['baseline'], 'UNCHANGED')
+        # The single run finds the same file, although it is in a subfolder.
+        window.suite.show('sub/same.json')
+        self.assertFalse(window._baseline_is_missing())
+        self.assertEqual(self.run_scenario(window), 'PASS')
+        self.assertEqual(window.run_data.baseline_info['verdict'], 'UNCHANGED')
