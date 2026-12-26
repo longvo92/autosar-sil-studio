@@ -16,6 +16,7 @@ from studio.dialogs import Dialog, digits_only, quiet_button
 from studio.runner import EngineProcess
 from studio.session import InputWatch, error_summary, free_name, generate_arguments, replace_file, testcase_folder
 from studio.testcase import EXPECT, SET, SYNTAX, CaseDocument, format_cell, number_of, parse_cell, with_value
+from studio.verdict import ElidedLabel
 
 
 TIME, COMMENT = 'time', 'comment'
@@ -376,18 +377,25 @@ class StepView(QTableView):
 
 
 class CaseEditor(Dialog):
-    """Write one test case file. It stays open beside the main window, which runs the file and hands back the result."""
+    """Write one test case file. It stands above the drawing in the main window, which runs the file and hands back the
+    result. F5 and Ctrl+F mean something in the whole window, which passes them on."""
 
     saved = Signal(object)
     run_requested = Signal(object)
     # The project was read, or could not be; and the document was checked.
     loaded = Signal()
     checked = Signal()
+    # The document differs from its file, or no longer does.
+    dirty_changed = Signal(bool)
+    # The user went to another step; see place.
+    step_chosen = Signal()
+    closed = Signal()
 
     def __init__(self, project, path=None, parent=None, cflags=()):
         """path None starts a new test case. ValueError if the file cannot be shown in a table."""
         super().__init__(parent)
-        self.setWindowFlags(Qt.WindowType.Window)
+        # A part of the main window, although a dialog is a window by nature.
+        self.setWindowFlags(Qt.WindowType.Widget)
         self.project, self.path, self._original = Path(project), None, None
         if path is None:
             document = CaseDocument()
@@ -404,7 +412,9 @@ class CaseEditor(Dialog):
         self.watch, self.outdated = None, []
         # The step that was moved to another time while the table still shows the old order.
         self.moved = 0
-        self.general, self.catalog_error = [], ''
+        self.general, self.catalog_error, self._dirty = [], '', False
+        # The time in ms of every failure of the table.
+        self.failed_ms = {}
         self.table = StepTable(document, self)
         self.table.refused.connect(self.message)
         self.table.edited.connect(self._cell_edited)
@@ -415,7 +425,6 @@ class CaseEditor(Dialog):
         self.timer.timeout.connect(self.check)
         self._show_head()
         self._show_state()
-        self.resize(1100, 680)
         self.engine = EngineProcess(self)
         self.engine.finished.connect(self._catalog_ready)
         self.work = testcase_folder(self.project)
@@ -436,6 +445,11 @@ class CaseEditor(Dialog):
             if key.endswith('_ms'):
                 digits_only(edit)
             edit.editingFinished.connect(lambda key=key: self._head_edited(key))
+        self.title = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
+        font = self.title.font()
+        font.setBold(True)
+        font.setPointSize(font.pointSize() + 2)
+        self.title.setFont(font)
         head = QHBoxLayout()
         for label, edit, stretch in (('Description', self.description, 5), ('Requirement', self.requirement, 2),
                                      ('Duration, ms', self.duration, 2), ('Time tolerance, ms', self.slack, 1)):
@@ -476,7 +490,7 @@ class CaseEditor(Dialog):
                                     self.view)
         self.undo_button = button('Undo', 'Take the last change back', self.undo, 'Ctrl+Z')
         self.redo_button = button('Redo', 'Repeat the change that was taken back', self.redo, 'Ctrl+Y')
-        self.signals_button = button('Signals...', 'Choose the signals that have a column', self.pick_signals, 'Ctrl+F')
+        self.signals_button = button('Signals...', 'Choose the signals that have a column (Ctrl+F)', self.pick_signals)
         self.tolerance_button = button('Tolerance...', 'Tolerance of the signal of the current Expect column',
                                        self.edit_tolerance)
         self.take_button = button('Take over outputs', '', self.take_outputs)
@@ -503,7 +517,7 @@ class CaseEditor(Dialog):
         header.customContextMenuRequested.connect(self._header_menu)
         header.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.view.horizontalScrollBar().valueChanged.connect(self._scrolled)
-        self.view.selectionModel().selectionChanged.connect(lambda *_: self._enable())
+        self.view.selectionModel().selectionChanged.connect(lambda *_: self._chosen())
         self._size_columns()
 
         self.status = QLabel()
@@ -514,21 +528,25 @@ class CaseEditor(Dialog):
         state.addWidget(self.status, 1)
         state.addWidget(self.problem_button)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.close)
-        self.run_button = button('Save and run', 'Save the file and run it in the main window', self.save_and_run, 'F5')
+        self.run_button = button('Save and run', 'Save the file and run it (F5)', self.save_and_run)
         self.save_button = button('Save', 'Write the file', self.save, 'Ctrl+S')
         self.new_button = button('Save as new...', 'Write another file; this one stays as it is', self.save_as,
                                  'Ctrl+Shift+S')
-        for item in (self.run_button, self.save_button, self.new_button):
-            buttons.addButton(item, QDialogButtonBox.ButtonRole.ActionRole)
-        buttons.button(QDialogButtonBox.StandardButton.Close).setAutoDefault(False)
+        self.close_button = quiet_button('Close')
+        self.close_button.setToolTip('Back to the signals and the inspector; asks before anything is lost')
+        self.close_button.clicked.connect(self.close)
+        top = QHBoxLayout()
+        top.addWidget(self.title, 1)
+        for item in (self.run_button, self.save_button, self.new_button, self.close_button):
+            top.addWidget(item)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 4)
+        layout.setSpacing(5)
+        layout.addLayout(top)
         layout.addLayout(head)
         layout.addLayout(tools)
         layout.addWidget(self.view, 1)
         layout.addLayout(state)
-        layout.addWidget(buttons)
 
     def _size_columns(self):
         metrics = self.fontMetrics()
@@ -842,7 +860,9 @@ class CaseEditor(Dialog):
 
     def _show_state(self):
         name = self.path.name if self.path else 'New test case'
-        self.setWindowTitle(f'{name}{"*" if self.document.dirty else ""} - Test case')
+        dirty = self.document.dirty
+        self.setWindowTitle(f'{name}{"*" if dirty else ""} - Test case')
+        self.title.set_text(f'{name}{" (not saved)" if dirty or self.path is None else ""}')
         count, tone = len(self.table.problems) + len(self.general), 'text'
         hidden, failed = len(self._hidden()), len(self.table.failures)
         if self.catalog_error:
@@ -855,8 +875,9 @@ class CaseEditor(Dialog):
         elif not any(self.table.shown.values()):
             text = 'Choose the signals to set and to check with Signals...'
         elif failed:
-            text, tone = f'{failed} check{"s" * (failed > 1)} failed in the last run; rest the mouse on a red cell', \
-                'bad'
+            here = self.table.failures.get(self._current_cell())
+            text, tone = here or (f'{failed} check{"s" * (failed > 1)} failed in the last run; Go to failed check shows '
+                                  'them one by one'), 'bad'
         else:
             text = 'Nothing is wrong with the format.' + ('' if self.document.names(EXPECT) else
                                                           ' Nothing is expected yet, so a run would be NOT CHECKED.')
@@ -867,6 +888,9 @@ class CaseEditor(Dialog):
         self.problem_button.setVisible(bool(self.table.problems or self.table.failures))
         self.problem_button.setText('Go to problem' if self.table.problems else 'Go to failed check')
         self._enable()
+        if dirty != self._dirty:
+            self._dirty = dirty
+            self.dirty_changed.emit(dirty)
 
     def _enable(self):
         self.undo_button.setEnabled(self.document.can_undo)
@@ -883,6 +907,31 @@ class CaseEditor(Dialog):
         self.take_button.setToolTip('Write what the last run gave into the selected Expect cells. Check every value: '
                                     'a fault of the code becomes an expected value too.' if reason is None
                                     else f'Not available: {reason}')
+
+    def _current_cell(self):
+        """(uid, part, signal) of the current cell, as in the problems and failures."""
+        index = self.view.currentIndex()
+        if not index.isValid() or index.row() >= len(self.table.rows):
+            return None
+        return self.document_step(index).uid, *self.table.columns[index.column()]
+
+    def _chosen(self):
+        self._enable()
+        if self.table.failures:
+            self._show_state()
+        self.step_chosen.emit()
+
+    def place(self):
+        """(start, end, time to look at) in ms of the current step; the end is None for the last one, and the time that
+        of the failure if the current cell has one. None without a step."""
+        cell = self._current_cell()
+        if cell is None:
+            return None
+        steps = self.document.steps
+        row = self.document.row_of(cell[0])
+        start = steps[row].time
+        later = next((step.time for step in steps[row + 1:] if step.time > start), None)
+        return start, later, self.failed_ms.get(cell, start)
 
     def next_problem(self):
         """Go to the next marked cell after the current one, also if its column is not shown."""
@@ -937,7 +986,7 @@ class CaseEditor(Dialog):
         return super().event(event)
 
     def _show_result(self):
-        self.table.failures = {}
+        self.table.failures, self.failed_ms = {}, {}
         run, steps = self.result[0] if self.result else None, self.document.steps
         for entry in run.metadata['expected'] if run is not None and self.table.names is not None else ():
             column = run.columns[entry['column']]
@@ -948,7 +997,9 @@ class CaseEditor(Dialog):
                 name = entry['field'].removeprefix('expect.')
                 quantity = self.table.quantity(EXPECT, name)
                 shown = 'has no value' if raw is None or quantity is None else f'is {quantity.show(raw)}'
-                self.table.failures[steps[item['step'] - 1].uid, EXPECT, name] = \
+                cell = steps[item['step'] - 1].uid, EXPECT, name
+                self.failed_ms[cell] = run.time_ms(item['failed'])
+                self.table.failures[cell] = \
                     f'Failed in the last run: at {run.time_ms(item["failed"])} ms {name} {shown}'
         self.table.repaint_cells()
         self._show_state()
@@ -1115,6 +1166,7 @@ class CaseEditor(Dialog):
             self.engine.stop()
             self.engine.process and self.engine.process.waitForFinished(10000)
         event.accept()
+        self.closed.emit()
 
     def reject(self):
         """Escape ends typing in a cell; it does not close a window with a table full of work."""

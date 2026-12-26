@@ -9,7 +9,7 @@ import traceback
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFileDialog, QMainWindow, QMenu, QMessageBox,
-                               QSizePolicy, QStackedWidget, QTabWidget, QToolBar, QToolButton, QWidget)
+                               QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolBar, QToolButton, QWidget)
 
 from studio import APP_NAME, theme
 from studio.app import apply_style, system_theme
@@ -95,6 +95,8 @@ class MainWindow(QMainWindow):
         self.setDockNestingEnabled(True)
         # Whether the result and its docks are on the screen, and the dock layout to show them with.
         self._result_shown, self._layout = False, None
+        # The layout with the docks that a test case hides while it is edited.
+        self._bench_layout = None
         self._phase, self._started = None, 0.0
         self._build_actions()
         self._build_toolbar()
@@ -196,7 +198,7 @@ class MainWindow(QMainWindow):
                                           'Ctrl+Shift+T', lambda: self.edit_test_case())
         self.act_browse = self._action('Browse for a scenario...', 'open', 'Add a scenario file from another folder', None,
                                        lambda: self.browse_scenario())
-        self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', lambda: self.run(),
+        self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', self._run_pressed,
                                     'accent_text')
         self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop(),
                                      'accent_text')
@@ -360,7 +362,11 @@ class MainWindow(QMainWindow):
         self.center = QStackedWidget()
         for page in (self.start, self.ready, self.scope):
             self.center.addWidget(page)
-        self.setCentralWidget(self.center)
+        # The table of a test case stands above the result while it is edited.
+        self.bench = QSplitter(Qt.Orientation.Vertical)
+        self.bench.setChildrenCollapsible(False)
+        self.bench.addWidget(self.center)
+        self.setCentralWidget(self.bench)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.details = dict(zip((name for name, _ in DETAILS),
@@ -450,6 +456,8 @@ class MainWindow(QMainWindow):
             if not restored:
                 self.layout().activate()
                 self._size_docks()
+            if self.editing:
+                self._hide_docks(self._layout if restored else None)
         self._show_bar()
 
     # -- the bottom area --------------------------------------------------------------
@@ -513,6 +521,9 @@ class MainWindow(QMainWindow):
             button.setChecked(not self.bottom_dock.isHidden() and self.tabs.currentWidget() is self.details[name])
 
     def focus_search(self):
+        if self.editing:
+            self.case_editor.signals_button.click()
+            return
         if self._result_shown:
             # The list may float in a window of its own.
             self.signals.window().activateWindow()
@@ -521,7 +532,22 @@ class MainWindow(QMainWindow):
 
     def _dock_layout(self):
         """The layout of the docks; while they are hidden, the one that they will be shown with."""
+        if self.editing and self._result_shown:
+            return self._bench_layout or self._layout
         return self.saveState() if self._result_shown and self.isVisible() else self._layout
+
+    @property
+    def editing(self):
+        return self.case_editor is not None
+
+    def _hide_docks(self, layout):
+        """Give the test case and its result the room of the signals and the inspector; layout is the one to go back to,
+        or None for that of a first result."""
+        self._bench_layout = layout
+        for dock in (self.signal_dock, self.inspector_dock):
+            dock.hide()
+        width = LIST_WIDTH if self.suite.folder is None else SUITE_WIDTH
+        self.resizeDocks([self.suite_dock], [width], Qt.Orientation.Horizontal)
 
     def _show_bar(self):
         """Without a result the verdict bar is there only when it has something to tell."""
@@ -886,6 +912,9 @@ class MainWindow(QMainWindow):
         path = str(Path(path).resolve())
         if path not in self.extra_scenarios:
             self.extra_scenarios.append(path)
+        if not self.leave_editor(path):
+            self.fill_scenarios(str(self.scenario() or ''))
+            return
         self.fill_scenarios(path)
         self._scenario_changed()
 
@@ -919,8 +948,8 @@ class MainWindow(QMainWindow):
             self._available(action, busy)
         for action in (self.act_log, self.act_test, self.act_settings, self.act_compare):
             self._available(action, closed or busy)
-        for action in (self.act_run, self.act_save):
-            self._available(action, closed or busy or no_scenario)
+        self._available(self.act_run, closed or busy or (None if self.editing else no_scenario))
+        self._available(self.act_save, closed or busy or no_scenario)
         for action in (self.act_edit_log, self.act_convert):
             self._available(action, closed or busy or no_scenario
                             or (None if is_log_scenario(self.scenario()) else 'the scenario is not a log scenario'))
@@ -1143,6 +1172,7 @@ class MainWindow(QMainWindow):
                     self.show_run(run, pending)
                     if self.case_editor is not None and self.case_editor.path == pending['scenario']:
                         self.case_editor.show_result(run)
+                        self._show_step(look=False)
                 except Exception as exc:  # whatever it is, the window must not stay at RUNNING
                     self.output.append_output(f'\n{traceback.format_exc()}')
                     run, problem = None, f'The result cannot be shown: {type(exc).__name__}: {exc}'
@@ -1539,6 +1569,9 @@ class MainWindow(QMainWindow):
             reasons.append(f'the scenario {self.scenario().name} is selected now')
         if self.settings_key() != self.run_context['settings']:
             reasons.append('the run settings changed')
+        editor = self.case_editor
+        if editor is not None and editor.path == self.run_context['scenario'] and editor.document.dirty:
+            reasons.append('the test case has changes that are not saved')
         if reasons != self.outdated:
             self.outdated = reasons
             self._show_verdict()
@@ -1849,36 +1882,80 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
         editor = self.case_editor
-        if editor is not None and editor.isVisible():
-            if path is not None and editor.path == path or path is None and editor.path is None:
-                editor.raise_()
-                editor.activateWindow()
-                return
+        if editor is not None and editor.path == path:
+            editor.view.setFocus()
+            return
         if not self._close_editor():
             return
         try:
-            self.case_editor = CaseEditor(self.project, path, self, self.run_settings.cflags)
+            editor = CaseEditor(self.project, path, self, self.run_settings.cflags)
         except ValueError as exc:
             self.message(str(exc))
             return
-        self.case_editor.message = self.message
-        self.case_editor.saved.connect(self._case_saved)
-        self.case_editor.run_requested.connect(self._run_case)
+        editor.message = self.message
+        editor.saved.connect(self._case_saved)
+        editor.run_requested.connect(self._run_case)
+        editor.dirty_changed.connect(self.check_outdated)
+        editor.step_chosen.connect(self._show_step)
+        editor.closed.connect(self._editor_closed)
+        if self._result_shown:
+            self._hide_docks(self._dock_layout())
+        self.case_editor = editor
+        self.bench.insertWidget(0, editor)
         context = self.run_context
         if self.run_data is not None and context and context.get('scenario') == path and not self.outdated:
-            self.case_editor.show_result(self.run_data)
-        self.case_editor.show()
+            editor.show_result(self.run_data)
+        editor.show()
+        height = max(self.bench.height(), 2)
+        self.bench.setSizes([height // 2, height - height // 2])
+        editor.view.setFocus()
+        self.enable()
 
     def _close_editor(self):
-        """Close the window of the test case; whether the user let it."""
+        """Close the test case; whether the user let it."""
+        return self.case_editor is None or self.case_editor.close()
+
+    def leave_editor(self, path):
+        """Before another scenario is shown: close the test case that is edited; whether the user let it."""
         editor = self.case_editor
-        if editor is None:
-            return True
-        if editor.isVisible() and not editor.close():
-            return False
-        self.case_editor = None
+        return editor is None or editor.path is not None and editor.path == Path(path) or self._close_editor()
+
+    def _editor_closed(self):
+        editor, self.case_editor = self.case_editor, None
         editor.deleteLater()
-        return True
+        self.scope.set_band()
+        if self._result_shown:
+            layout, self._bench_layout = self._bench_layout or self._layout, None
+            if layout is not None:
+                self.restoreState(layout)
+            for dock in (self.signal_dock, self.inspector_dock):
+                dock.show()
+            self._show_bar()
+            self.show_lists()
+            self._apply_details()
+            if layout is None:
+                self.layout().activate()
+                self._size_docks()
+        self.check_outdated()
+        self.enable()
+
+    def _show_step(self, look=True):
+        """Shade the current step of the test case in its result, and look at its time or at its failure."""
+        run, place = self.run_data, self.case_editor.place()
+        if run is None or place is None or self.run_context.get('scenario') != self.case_editor.path:
+            self.scope.set_band()
+            return
+        start, end, time = place
+        self.scope.set_band(start, run.duration_ms if end is None else end)
+        if look:
+            self.scope.set_cursor(run.tick_at(time))
+
+    def _run_pressed(self):
+        """Run what is in front of the user: the test case that is edited, saved before, or else the selected one."""
+        if self.editing:
+            self.case_editor.run_button.click()
+        else:
+            self.run()
 
     def _case_saved(self, path):
         if self.engine.running:

@@ -393,6 +393,8 @@ class Scope(QWidget):
         layout.addLayout(bar)
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.ruler)
+        # The span of time that is shaded in every lane, or None.
+        self.band = None
         self.trace_view = TraceView(self)
         self.trace_view.hide()
         layout.addWidget(self.trace_view, 1)
@@ -461,6 +463,12 @@ class Scope(QWidget):
     def fixed_ranges(self):
         """The fixed value range of every lane, or None for one without."""
         return [list(lane.y_range) if isinstance(lane.y_range, Fixed) else None for lane in self.lanes]
+
+    def set_band(self, start=None, end=None):
+        """Shade a span of time in ms, such as that of a step of a test case; without a start none."""
+        self.band = None if start is None else (start, end)
+        for lane in self.lanes:
+            lane.band.set_spans([self.band] if self.band else [])
 
     # -- the fault trace ----------------------------------------------------------------
 
@@ -783,6 +791,9 @@ class Scope(QWidget):
             shade = Spans(QBrush(color))
             shade.set_spans(spans(np.unique(np.concatenate(ticks))) * run.tick_ms)
             items.append((shade, -25))
+        lane.band = Spans(QBrush(theme.qcolor('shade_step', 34)))
+        lane.band.set_spans([self.band] if self.band else [])
+        items.append((lane.band, -29))
         # When an expected value may come true.
         windows = Spans(QBrush(theme.qcolor('shade_window', 38)))
         windows.set_spans(sorted(span for column in lane.columns for span in run.time_windows(column)))

@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from sil_codegen import generate_code
 from sil_testcase import Names, Quantity, find_problems
@@ -249,6 +250,58 @@ class TestEditor(WindowCase):
         wait(again.loaded)
         again.select([(4, EXPECT, LIMIT)])
         self.assertTrue(again.take_button.isEnabled())
+
+    def test_the_table_and_the_result_are_one_place(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from studio.case_editor import SignalPicker
+
+        window, editor = self.editor('bench')
+        self.assertIs(editor.window(), window)
+        self.put(editor, 1, EXPECT, LIMIT, '55')
+        # F5 means the test case that is edited, from every place of the window.
+        QTest.keyClick(window, Qt.Key.Key_F5)
+        self.assertTrue(window.engine.running)
+        wait(window.run_finished)
+        settle()
+        self.assert_state(window, 'FAIL')
+        self.assertTrue(editor.isVisible() and window.scope.isVisible())
+        self.assertFalse(window.signal_dock.isVisible() or window.inspector_dock.isVisible())
+        # A step shows its time in the drawing, a failed cell where it failed and what was there.
+        editor.next_problem()
+        self.assertEqual((window.scope.band, window.scope.cursor), ((100, 200), 10))
+        self.assertIn(f'at 100 ms {LIMIT} is 50', editor.status.text())
+        editor.show_cell(4, SET, SPEED)
+        self.assertEqual((window.scope.band, window.scope.cursor), ((700, 1000), 70))
+        self.assertEqual([tuple(pair) for pair in window.scope.lanes[0].band.pairs], [(700, 1000)])
+        with patch.object(SignalPicker, 'exec', lambda _: opened.append(True)):
+            opened = []
+            QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(opened, [True])
+
+        # What is typed is not what ran. Nothing runs by itself, and taking it back makes the result valid again.
+        self.put(editor, 1, EXPECT, LIMIT, '50')
+        self.assert_state(window, 'OUTDATED')
+        self.assertIn('not saved', window.verdict.sentence.full)
+        self.assertIn('not saved', editor.title.full)
+        self.assertFalse(window.engine.running)
+        editor.undo()
+        self.assert_state(window, 'FAIL')
+
+        # Another scenario of the list replaces the test case only if the user lets it.
+        self.put(editor, 1, EXPECT, LIMIT, '50')
+        path, other = editor.path, editor.path.with_name('drive.json')
+        editor.ask_to_save = lambda: 'cancel'
+        window.suite.show(str(other))
+        self.assertEqual((window.scenario(), window.case_editor), (path, editor))
+        window.add_scenario(other)
+        self.assertEqual((window.scenario(), window.case_editor), (path, editor))
+        editor.ask_to_save = lambda: 'discard'
+        window.suite.show(str(other))
+        settle()
+        self.assertEqual((window.scenario(), window.case_editor, window.scope.band), (other, None, None))
+        self.assertTrue(window.signal_dock.isVisible() and window.inspector_dock.isVisible())
+        self.assertGreater(window.inspector_dock.width(), 300)
 
     def test_a_new_test_case(self):
         window, editor = self.editor('new', None)

@@ -480,7 +480,7 @@ class SuiteController(QObject):
     def run(self, names=None):
         """Run these tests, or all of them for None; return whether the run started."""
         window = self.window
-        if window.engine.running or self.folder is None:
+        if window.engine.running or self.folder is None or not window._close_editor():
             return False
         self.rescan()
         if names is None or len(names) >= len(self.tests) or sum(map(len, names)) + 9 * len(names) > NAMES_LIMIT:
@@ -579,6 +579,9 @@ class SuiteController(QObject):
             if test.result is None:
                 return
             self.active['picked'] = True
+        if not window.leave_editor(test.path):
+            self.mark(window.scenario())
+            return
         window.choose_scenario(test.path)
         if test.result is None:
             window.scenario_chosen()
