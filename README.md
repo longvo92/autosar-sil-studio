@@ -73,6 +73,23 @@ python sil.py project.json --log-to-test drive.json --output drive-test.json
 
 It holds the same inputs in every tick, but names a value only where it changes. Change them and add what you expect; the log is not needed any more.
 
+An AI, or anybody without the project, can write test cases from a catalog of the signals with their units, ranges and the rules of the format. The check needs no compiler:
+
+```
+python sil.py project.json --describe signals.json
+python sil.py project.json --check-test new-test.json
+```
+
+`"draft": true` in a test case says that nobody has approved yet what it expects; reports repeat it.
+
+For a release, run a whole folder of test cases and scenarios and keep its report:
+
+```
+python sil.py project.json --suite tests/release --html release-2.html --previous release-1.html
+```
+
+A broken test does not stop the others. The report is one HTML file with every verdict, the requirements, the tolerances and what changed since the earlier report.
+
 A log scenario is a JSON file next to the log:
 
 ```json

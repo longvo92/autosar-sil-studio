@@ -334,6 +334,20 @@ class TestEditor(WindowCase):
         from PySide6.QtCore import Qt
         self.assertIn('\u00b1 0.5, \u00b1 10 ms', editor.table.headerData(column, Qt.Orientation.Horizontal))
 
+    def test_a_draft_is_approved(self):
+        window, editor = self.editor('draft')
+        self.assertFalse(editor.draft.isChecked())
+        editor.draft.click()
+        self.assertTrue(editor.save())
+        self.assertIs(json.loads(editor.path.read_text(encoding='utf-8'))['draft'], True)
+        editor.check()
+        self.assertEqual(editor.general, [])
+        editor.draft.click()
+        self.assertTrue(editor.save())
+        self.assertNotIn('draft', json.loads(editor.path.read_text(encoding='utf-8')))
+        editor.undo()
+        self.assertTrue(editor.draft.isChecked())
+
     def test_nothing_is_lost(self):
         window, editor = self.editor('keep')
         path, answers = editor.path, ['cancel', 'save']

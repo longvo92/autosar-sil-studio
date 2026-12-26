@@ -333,12 +333,13 @@ def compare(name, baseline, metadata, rows, tolerances, details=None):
 class Baselines:
     """The baseline files of one replay: compare each scenario with its file, and save new ones."""
 
-    def __init__(self, state, work, scenarios, compare_directory, save_directory, keep_changes):
+    def __init__(self, state, work, scenarios, compare_directory, save_directory, keep_changes, results=None):
+        # results are those of earlier runs of the same call, which changes.json keeps.
         self.state, self.work, self.scenarios = state, work, scenarios
         self.columns = state['model']['columns']
         # The record also holds inter-runnable variables, which a baseline leaves out.
         self.record_columns = [*self.columns, *state['model'].get('irv_columns', [])]
-        self.keep_changes, self.results = keep_changes, []
+        self.keep_changes, self.results = keep_changes, [] if results is None else results
         self.compare_directory, self.details = compare_directory, None
         names = [f'{scenario.stem}{SUFFIX}' for scenario in scenarios]
         lowered = [name.casefold() for name in names]
@@ -357,7 +358,8 @@ class Baselines:
             self.hashes = {path: hash_file(path) for path in paths if path.is_file()}
             self.loaded = [load_baseline(path) for path in paths]
             self.names = names
-            (work / 'changes.json').unlink(missing_ok=True)
+            if results is None:
+                (work / 'changes.json').unlink(missing_ok=True)
 
     def describe(self, index, rows, ticks, data, assumptions):
         if self.sources is None:
