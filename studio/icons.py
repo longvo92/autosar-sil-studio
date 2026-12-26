@@ -2,8 +2,9 @@
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
+from studio import theme
 
-ACCENT = '#00619f'
+
 SIZE = 48
 
 
@@ -62,7 +63,7 @@ def draw(painter, name, color):
     elif name == 'settings':
         for y, knob in ((6, 15), (12, 8), (18, 13)):
             lines((4, y), (20, y))
-            painter.setBrush(QColor('white'))
+            painter.setBrush(theme.qcolor('window'))
             painter.drawEllipse(QPointF(knob, y), 2.6, 2.6)
             painter.setBrush(Qt.BrushStyle.NoBrush)
     elif name == 'more':
@@ -100,26 +101,41 @@ def draw(painter, name, color):
     elif name == 'mismatch':
         painter.setBrush(QColor(color))
         painter.drawEllipse(QPointF(12, 12), 8, 8)
-        painter.setPen(QPen(QColor('white'), 2.4))
+        painter.setPen(QPen(theme.qcolor('base'), 2.4))
         lines((9, 9), (15, 15))
         lines((15, 9), (9, 15))
     elif name == 'change':
         fill((12, 3), (22, 20), (2, 20))
 
 
-def pixmap(name, color=ACCENT, size=SIZE):
+def pixmap(name, role='accent', size=SIZE):
+    """role is the name of a color of the theme."""
     image = QPixmap(size, size)
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     painter.scale(size / 24, size / 24)
-    draw(painter, name, color)
+    draw(painter, name, theme.color(role))
     painter.end()
     return image
 
 
-def icon(name, color=ACCENT):
+def icon(name, role='accent'):
     result = QIcon()
-    result.addPixmap(pixmap(name, color))
-    result.addPixmap(pixmap(name, '#a5a5a2'), QIcon.Mode.Disabled)
+    result.addPixmap(pixmap(name, role))
+    result.addPixmap(pixmap(name, 'disabled'), QIcon.Mode.Disabled)
     return result
+
+
+def set_icon(target, name, role='accent'):
+    """Give an action or a button an icon that renew_icons draws again after the theme changed."""
+    target.setProperty('iconName', name)
+    target.setProperty('iconRole', role)
+    target.setIcon(icon(name, role))
+    return target
+
+
+def renew_icons(targets):
+    for target in targets:
+        if target.property('iconName'):
+            target.setIcon(icon(target.property('iconName'), target.property('iconRole')))

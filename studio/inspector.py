@@ -5,11 +5,10 @@ runnable wrote a value. The values of a tick are those at its end; where the sch
 signal before it was written, a note says so.
 """
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout,
                                QWidget)
 
-from studio.icons import icon
+from studio.icons import set_icon
 from studio.model import CHANGE, IRVS, MISMATCH, number_text
 from studio.values import (CHANGE_COLOR, AllValues, FitTable, TickTables, converted, enum_text, fill, keep_low,
                            line)
@@ -18,10 +17,10 @@ from studio.verdict import ElidedLabel
 
 # The names of the sections, as they are stored.
 VALUES, TICK = 'values', 'tick'
-MARKS = {MISMATCH: ('Differs from expected', '#fbdcd7', '#a3201a'),
-         CHANGE: ('Differs from baseline', '#fdeccb', '#8a5200')}
-TITLE_COLOR = QColor('#ececea')
-NOTE_COLOR = '#8a5200'
+MARKS = {MISMATCH: ('Differs from expected', 'bad'),
+         CHANGE: ('Differs from baseline', 'change')}
+TITLE_COLOR = 'title'
+NOTE_COLOR = 'change'
 END_OF_TICK = ('The value at the end of this tick. A note below a row says when the component cannot have read this '
                'one.')
 TICK_BEFORE = 'The value at the end of the tick before'
@@ -133,7 +132,7 @@ class Inspector(QWidget):
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.writer = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         self._font(self.writer, 10)
-        self.debug_button = QPushButton(icon('debug'), 'Debug here')
+        self.debug_button = set_icon(QPushButton('Debug here'), 'debug')
         self.debug_button.setIconSize(QSize(20, 20))
         self.debug_button.setMinimumHeight(32)
         self.debug_button.setAutoDefault(False)
@@ -144,7 +143,7 @@ class Inspector(QWidget):
         self.note.setMinimumHeight(2 * self.note.fontMetrics().lineSpacing() + 2)
         rule = QFrame()
         rule.setFrameShape(QFrame.Shape.HLine)
-        rule.setStyleSheet('color: #c4c4c0;')
+        rule.setProperty('rule', True)
 
         self.list = FitTable(('Signal', 'end of tick', 'tick before', ''), flexible=(0,), least=130, preferred=6,
                              lowest=5)
@@ -221,6 +220,13 @@ class Inspector(QWidget):
         return button
 
     # -- what is shown ----------------------------------------------------------------
+
+    def renew(self):
+        """Fill the lists again in the colors of the theme."""
+        self._structure = None
+        self.values.clear()
+        self.ticks.clear()
+        self.refresh()
 
     def set_run(self, run):
         self.run_data = run
@@ -371,10 +377,10 @@ class Inspector(QWidget):
         kinds = [kind for kind in (MISMATCH, CHANGE) if tick in run.marked_ticks(column, kind)]
         self.mark.setVisible(bool(kinds))
         if kinds:
-            _, background, foreground = MARKS[kinds[0]]
             self.mark.setText('\n'.join(MARKS[kind][0] for kind in kinds))
-            self.mark.setStyleSheet(f'background: {background}; color: {foreground}; font-weight: 600; '
-                                    'padding: 2px 6px; border-radius: 3px;')
+            self.mark.setProperty('badge', MARKS[kinds[0]][1])
+            self.mark.style().unpolish(self.mark)
+            self.mark.style().polish(self.mark)
         self.details.setText(self._details(column, sample).replace('_', '_\u200b'))
         self.details.setVisible(bool(self.details.text()))
 
@@ -569,7 +575,7 @@ class Inspector(QWidget):
                 continue
             self.list.setSpan(row, 0, 1, 4)
             if column is None:
-                item = fill(self.list, row, 0, title, color=TITLE_COLOR, foreground='#191919')
+                item = fill(self.list, row, 0, title, color=TITLE_COLOR, foreground='text')
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)

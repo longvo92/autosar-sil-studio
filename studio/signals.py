@@ -4,11 +4,11 @@ from functools import lru_cache
 import json
 
 from PySide6.QtCore import QMimeData, Qt, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QHBoxLayout, QLineEdit, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from studio import theme
 from studio.icons import icon
 from studio.model import CHANGE, MISMATCH
 from studio.names import shorten
@@ -21,8 +21,6 @@ NAME_ROLE = Qt.ItemDataRole.UserRole + 2
 ALL, DIFFERENT, IN_SCOPE = 'all', 'different', 'scope'
 # With more signals than this the groups start closed, except those with a difference.
 LONG_LIST = 60
-# The frame of a check box.
-FRAME = '#7a7a76'
 
 
 class Search(QLineEdit):
@@ -49,7 +47,7 @@ class Boxes(QStyledItemDelegate):
         if option.features & QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator:
             box = option.widget.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option,
                                                        option.widget)
-            painter.setPen(QColor(FRAME))
+            painter.setPen(theme.qcolor('frame'))
             painter.drawRect(box.adjusted(0, 0, -1, -1))
 
 
@@ -247,11 +245,11 @@ class SignalList(QWidget):
         if column.unit:
             lines.append(f'unit {column.unit}')
         if MISMATCH in marks:
-            item.setIcon(0, icon('mismatch', '#b3261e'))
+            item.setIcon(0, icon('mismatch', 'bad'))
             lines.append('mismatch: differs from its expected value')
         if CHANGE in marks:
             if MISMATCH not in marks:
-                item.setIcon(0, icon('change', '#b86b00'))
+                item.setIcon(0, icon('change', 'change'))
             lines.append('changed: differs from the baseline')
         item.setData(0, Qt.ItemDataRole.ToolTipRole, '\n'.join(lines))
         self.items[column.key] = item

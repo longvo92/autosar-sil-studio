@@ -214,11 +214,13 @@ class WindowCase(unittest.TestCase):
         return window.verdict.state
 
     def assert_state(self, window, state):
+        from studio import theme
+
         self.assertEqual(window.verdict.state, state,
                          f'{window.verdict.sentence.full}\n{window.output.toPlainText()[-3000:]}')
         self.assertEqual(window.verdict.word.text(), state)
         self.assertFalse(window.verdict.icon.pixmap().isNull())
-        green = '#e2f0da' in window.verdict.styleSheet()
+        green = theme.color('ok_back') in window.verdict.styleSheet()
         self.assertEqual(green, state in ('PASS', 'UNCHANGED'), 'Only a passed or unchanged run may look green')
 
 
@@ -1161,7 +1163,7 @@ class TestScreens(WindowCase):
 
         entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
         self.assertEqual(entries, [window.act_edit_log, window.act_convert, window.act_edit_test, window.act_csv,
-                                   window.act_png, window.act_settings])
+                                   window.act_png, window.act_settings, window.theme_menu.menuAction()])
         self.assertIn(window.act_settings, window.more_button.menu().actions())
         window.project_menu.aboutToShow.emit()
         actions = window.project_menu.actions()

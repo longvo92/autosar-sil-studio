@@ -8,12 +8,13 @@ import tempfile
 from uuid import uuid4
 
 from PySide6.QtCore import QRegularExpression, QStandardPaths, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QRegularExpressionValidator
+from PySide6.QtGui import QBrush, QIcon, QRegularExpressionValidator
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton,
                                QVBoxLayout, QWidget)
 
+from studio import theme
 from studio.icons import icon
 from studio.runner import EngineProcess
 from studio.session import (DOCUMENTS_VARIABLE, PROJECTS_FOLDER, RunSettings, error_locations, error_summary,
@@ -261,7 +262,7 @@ class NewProjectDialog(Dialog):
         for button in (self.up, self.down):
             row.addWidget(button)
         self.warning = QLabel()
-        self.warning.setStyleSheet('color: #a3201a;')
+        theme.set_tone(self.warning, 'bad')
         self.warning.setWordWrap(True)
         row.addWidget(self.warning, 1)
         order_layout.addLayout(row)
@@ -687,13 +688,13 @@ class NewProjectDialog(Dialog):
         for row, entry in enumerate(self.entries):
             proposal = entry['reason'].startswith('proposal')
             proposals += proposal
-            color = QColor('#fdefc3') if proposal else None
+            color = 'warn_back' if proposal else None
             period = 'init' if entry['period_ms'] is None else str(entry['period_ms'])
             why = f'Proposal{entry["reason"].removeprefix("proposal")}' if proposal else entry['reason']
             for column, text in enumerate((str(row), entry['instance'], entry['event'], period, why)):
                 item = fill(self.schedule, row, column, text, color=color)
                 if column == 4:
-                    item.setIcon(icon('unchecked', '#6e4a00') if proposal else QIcon())
+                    item.setIcon(icon('unchecked', 'warn') if proposal else QIcon())
         if selected is not None:
             self.schedule.selectRow(selected)
         else:
@@ -763,7 +764,7 @@ class NewProjectDialog(Dialog):
 
 
 # How --check-log names what sets an input: (state, shown word, background), what needs a look first.
-CHECK_STATES = (('problem', 'Problem', '#fbe0dc'), ('empty', 'No data', '#fdefc3'), ('unset', 'Not set', '#fdefc3'),
+CHECK_STATES = (('problem', 'Problem', 'bad_back'), ('empty', 'No data', 'warn_back'), ('unset', 'Not set', 'warn_back'),
                 ('remark', 'Note', None), ('constant', 'Constant', None), ('ok', 'OK', None))
 
 
@@ -841,7 +842,7 @@ class LogScenarioDialog(Dialog):
         summary.addWidget(self.change_button)
         self.missing = QLabel()
         self.missing.setWordWrap(True)
-        self.missing.setStyleSheet('color: #a3201a; font-weight: 600;')
+        theme.set_tone(self.missing, 'bad', bold=True)
         self.dbc = QTableWidget(0, 2)
         self.dbc.setHorizontalHeaderLabels(['DBC file', 'Channel (empty: all)'])
         self.dbc.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -1014,7 +1015,7 @@ class LogScenarioDialog(Dialog):
             _, word, color = CHECK_STATES[order.index(entry['state'])]
             frames = '' if entry['frames'] is None else str(entry['frames'])
             for column, text in enumerate((word, entry['name'], entry['source'], frames, entry['text'])):
-                fill(self.check_table, row, column, text, color=QColor(color) if color and column == 0 else None,
+                fill(self.check_table, row, column, text, color=color if color and column == 0 else None,
                      align_right=column == 3)
         header = self.check_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -1067,7 +1068,7 @@ class LogScenarioDialog(Dialog):
         self.dbc.insertRow(row)
         file = QTableWidgetItem(str(path))
         item = QTableWidgetItem(channel)
-        item.setForeground(QBrush(QColor('#191919')))
+        item.setForeground(QBrush(theme.qcolor('text')))
         self.dbc.setItem(row, 0, file)
         self.dbc.setItem(row, 1, item)
         self._check_missing()
@@ -1097,7 +1098,7 @@ class LogScenarioDialog(Dialog):
             item = self.dbc.item(row, 0)
             if item is not None:
                 gone = item.text().strip() in missing
-                item.setIcon(icon('unchecked', '#a3201a') if gone else QIcon())
+                item.setIcon(icon('unchecked', 'bad') if gone else QIcon())
                 item.setToolTip(f'Missing: {item.text()}' if gone else item.text())
         self.dbc.blockSignals(False)
         if missing:
@@ -1337,7 +1338,7 @@ class ValueRangeDialog(Dialog):
         self.setWindowTitle('Fixed value range')
         self.low, self.high = QLineEdit(f'{low:.6g}'), QLineEdit(f'{high:.6g}')
         self.problem = QLabel()
-        self.problem.setStyleSheet('color: #a3180e;')
+        theme.set_tone(self.problem, 'bad')
         self.values = None
         form = QFormLayout()
         suffix = f' [{unit}]' if unit else ''

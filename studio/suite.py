@@ -11,12 +11,11 @@ import shutil
 import time
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from sil_suite import GOOD, ORDER, RESULTS_FILE, find_tests
-from studio.icons import icon, pixmap
+from studio.icons import icon
 from studio.model import CHANGE, Run, column_key
 from studio.session import (InputWatch, baseline_file, project_folder, replace_file, suite_arguments)
 from studio.verdict import STYLES, ElidedLabel
@@ -147,10 +146,18 @@ class SuitePanel(QWidget):
 
     def _icon(self, state):
         if state not in self._icons:
-            _, color, name = STYLES[state]
-            self._icons[state] = icon(name, color)
-            self._icons[state].addPixmap(pixmap(name, 'white'), QIcon.Mode.Selected)
+            tone, name = STYLES[state]
+            self._icons[state] = icon(name, tone)
         return self._icons[state]
+
+    def renew(self):
+        """Draw the icons again after the theme changed."""
+        self._icons = {}
+        for test in self.tests.values():
+            item = self.items[test.name]
+            item.takeChildren()
+            self._fill(test)
+        self.refresh()
 
     def set_tests(self, tests):
         """Build the list anew; tests are {name: Test} in their order."""

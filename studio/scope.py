@@ -1,21 +1,22 @@
 """The scope: one lane per signal with its own value axis, one time axis and two cursors, drawn with pyqtgraph."""
+from contextlib import contextmanager
 import json
 import math
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QDrag, QKeySequence, QShortcut
+from PySide6.QtGui import QBrush, QDrag, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QToolTip, QVBoxLayout, QWidget)
 
+from studio import theme
 from studio.model import CHANGE, MISMATCH, decimate, merge_spans, spans
 from studio.values import converted, enum_text
 
 
 KEYS_MIME = 'application/x-aswsil-keys'
 LANE_MIME = 'application/x-aswsil-lane'
-COLORS = ('#00619f', '#c4440f', '#7e2f8e', '#806000', '#17714f', '#a8195b', '#3a46b0', '#5b5b57')
 AXIS_WIDTH = 96
 RIGHT_MARGIN = 22
 MIN_LANE_HEIGHT = 62
@@ -23,12 +24,6 @@ MIN_LANE_HEIGHT = 62
 GRAB = 6
 # Value changes in view above which a line is drawn one pixel wide; Qt strokes wider pens far too slowly then.
 DENSE = 600
-
-
-def light(color, alpha):
-    result = QColor(color)
-    result.setAlpha(alpha)
-    return result
 
 
 class Spans(pg.GraphicsObject):
@@ -313,7 +308,10 @@ class Scope(QWidget):
                             self.scroll)
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.empty.setStyleSheet('color: #454542; font-size: 11pt;')
+        theme.set_tone(self.empty, 'soft')
+        font = self.empty.font()
+        font.setPointSize(11)
+        self.empty.setFont(font)
         self.empty.hide()
 
         self.ruler = pg.PlotWidget(axisItems={'bottom': TimeAxis()}, enableMenu=False)
@@ -328,7 +326,7 @@ class Scope(QWidget):
         left.setPen(pg.mkPen(None))
         item.getViewBox().setMaximumHeight(1)
         item.getViewBox().disableAutoRange()
-        self.ruler_label = pg.TextItem('time, ms', color='#5c5c59', anchor=(0, 0))
+        self.ruler_label = pg.TextItem('time, ms', color=theme.color('soft'), anchor=(0, 0))
         self.ruler_label.setParentItem(item)
         self.ruler_label.setPos(8, 10)
 
@@ -374,7 +372,6 @@ class Scope(QWidget):
         layout.addLayout(bar)
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.ruler)
-        self.empty_hint = pg.TextItem('', color='#5c5c59')
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         for keys, action in (('F', self.fit), ('C', self.fit_cursors), ('Z', self.zoom_box.toggle),
                              ('T', self.fit_time), ('V', self.fit_values),
@@ -707,25 +704,25 @@ class Scope(QWidget):
     def _fill(self, lane):
         """Create the items of one lane; update_curves gives them their points."""
         run, plot = self.run_data, lane.plot
-        warmup = Spans(QBrush(QColor(120, 120, 115, 110), Qt.BrushStyle.BDiagPattern))
+        warmup = Spans(QBrush(theme.qcolor('shade_warmup', 110), Qt.BrushStyle.BDiagPattern))
         warmup.set_spans([(0, min(run.warmup_ms, run.duration_ms))] if run.warmup_ms else [])
         items = [(warmup, -30)]
         held = [span for column in lane.columns for span in run.held(column)]
-        strip = Spans(QBrush(QColor(214, 150, 0, 200)), strip=4)
+        strip = Spans(QBrush(theme.qcolor('shade_held', 200)), strip=4)
         strip.set_spans(sorted(held))
         items.append((strip, -20))
-        for kind, color in ((CHANGE, QColor(232, 138, 0, 60)), (MISMATCH, QColor(196, 36, 24, 55))):
+        for kind, color in ((CHANGE, theme.qcolor('shade_change', 60)), (MISMATCH, theme.qcolor('shade_bad', 55))):
             ticks = [run.marked_ticks(column, kind) for column in lane.columns]
             shade = Spans(QBrush(color))
             shade.set_spans(spans(np.unique(np.concatenate(ticks))) * run.tick_ms)
             items.append((shade, -25))
         # When an expected value may come true.
-        windows = Spans(QBrush(QColor(60, 110, 190, 38)))
+        windows = Spans(QBrush(theme.qcolor('shade_window', 38)))
         windows.set_spans(sorted(span for column in lane.columns for span in run.time_windows(column)))
         items.append((windows, -28))
         # A single NaN or infinity is a gap that no pixel of a long run shows.
         invalid = [run.invalid_ticks(column) for column in lane.columns]
-        bad = Spans(QBrush(QColor(170, 0, 150, 230)), strip=8)
+        bad = Spans(QBrush(theme.qcolor('shade_invalid', 230)), strip=8)
         bad.set_spans(spans(np.unique(np.concatenate(invalid))) * run.tick_ms)
         items.append((bad, -15))
         lane.shades = {'warmup': warmup, 'held': strip, CHANGE: items[2][0], MISMATCH: items[3][0], 'invalid': bad,
@@ -735,24 +732,28 @@ class Scope(QWidget):
             plot.addItem(item, ignoreBounds=True)
 
         base = run.columns.index(lane.columns[0]) if lane.columns else 0
-        lane.curves, lane.scatters, lane.dots, parts = [], [], [], []
+        lane.curves, lane.scatters, lane.dots, lane.colors, parts = [], [], [], {}, []
         units = {column.unit for column in lane.columns if column.unit}
         for slot, column in enumerate(lane.columns):
-            color = COLORS[(lane.axis.index + slot) % len(COLORS)] if len(lane.columns) == 1 else \
-                COLORS[(base + slot) % len(COLORS)]
-            column_color = QColor(color)
+            role_of = theme.lane_color((lane.axis.index if len(lane.columns) == 1 else base) + slot)
+            lane.colors[column.key] = role_of
+            color, column_color = theme.color(role_of), theme.qcolor(role_of)
+
+            def light(alpha, name=role_of):
+                return theme.qcolor(name, alpha)
+
             # (role, values, pen, pen of a dense line, z)
-            styles = (('expected', run.expected, pg.mkPen(light(color, 80), width=5),
-                       pg.mkPen(light(color, 110), width=1), 1),
-                      ('baseline', run.baseline, pg.mkPen(light('#222222', 190), width=1,
+            styles = (('expected', run.expected, pg.mkPen(light(80), width=5),
+                       pg.mkPen(light(110), width=1), 1),
+                      ('baseline', run.baseline, pg.mkPen(light(190, 'baseline'), width=1,
                                                           style=Qt.PenStyle.DashLine),
-                       pg.mkPen(light('#222222', 150), width=1, style=Qt.PenStyle.DotLine), 4),
-                      ('band', self._band(0), pg.mkPen(light(color, 120), width=1), pg.mkPen(light(color, 90), width=1), 2),
-                      ('band', self._band(1), pg.mkPen(light(color, 120), width=1), pg.mkPen(light(color, 90), width=1), 2),
-                      ('low', self._limit(0), pg.mkPen(light(color, 150), width=1), pg.mkPen(light(color, 110), width=1),
+                       pg.mkPen(light(150, 'baseline'), width=1, style=Qt.PenStyle.DotLine), 4),
+                      ('band', self._band(0), pg.mkPen(light(120), width=1), pg.mkPen(light(90), width=1), 2),
+                      ('band', self._band(1), pg.mkPen(light(120), width=1), pg.mkPen(light(90), width=1), 2),
+                      ('low', self._limit(0), pg.mkPen(light(150), width=1), pg.mkPen(light(110), width=1),
                        2),
-                      ('high', self._limit(1), pg.mkPen(light(color, 150), width=1),
-                       pg.mkPen(light(color, 110), width=1), 2),
+                      ('high', self._limit(1), pg.mkPen(light(150), width=1),
+                       pg.mkPen(light(110), width=1), 2),
                       ('actual', run.series, pg.mkPen(column_color, width=1.6), pg.mkPen(column_color, width=1), 3))
             for role, source, pen, thin, z in styles:
                 data = source(column, self.physical)
@@ -764,8 +765,8 @@ class Scope(QWidget):
                 plot.addItem(curve, ignoreBounds=True)
                 lane.curves.append((role, column, data, curve))
                 if np.isnan(data).any():
-                    symbol, size, color_ = {'expected': ('o', 9, light(color, 90)), 'band': ('o', 4, light(color, 120)), 'baseline': ('x', 8, '#333333'),
-                                            'low': ('t1', 9, light(color, 150)), 'high': ('t', 9, light(color, 150)),
+                    symbol, size, color_ = {'expected': ('o', 9, light(90)), 'band': ('o', 4, light(120)), 'baseline': ('x', 8, light(230, 'baseline')),
+                                            'low': ('t1', 9, light(150)), 'high': ('t', 9, light(150)),
                                             'actual': ('o', 4, column_color)}[role]
                     dots = pg.ScatterPlotItem(symbol=symbol, size=size, pen=pg.mkPen(color_), brush=pg.mkBrush(color_),
                                               pxMode=True)
@@ -775,7 +776,7 @@ class Scope(QWidget):
                     lane.dots.append((ticks * run.tick_ms, data[ticks], dots))
             logged = run.logged(column, self.physical)
             if logged is not None:
-                scatter = pg.ScatterPlotItem(size=6, pen=pg.mkPen(column_color), brush=pg.mkBrush('#ffffff'),
+                scatter = pg.ScatterPlotItem(size=6, pen=pg.mkPen(column_color), brush=pg.mkBrush(theme.color('base')),
                                              pxMode=True)
                 scatter.setZValue(5)
                 plot.addItem(scatter, ignoreBounds=True)
@@ -783,8 +784,6 @@ class Scope(QWidget):
             label = f'{column.label}'
             unit = f' [{column.unit}]' if column.unit and self.physical else ''
             parts.append(f'<span style="color:{color};font-weight:600">&#9632; {escape(label + unit)}</span>')
-        lane.colors = {column.key: COLORS[(lane.axis.index + slot) % len(COLORS)] if len(lane.columns) == 1
-                       else COLORS[(base + slot) % len(COLORS)] for slot, column in enumerate(lane.columns)}
         roles = {role for role, *_ in lane.curves}
         keys = [text for role, text in (('expected', 'thick: expected'), ('baseline', 'dashed: baseline'))
                 if role in roles]
@@ -797,13 +796,13 @@ class Scope(QWidget):
         if lane.scatters:
             keys.append('points: logged')
         if keys:
-            parts.append(f'<span style="color:#5c5c59">{", ".join(keys)}</span>')
+            parts.append(f'<span style="color:{theme.color("soft")}">{", ".join(keys)}</span>')
         if any(column.key == self.preview for column in lane.columns):
             # The word comes first, so that a long name cannot push it out of the lane.
-            parts.insert(0, '<span style="color:#8a5200;font-weight:600">preview</span>')
-            parts.append('<span style="color:#8a5200">check its box to keep it</span>')
+            parts.insert(0, f'<span style="color:{theme.color("change")};font-weight:600">preview</span>')
+            parts.append(f'<span style="color:{theme.color("change")}">check its box to keep it</span>')
         lane.legend_text = ' &nbsp; '.join(parts)
-        lane.legend = pg.TextItem(html=f'<div>{lane.legend_text}</div>', fill=pg.mkBrush(255, 255, 255, 215))
+        lane.legend = pg.TextItem(html=f'<div>{lane.legend_text}</div>', fill=pg.mkBrush(theme.qcolor('base', 215)))
         lane.legend.textItem.document().setDocumentMargin(1)
         lane.legend.updateTextPos()
         lane.legend.setParentItem(lane.box)
@@ -818,7 +817,7 @@ class Scope(QWidget):
             and not any(column.scaled for column in lane.columns) else None
 
         lane.cursors = []
-        for style, color in ((Qt.PenStyle.SolidLine, '#111111'), (Qt.PenStyle.DashLine, '#0a7a3d')):
+        for style, color in ((Qt.PenStyle.SolidLine, theme.color('cursor')), (Qt.PenStyle.DashLine, theme.color('cursor_b'))):
             line = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(color, width=1, style=style))
             line.setZValue(10)
             plot.addItem(line, ignoreBounds=True)
@@ -1044,20 +1043,52 @@ class Scope(QWidget):
         self.update_curves()
         self._show_readout()
 
+    def renew(self):
+        """Draw everything again in the colors of the theme."""
+        self.view.setBackground(theme.color('base'))
+        self.ruler.setBackground(theme.color('base'))
+        axis = self.ruler.getPlotItem().getAxis('bottom')
+        axis.setPen(theme.color('axis'))
+        axis.setTextPen(theme.color('axis'))
+        self.ruler_label.setColor(theme.color('soft'))
+        if self.run_data is not None:
+            self._rebuild([list(lane.columns) for lane in self.lanes], [lane.y_range for lane in self.lanes])
+
+    def paper_image(self):
+        """The picture of grab_image in the light look, which also reads well in a document."""
+        if theme.current() == 'light':
+            return self.grab_image()
+        with theme.using('light'), light_foreground():
+            self.renew()
+            image = self.grab_image()
+        self.renew()
+        return image
+
     def grab_image(self):
         """The scope with its time axis, including lanes outside the visible part."""
-        from PySide6.QtCore import QPoint
         from PySide6.QtGui import QPainter, QPixmap
 
         lanes, ruler = self.view.grab(), self.ruler.grab()
         width = max(lanes.width(), ruler.width())
         image = QPixmap(width, lanes.height() + ruler.height())
-        image.fill(QColor('white'))
+        image.fill(theme.qcolor('base'))
         painter = QPainter(image)
         painter.drawPixmap(QPoint(0, 0), lanes)
         painter.drawPixmap(QPoint(0, lanes.height()), ruler)
         painter.end()
         return image
+
+
+@contextmanager
+def light_foreground():
+    """What pyqtgraph gives to new axes, taken from the theme that is used now."""
+    names = {'background': 'base', 'foreground': 'axis'}
+    previous = {name: pg.getConfigOption(name) for name in names}
+    pg.setConfigOptions(**{name: theme.color(role) for name, role in names.items()})
+    try:
+        yield
+    finally:
+        pg.setConfigOptions(**previous)
 
 
 def escape(text):

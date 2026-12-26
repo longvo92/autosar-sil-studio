@@ -1,17 +1,18 @@
 """The tables of the inspector: the values of all shown signals, and the runnables and calls of a tick."""
 from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QPalette
+from PySide6.QtGui import QBrush, QPalette
 from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QLayout, QPushButton, QSizePolicy, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from studio import theme
 from studio.model import CHANGE, MISMATCH, number_text
 from studio.names import shorten
 
 
 HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A', 'Min', 'Max')
 RAW, PHYSICAL, TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA, MIN, MAX = range(len(HEADERS))
-MISMATCH_COLOR, CHANGE_COLOR = QColor('#fbdcd7'), QColor('#fdeccb')
+MISMATCH_COLOR, CHANGE_COLOR = 'bad_back', 'change_back'
 ROW_HEIGHT = 21
 # The space on each side of the text of a cell.
 PAD = 6
@@ -35,7 +36,7 @@ def table(headers, stretch=0, kind=QTableWidget):
 
 
 def fill(widget, row, column, text, *, align_right=False, color=None, tooltip=None, foreground=None):
-    """Set one cell, reusing its item so that moving the cursor stays fast."""
+    """Set one cell, reusing its item so that moving the cursor stays fast; the colors are names of the theme."""
     item = widget.item(row, column)
     if item is None:
         item = QTableWidgetItem()
@@ -43,8 +44,8 @@ def fill(widget, row, column, text, *, align_right=False, color=None, tooltip=No
     item.setText(text)
     item.setTextAlignment((Qt.AlignmentFlag.AlignRight if align_right else Qt.AlignmentFlag.AlignLeft)
                           | Qt.AlignmentFlag.AlignVCenter)
-    item.setBackground(QBrush(color) if color else QBrush())
-    item.setForeground(QBrush(QColor(foreground)) if foreground else QBrush())
+    item.setBackground(QBrush(theme.qcolor(color)) if color else QBrush())
+    item.setForeground(QBrush(theme.qcolor(foreground)) if foreground else QBrush())
     item.setToolTip(text if tooltip is None else tooltip)
     return item
 
@@ -366,7 +367,7 @@ class TickTables(QWidget):
         self.run_title = line(QLabel('Runnables of this tick, in order'))
         self.reason = line(QLabel())
         self.reason.setWordWrap(True)
-        self.reason.setStyleSheet('color: #6e4a00;')
+        theme.set_tone(self.reason, 'warn')
         self.reason.hide()
         self.runnables = FitTable(('#', 'Component', 'Runnable', 'ms', ''), flexible=(1, 2), least=70, preferred=4,
                                   lowest=2)

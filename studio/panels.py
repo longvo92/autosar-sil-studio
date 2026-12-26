@@ -2,11 +2,12 @@
 import re
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QFont, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QHeaderView, QLabel, QPlainTextEdit, QTableWidget, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
 from sil_scenarios import group_assumptions
+from studio import theme
 from studio.model import CHANGE, MISMATCH, number_text
 from studio.session import ARXML_PROBLEM, BUILD_ERROR
 from studio.values import fill, table
@@ -75,7 +76,7 @@ class MismatchPanel(QWidget):
             wanted = run.with_tolerance(column, tick, wanted, unit=unit, limits=other is None) \
                 if kind == MISMATCH else wanted + unit
             fill(self.table, row, 0, column.label, tooltip=column.name)
-            fill(self.table, row, 1, kind, foreground='#b3261e' if kind == MISMATCH else '#8a5200')
+            fill(self.table, row, 1, kind, foreground='bad' if kind == MISMATCH else 'change')
             fill(self.table, row, 2, f'{run.time_ms(tick)} ms', align_right=True)
             fill(self.table, row, 3, str(count), align_right=True)
             fill(self.table, row, 4, f'now {actual}, {label} {wanted}')
@@ -141,12 +142,12 @@ class ErrorColors(QSyntaxHighlighter):
         style = QTextCharFormat()
         if (BUILD_ERROR.search(text) or ARXML_PROBLEM.search(text)
                 or text.startswith(('FAIL', 'ERROR', 'CHANGED')) or re.search(r'\bFAIL\b expect|ms FAIL ', text)):
-            style.setForeground(QColor('#b3261e'))
+            style.setForeground(theme.qcolor('bad'))
             style.setFontWeight(QFont.Weight.DemiBold)
         elif text in ('PASS', 'UNCHANGED') or text.startswith('UNCHANGED:'):
-            style.setForeground(QColor('#2f6d12'))
+            style.setForeground(theme.qcolor('ok'))
         elif text.startswith(('NOT CHECKED', 'Assumptions for')):
-            style.setForeground(QColor('#8a5200'))
+            style.setForeground(theme.qcolor('change'))
         else:
             return
         self.setFormat(0, len(text), style)

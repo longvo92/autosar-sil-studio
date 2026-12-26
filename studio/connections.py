@@ -1,9 +1,10 @@
 """One neighborhood of the composition: what feeds a component on the left, who reads from it on the right."""
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtGui import QBrush, QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtWidgets import (QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem,
                                QGraphicsView, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget)
 
+from studio import theme
 from studio.model import IRVS, UNREAD, number_text
 
 
@@ -20,8 +21,8 @@ class Box(QGraphicsRectItem):
     def __init__(self, rect, title, subtitle, click, selected=False):
         super().__init__(rect)
         self.click = click
-        self.setPen(QPen(QColor('#c4440f' if selected else '#8b8b86'), 2.2 if selected else 1.1))
-        self.setBrush(QBrush(QColor('#fff6dd' if selected else '#f1f1ee' if click else '#ffffff')))
+        self.setPen(QPen(theme.qcolor('box_mark' if selected else 'box_line'), 2.2 if selected else 1.1))
+        self.setBrush(QBrush(theme.qcolor('box_center' if selected else 'box_near' if click else 'box')))
         if click:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         font = QFont()
@@ -32,7 +33,7 @@ class Box(QGraphicsRectItem):
             label = QGraphicsSimpleTextItem(QFontMetrics(style).elidedText(text, Qt.TextElideMode.ElideMiddle,
                                                                           int(rect.width()) - 14), self)
             label.setFont(style)
-            label.setBrush(QBrush(QColor('#5c5c59' if offset > 3 else '#00497a' if click else '#191919')))
+            label.setBrush(QBrush(theme.qcolor('soft' if offset > 3 else 'busy' if click else 'text')))
             label.setPos(rect.left() + 7, rect.top() + offset)
         self.setToolTip(title + (f'\nClick to make {title} the center' if click else ''))
 
@@ -57,7 +58,7 @@ class Link(QGraphicsPathItem):
         self.click = click
         self.hit = QPainterPath(start)
         self.hit.lineTo(end)
-        self.setPen(QPen(QColor('#00619f' if selected else '#8b8b86'), 2.4 if selected else 1.3))
+        self.setPen(QPen(theme.qcolor('accent' if selected else 'box_line'), 2.4 if selected else 1.3))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def shape(self):
@@ -162,6 +163,9 @@ class Connections(QWidget):
     def set_travel(self, back, forward):
         self.back.setEnabled(back)
         self.forward.setEnabled(forward)
+
+    def renew(self):
+        self._draw()
 
     # -- drawing ----------------------------------------------------------------------
 
@@ -269,7 +273,7 @@ class Connections(QWidget):
             font = QFont()
             font.setBold(True)
             text.setFont(font)
-            text.setBrush(QBrush(QColor('#00497a')))
+            text.setBrush(QBrush(theme.qcolor('busy')))
         self.scene.addItem(link)
         self.scene.addItem(text)
         self.links[column.key] = link

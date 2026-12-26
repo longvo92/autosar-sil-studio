@@ -4,22 +4,23 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
 
 from sil_scenarios import group_assumptions, inputs_without_data
+from studio import theme
 from studio.icons import pixmap
 
 
-# state: (background, foreground, icon)
+# state: (tone, icon); the theme has a color and one with _back for the surface of every tone.
 STYLES = {
-    'PASS': ('#e2f0da', '#2a620f', 'ok'),
-    'UNCHANGED': ('#e2f0da', '#2a620f', 'ok'),
-    'FAIL': ('#fbe0dc', '#a3201a', 'bad'),
-    'CHANGED': ('#fbe0dc', '#a3201a', 'bad'),
-    'ERROR': ('#fbe0dc', '#a3201a', 'bad'),
-    'NOT CHECKED': ('#fdefc3', '#6e4a00', 'unchecked'),
-    'OUTDATED': ('#dededb', '#484845', 'outdated'),
-    'STOPPED': ('#dededb', '#484845', 'stop'),
-    'RUNNING': ('#dcebf6', '#00497a', 'running'),
-    'NOT RUN': ('#ececea', '#484845', 'idle'),
-    'NO PROJECT': ('#ececea', '#484845', 'idle'),
+    'PASS': ('ok', 'ok'),
+    'UNCHANGED': ('ok', 'ok'),
+    'FAIL': ('bad', 'bad'),
+    'CHANGED': ('bad', 'bad'),
+    'ERROR': ('bad', 'bad'),
+    'NOT CHECKED': ('warn', 'unchecked'),
+    'OUTDATED': ('old', 'outdated'),
+    'STOPPED': ('old', 'stop'),
+    'RUNNING': ('busy', 'running'),
+    'NOT RUN': ('idle', 'idle'),
+    'NO PROJECT': ('idle', 'idle'),
 }
 
 
@@ -92,10 +93,7 @@ class VerdictBar(QFrame):
         """action is (text, tooltip) of the button for the next step, assumptions their lines and tip what the
         tooltip of the sentence holds beyond the sentence."""
         self.state = state
-        background, foreground, name = STYLES[state]
-        self.setStyleSheet(f'#verdictBar {{ background: {background}; border-bottom: 1px solid #c4c4c0; }} '
-                           f'#verdictBar QLabel {{ color: {foreground}; }}')
-        self.icon.setPixmap(pixmap(name, foreground, 24))
+        self.renew()
         self.word.setText(state)
         self.scenario.set_text(scenario)
         self.scenario.setFixedWidth(min(self.scenario.fontMetrics().horizontalAdvance(scenario) + 2, NAME_WIDTH))
@@ -115,6 +113,14 @@ class VerdictBar(QFrame):
             self.assumptions_button.setToolTip('\n'.join([
                 'What this verdict assumes and the scenario did not set',
                 *(f'{len(lines)}  {title}' for _, title, lines in groups)]))
+
+    def renew(self):
+        """Take the colors of the state from the theme."""
+        tone, name = STYLES[self.state]
+        self.setStyleSheet(f'#verdictBar {{ background: {theme.color(tone + "_back")}; '
+                           f'border-bottom: 1px solid {theme.color("line")}; }} '
+                           f'#verdictBar QLabel {{ color: {theme.color(tone)}; }}')
+        self.icon.setPixmap(pixmap(name, tone, 24))
 
     def set_action(self, action):
         self.action_button.setVisible(action is not None)

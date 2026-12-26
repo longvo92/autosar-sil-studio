@@ -4,13 +4,14 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QStyledItemDelegate, QTableView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from sil_build import load_generation, replay_fields
 from sil_testcase import Names, find_problems
+from studio import theme
 from studio.dialogs import Dialog, digits_only, quiet_button
 from studio.runner import EngineProcess
 from studio.session import InputWatch, error_summary, free_name, generate_arguments, replace_file, testcase_folder
@@ -18,8 +19,7 @@ from studio.testcase import EXPECT, SET, SYNTAX, CaseDocument, format_cell, numb
 
 
 TIME, COMMENT = 'time', 'comment'
-HELD, PROBLEM, FAILED = QColor('#9a9a94'), QColor('#ffd9d4'), QColor('#f3a79d')
-TINT = {SET: QColor('#f3f8fc'), EXPECT: QColor('#fbf8ee')}
+TINT = {SET: 'cell_set', EXPECT: 'cell_expect'}
 # More columns than these are not shown at once when a file is opened.
 SHOWN_COLUMNS = 60
 
@@ -138,10 +138,11 @@ class StepTable(QAbstractTableModel):
             return (Qt.AlignmentFlag.AlignLeft if part == COMMENT else Qt.AlignmentFlag.AlignRight) \
                 | Qt.AlignmentFlag.AlignVCenter
         if role == roles.ForegroundRole and part == SET and self.document.value(row, part, name) is None:
-            return HELD
+            return theme.qcolor('held')
         key = self.document.steps[row].uid, 'time_ms' if part == TIME else part, name
         if role == roles.BackgroundRole:
-            return PROBLEM if key in self.problems else FAILED if key in self.failures else TINT.get(part)
+            tint = 'cell_problem' if key in self.problems else 'cell_failed' if key in self.failures else TINT.get(part)
+            return tint and theme.qcolor(tint)
         if role == roles.ToolTipRole:
             found = self.problems.get(key) or self.failures.get(key)
             if found:
@@ -164,7 +165,7 @@ class StepTable(QAbstractTableModel):
                 return 'Time, ms' if part == TIME else 'Comment'
             return f'{"Set" if part == SET else "Expect"}\n{name}\n{self._unit(part, name)}'
         if role == Qt.ItemDataRole.ForegroundRole:
-            return {SET: QColor('#00518a'), EXPECT: QColor('#7a4a00')}.get(part)
+            return {SET: theme.qcolor('set'), EXPECT: theme.qcolor('expect')}.get(part)
         if role == Qt.ItemDataRole.ToolTipRole:
             return f'{name}\n{SYNTAX}' if part == EXPECT else name or None
         return None
@@ -827,6 +828,12 @@ class CaseEditor(Dialog):
                                                   **({name: entry} if entry else {})})
             self._changed()
 
+    def renew(self):
+        """Take the colors of the theme."""
+        self.table.repaint_cells()
+        self.table.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self.table.columns) - 1)
+        self._show_state()
+
     # -- state --------------------------------------------------------------------------
 
     def _hidden(self):
@@ -836,27 +843,27 @@ class CaseEditor(Dialog):
     def _show_state(self):
         name = self.path.name if self.path else 'New test case'
         self.setWindowTitle(f'{name}{"*" if self.document.dirty else ""} - Test case')
-        count, color = len(self.table.problems) + len(self.general), '#191919'
+        count, tone = len(self.table.problems) + len(self.general), 'text'
         hidden, failed = len(self._hidden()), len(self.table.failures)
         if self.catalog_error:
-            text, color = f'The project cannot be read, so nothing is checked here: {self.catalog_error}', '#a3201a'
+            text, tone = f'The project cannot be read, so nothing is checked here: {self.catalog_error}', 'bad'
         elif self.table.names is None:
             text = 'Reading the project...'
         elif count:
             first = (self.general or list(self.table.problems.values()))[0]
-            text, color = f'{count} problem{"s" * (count > 1)}: {first}', '#a3201a'
+            text, tone = f'{count} problem{"s" * (count > 1)}: {first}', 'bad'
         elif not any(self.table.shown.values()):
             text = 'Choose the signals to set and to check with Signals...'
         elif failed:
-            text, color = f'{failed} check{"s" * (failed > 1)} failed in the last run; rest the mouse on a red cell', \
-                '#a3201a'
+            text, tone = f'{failed} check{"s" * (failed > 1)} failed in the last run; rest the mouse on a red cell', \
+                'bad'
         else:
             text = 'Nothing is wrong with the format.' + ('' if self.document.names(EXPECT) else
                                                           ' Nothing is expected yet, so a run would be NOT CHECKED.')
         if hidden:
             text += f'  {hidden} used signal{"s have" if hidden > 1 else " has"} no column; see Signals...'
         self.status.setText(text)
-        self.status.setStyleSheet(f'color: {color};')
+        theme.set_tone(self.status, tone)
         self.problem_button.setVisible(bool(self.table.problems or self.table.failures))
         self.problem_button.setText('Go to problem' if self.table.problems else 'Go to failed check')
         self._enable()

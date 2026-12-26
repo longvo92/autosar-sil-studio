@@ -5,7 +5,8 @@ from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QToolButton, QVBoxLayout, QWidget)
 
-from studio.icons import icon
+from studio import theme
+from studio.icons import icon, set_icon
 from studio.panels import OutputPanel
 from studio.session import project_title
 from studio.values import fill, table
@@ -26,7 +27,7 @@ def heading(label, size):
 
 def large_button(name, text=''):
     button = QPushButton(text)
-    button.setIcon(icon(name))
+    set_icon(button, name)
     button.setIconSize(QSize(24, 24))
     button.setMinimumHeight(48)
     font = button.font()
@@ -103,7 +104,7 @@ class StartPage(QWidget):
         layout.addSpacing(16)
         layout.addWidget(heading(QLabel('Recent projects'), 11))
         self.empty = QLabel('None yet. A project appears here after it was opened.')
-        self.empty.setStyleSheet('color: #6c6c68;')
+        theme.set_tone(self.empty, 'soft')
         layout.addWidget(self.empty)
         self.recent = RecentList()
         self.recent.setTextElideMode(Qt.TextElideMode.ElideMiddle)
@@ -128,8 +129,7 @@ class StartPage(QWidget):
         self.drop_area.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.drop_area.setWordWrap(True)
         self.drop_area.setMinimumHeight(84)
-        self.drop_area.setStyleSheet('border: 2px dashed #9a9a96; border-radius: 6px; color: #454542; '
-                                     'background: #fafaf8; font-size: 11pt;')
+        self.drop_area.setProperty('drop', True)
         layout.addWidget(self.drop_area)
         layout.addStretch(1)
         self.set_recent([])
@@ -146,7 +146,7 @@ class StartPage(QWidget):
             item = QListWidgetItem(f'{project_title(path)}{mark}\n{Path(path).parent}', self.recent)
             item.setData(Qt.ItemDataRole.UserRole, path)
             item.setData(Qt.ItemDataRole.UserRole + 1, missing)
-            item.setIcon(icon('unchecked', '#6e4a00') if missing else icon('open'))
+            item.setIcon(icon('unchecked', 'warn') if missing else icon('open'))
             item.setToolTip(f'{path}\nThe file is missing' if missing else path)
         if chosen is not None and paths:
             self.recent.setCurrentRow(paths.index(chosen) if chosen in paths else min(row, len(paths) - 1))
@@ -195,12 +195,12 @@ class ReadyPage(QWidget):
         layout.addStretch(2)
         self.title = heading(ElidedLabel(mode=Qt.TextElideMode.ElideMiddle), 18)
         self.folder = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
-        self.folder.setStyleSheet('color: #6c6c68;')
+        theme.set_tone(self.folder, 'soft')
         layout.addWidget(self.title)
         layout.addWidget(self.folder)
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
-        line.setStyleSheet('color: #c4c4c0;')
+        line.setProperty('rule', True)
         layout.addWidget(line)
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
@@ -216,7 +216,7 @@ class ReadyPage(QWidget):
             grid.addWidget(QLabel(name), row, 0)
             grid.addWidget(value, row, 1, Qt.AlignmentFlag.AlignLeft if row else Qt.Alignment())
         # Only there for a scenario that has a window of its own.
-        self.edit_button = QPushButton(icon('log'), 'Edit log scenario...')
+        self.edit_button = set_icon(QPushButton('Edit log scenario...'), 'log')
         self.edit_button.setToolTip('Change the log, DBC or definitions files (Ctrl+Shift+L)')
         self.edit_button.setAutoDefault(False)
         self.edit_button.clicked.connect(self.edit_log.emit)
@@ -250,8 +250,8 @@ class ReadyPage(QWidget):
         self.choices = QWidget()
         row = QHBoxLayout(self.choices)
         row.setContentsMargins(0, 0, 0, 0)
-        self.log_button = QPushButton(icon('log'), 'New from CAN log...')
-        self.browse_button = QPushButton(icon('open'), 'Browse for a scenario...')
+        self.log_button = set_icon(QPushButton('New from CAN log...'), 'log')
+        self.browse_button = set_icon(QPushButton('Browse for a scenario...'), 'open')
         for button, signal in ((self.log_button, self.new_log), (self.browse_button, self.browse)):
             button.setAutoDefault(False)
             button.clicked.connect(signal.emit)

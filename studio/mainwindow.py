@@ -7,13 +7,14 @@ import time
 import traceback
 
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QMainWindow, QMenu, QMessageBox,
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDockWidget, QFileDialog, QMainWindow, QMenu, QMessageBox,
                                QSizePolicy, QStackedWidget, QTabWidget, QToolBar, QToolButton, QWidget)
 
-from studio import APP_NAME
+from studio import APP_NAME, theme
+from studio.app import apply_style, system_theme
 from studio.connections import Connections
-from studio.icons import icon
+from studio.icons import icon, renew_icons, set_icon
 from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, MismatchPanel, OutputPanel
@@ -104,6 +105,7 @@ class MainWindow(QMainWindow):
         self.home = Path(home) if home else home_folder()
         self.home.mkdir(parents=True, exist_ok=True)
         self.settings = QSettings(str(self.home / 'settings.ini'), QSettings.Format.IniFormat)
+        apply_style(QApplication.instance(), self.theme_choice())
         self.project, self.data = None, {}
         self.run_data, self.watch = None, None
         self.run_settings = RunSettings()
@@ -150,11 +152,63 @@ class MainWindow(QMainWindow):
         self._show_idle()
         self.enable()
         self._accept_drops()
+        QApplication.styleHints().colorSchemeChanged.connect(self._system_theme_changed)
+
+    # -- the look -----------------------------------------------------------------------
+
+    def theme_choice(self):
+        choice = self.settings.value('studio/theme', 'system')
+        return choice if choice in theme.CHOICES else 'system'
+
+    def _theme_menu(self, parent):
+        menu = QMenu('Theme', parent)
+        group = QActionGroup(menu)
+        self.theme_actions = {}
+        for choice, text in (('system', 'As Windows'), ('light', 'Light'), ('dark', 'Dark')):
+            action = self.theme_actions[choice] = menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(choice == self.theme_choice())
+            group.addAction(action)
+            action.triggered.connect(lambda _=False, chosen=choice: self.set_theme(chosen))
+        return menu
+
+    def set_theme(self, choice):
+        self.settings.setValue('studio/theme', choice)
+        self.settings.sync()
+        self.theme_actions[choice].setChecked(True)
+        apply_style(QApplication.instance(), choice)
+        self.renew()
+
+    def _system_theme_changed(self, *_):
+        if self.theme_choice() == 'system' and system_theme(QApplication.instance()) != theme.current():
+            self.set_theme('system')
+
+    def renew(self):
+        """Give everything that does not follow the palette by itself the colors of the theme."""
+        renew_icons([*self.findChildren(QAction), *self.findChildren(QAbstractButton)])
+        self.verdict.renew()
+        self.scope.renew()
+        self.output.colors.rehighlight()
+        self.ready.log.colors.rehighlight()
+        self.start.set_recent(self.recent_projects())
+        self.suite.panel.renew()
+        if self.run_data is not None:
+            self.signals.set_run(self.run_data)
+            self._lanes_changed()
+            self.mismatches.set_run(self.run_data)
+            self.connections.renew()
+            self.inspector.renew()
+            self.signals.highlight(self.inspector.target[1] if self.inspector.column is not None else None)
+        if self.project is not None:
+            self.fill_scenarios(str(self.scenario() or ''))
+        if self.case_editor is not None:
+            self.case_editor.renew()
+        self.enable()
 
     # -- construction -----------------------------------------------------------------
 
     def _action(self, text, name, tip, shortcut, slot):
-        action = QAction(icon(name), text, self)
+        action = set_icon(QAction(text, self), name)
         self._tips[action] = f'{tip} ({shortcut})' if shortcut else tip
         action.setToolTip(self._tips[action])
         if shortcut:
@@ -225,7 +279,7 @@ class MainWindow(QMainWindow):
     def _menu_button(self, text, name, tip):
         button = self._tool_button()
         button.setText(f'{text} \u25be')
-        button.setIcon(icon(name))
+        set_icon(button, name)
         button.setToolTip(tip)
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         # The arrow is part of the text; the indicator of the style would cover the icon.
@@ -288,6 +342,8 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_png)
         menu.addSeparator()
         menu.addAction(self.act_settings)
+        self.theme_menu = self._theme_menu(menu)
+        menu.addMenu(self.theme_menu)
         bar.addWidget(self.more_button)
         bar.addAction(self.act_help)
         self.addToolBar(bar)
@@ -1754,7 +1810,7 @@ class MainWindow(QMainWindow):
     def export_png(self):
         if not self.scope.shown_columns():
             return
-        picture = self.scope.grab_image()
+        picture = self.scope.paper_image()
         path = self.ask_save('Export the scope', str(self.project.parent / 'scope.png'), 'PNG pictures (*.png)')
 
         def write(target):

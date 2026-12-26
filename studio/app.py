@@ -30,28 +30,32 @@ def run_cli(arguments):
     return sil.run()
 
 
-def apply_style(application):
-    """A light engineering look, the same on every PC and independent of the system theme."""
-    from PySide6.QtGui import QColor, QFont, QPalette
+def system_theme(application):
+    from PySide6.QtCore import Qt
+
+    return 'dark' if application.styleHints().colorScheme() == Qt.ColorScheme.Dark else 'light'
+
+
+def apply_style(application, choice='light'):
+    """One engineering look on every PC, light or dark; the choice system takes the one that Windows has."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont
     import pyqtgraph as pg
 
-    application.setStyle('Fusion')
-    palette = QPalette()
-    roles = QPalette.ColorRole
-    for role, color in ((roles.Window, '#f0f0ee'), (roles.WindowText, '#191919'), (roles.Base, '#ffffff'),
-                        (roles.AlternateBase, '#f6f6f4'), (roles.Text, '#191919'), (roles.Button, '#f4f4f2'),
-                        (roles.ButtonText, '#191919'), (roles.Highlight, '#00619f'),
-                        (roles.HighlightedText, '#ffffff'), (roles.ToolTipBase, '#ffffff'),
-                        (roles.ToolTipText, '#191919'), (roles.PlaceholderText, '#6c6c68'),
-                        (roles.Mid, '#c4c4c0'), (roles.Link, '#00619f')):
-        palette.setColor(role, QColor(color))
-    for role in (roles.WindowText, roles.Text, roles.ButtonText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor('#9a9a96'))
-    application.setPalette(palette)
+    from studio import theme
+
+    # The title bar and the dialogs of Windows follow this.
+    application.styleHints().setColorScheme({'light': Qt.ColorScheme.Light, 'dark': Qt.ColorScheme.Dark}.get(
+        choice, Qt.ColorScheme.Unknown))
+    theme.use(choice if choice in theme.THEMES else system_theme(application))
+    if application.style().name().lower() != 'fusion':
+        application.setStyle('Fusion')
+    application.setPalette(theme.palette())
+    application.setStyleSheet(theme.style_sheet())
     font = QFont('Segoe UI')
     font.setPointSize(9)
     application.setFont(font)
-    pg.setConfigOptions(background='w', foreground='#3a3a37', antialias=False)
+    pg.setConfigOptions(background=theme.color('base'), foreground=theme.color('axis'), antialias=False)
 
 
 def main(arguments=None):
@@ -73,7 +77,7 @@ def main(arguments=None):
               file=sys.stderr)
         return 1
     application = QApplication.instance() or QApplication(['asw-sil-studio'])
-    apply_style(application)
+    # The window applies the theme that the user has chosen.
     window = MainWindow()
     if smoke:
         window.message = lambda text, *_: print(text)
