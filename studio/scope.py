@@ -483,7 +483,7 @@ class Scope(QWidget):
                 text += f', expected {run.with_tolerance(column, tick, wanted, self.physical, unit)}'
             limits = run.limit_text(column, tick, self.physical)
             if limits:
-                text += f', expected {run.with_tolerance(column, tick, limits, self.physical, unit)}'
+                text += f', expected {run.with_tolerance(column, tick, limits, self.physical, unit, limits=True)}'
             lines.append(text)
         return '\n'.join(lines)
 

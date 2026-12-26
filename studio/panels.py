@@ -72,7 +72,8 @@ class MismatchPanel(QWidget):
             if other is not None and column.enum and int(other) in column.enum:
                 wanted += f' {column.enum[int(other)]}'
             unit = f'  [{column.unit}]' if column.unit else ''
-            wanted = run.with_tolerance(column, tick, wanted, unit=unit) if kind == MISMATCH else wanted + unit
+            wanted = run.with_tolerance(column, tick, wanted, unit=unit, limits=other is None) \
+                if kind == MISMATCH else wanted + unit
             fill(self.table, row, 0, column.label, tooltip=column.name)
             fill(self.table, row, 1, kind, foreground='#b3261e' if kind == MISMATCH else '#8a5200')
             fill(self.table, row, 2, f'{run.time_ms(tick)} ms', align_right=True)

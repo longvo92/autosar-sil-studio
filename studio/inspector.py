@@ -397,7 +397,7 @@ class Inspector(QWidget):
                          else f'physical {number_text(sample.physical)}{unit}')
         limits = self.run_data.limit_text(column, self.scope.cursor, physical)
         if limits:
-            parts.append(f'expected {self.run_data.with_tolerance(column, self.scope.cursor, limits, physical)}')
+            parts.append(f'expected {self.run_data.with_tolerance(column, self.scope.cursor, limits, physical, limits=True)}')
         for label, value in (('expected', sample.expected), ('baseline', sample.baseline)):
             if value is not None:
                 text = enum_text(column, converted(column, value, physical))

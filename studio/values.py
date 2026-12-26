@@ -314,12 +314,13 @@ class AllValues(QWidget):
                                          (LOGGED, sample.logged, run.logged)):
                 value = converted(column, value, scope.physical)
                 text = number_text(value)
-                if index == EXPECTED and value is None:
+                limits = value is None
+                if index == EXPECTED and limits:
                     text = run.limit_text(column, tick, scope.physical)
                 if value is not None and column.enum and float(value).is_integer() and int(value) in column.enum:
                     text = f'{text} {column.enum[int(value)]}'
                 if index == EXPECTED and text:
-                    text = run.with_tolerance(column, tick, text, scope.physical)
+                    text = run.with_tolerance(column, tick, text, scope.physical, limits=limits)
                 tooltip = text if index == EXPECTED else None
                 if index == LOGGED and sample.logged_ms is not None:
                     tooltip = f'{text}, last sample at {number_text(sample.logged_ms)} ms'

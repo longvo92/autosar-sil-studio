@@ -1239,7 +1239,7 @@ class MainWindow(QMainWindow):
             limits = run.limit_text(column, tick)
             wanted = column.enum.get(int(sample.expected), number_text(sample.expected)) \
                 if sample.expected is not None else limits
-            wanted = f', expected {run.with_tolerance(column, tick, wanted)}' if wanted else ''
+            wanted = f', expected {run.with_tolerance(column, tick, wanted, limits=sample.expected is None)}' if wanted else ''
             writer = f'; written by {column.writer}' if column.writer else ''
             return f'At {run.time_ms(tick)} ms {column.label} {actual}{wanted}{writer}.'
         if verdict == 'CHANGED':

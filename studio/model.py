@@ -391,41 +391,72 @@ class Run:
                  if value is not None and not np.isnan(value)]
         return ' and '.join(words)
 
-    def _allowed(self, column):
-        """(value tolerance, time tolerance in ms, time of a check that asks to be reached in ms) of every tick."""
-        key = 'allowed', column.index
+    def _allowed(self, column, limits):
+        """(time tolerance, time of a check that asks to be reached) in ms of every tick, of equalities or limits."""
+        key = 'allowed', column.index, limits
         if key not in self._cache:
-            result = tuple(np.zeros(self.ticks) for _ in range(3))
+            result = np.zeros(self.ticks), np.zeros(self.ticks)
             for item in self._expected.get(column.index, {}).get('checks', ()):
+                if (item.get('equals') is None) != limits:
+                    continue
                 first = item['last'] if item['reach'] else item['first']
-                for series, amount in zip(result, (item['tolerance'], item['slack'] * self.tick_ms,
+                for series, amount in zip(result, (item['slack'] * self.tick_ms,
                                                    (item['last'] - item['first']) * self.tick_ms * item['reach'])):
                     part = series[first:item['last'] + 1]
                     np.maximum(part, amount, out=part)
             self._cache[key] = result
         return self._cache[key]
 
-    def with_tolerance(self, column, tick, text, physical=True, unit=''):
-        """Add to an expected value in words how far and how long the actual one may differ from it."""
-        value, slack, reach = (float(series[tick]) for series in self._allowed(column))
-        if value and not physical and isinstance(column.scaling, list):
-            value *= abs(float(column.scaling[2]) / float(column.scaling[1]))
-        return (text + (f' \u00b1 {number_text(value)}' if value else '') + unit
+    def with_tolerance(self, column, tick, text, physical=True, unit='', limits=False):
+        """Add to an expected value, or to limits, in words how far and how long the actual one may differ from it."""
+        slack, reach = (float(series[tick]) for series in self._allowed(column, limits))
+        value, bands = '', None if limits else self.bands(column, physical)
+        if bands is not None and not np.isnan(bands[0][tick]):
+            low, high = (float(side[tick]) for side in bands)
+            wanted = float(self.expected(column, physical)[tick])
+            if low > high:
+                value = ' (no value meets all checks)'
+            elif math.isclose(high - wanted, wanted - low, rel_tol=1e-6, abs_tol=1e-15 * abs(wanted)):
+                # Half of the range has less rounding noise than a difference from the expected value.
+                value = f' \u00b1 {number_text((high - low) / 2, 6)}' if high > low else ''
+            else:
+                # Several checks hold in this tick, and together they accept more on one side.
+                value = f' ({number_text(low)} to {number_text(high)})'
+        return (text + value + unit
                 + (f', \u00b1 {number_text(slack)} ms' if slack else '')
                 + (f', within {number_text(reach)} ms' if reach else ''))
 
     def bands(self, column, physical=True):
         """(smallest, largest) value that a tolerance accepts, NaN where there is none; None without any."""
-        value = self._allowed(column)[0]
-        if not value.any():
+        key = 'bands', column.index
+        if key not in self._cache:
+            self._cache[key] = self._bands(column)
+        if self._cache[key] is None:
             return None
-        wanted = self.expected(column, True)
-        value = np.where(value > 0, value, np.nan)
-        low, high = wanted - value, wanted + value
+        low, high = self._cache[key]
         if not physical and isinstance(column.scaling, list):
             low, high = raw_values(column.scaling, low), raw_values(column.scaling, high)
             low, high = np.minimum(low, high), np.maximum(low, high)
         return low, high
+
+    def _bands(self, column):
+        """The physical range that all checks of a tick accept together, where one of them has a value tolerance."""
+        checks = [item for item in self._expected.get(column.index, {}).get('checks', ())
+                  if item.get('equals') is not None]
+        if not any(item['tolerance'] for item in checks):
+            return None
+        low, high = np.full(self.ticks, -np.inf), np.full(self.ticks, np.inf)
+        tolerant = np.zeros(self.ticks, dtype=bool)
+        for item in checks:
+            part = slice(item['last'] if item['reach'] else item['first'], item['last'] + 1)
+            wanted = float(physical_values(column.scaling, item['equals']))
+            np.maximum(low[part], wanted - item['tolerance'], out=low[part])
+            np.minimum(high[part], wanted + item['tolerance'], out=high[part])
+            tolerant[part] |= item['tolerance'] > 0
+        limits = self.limits(column)
+        if limits is not None:
+            low, high = np.fmax(low, limits[0]), np.fmin(high, limits[1])
+        return np.where(tolerant, low, np.nan), np.where(tolerant, high, np.nan)
 
     def time_windows(self, column):
         """The spans in ms in which an expected value may come true, in the order of time."""
