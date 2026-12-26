@@ -13,12 +13,14 @@ from studio.trace import CLEAN, GIVEN, LOOP, OPEN, PASSED, SEEN, STARTS
 from studio.values import converted, enum_text
 
 
-STAGE_WIDTH, NAME_WIDTH, RIGHT = 196, 176, 16
+RIGHT = 16
+# (smallest, largest, share of the width) of the names of the components and of the signals.
+STAGE_WIDTH, NAME_WIDTH = (150, 196, 0.26), (130, 176, 0.24)
 HEAD, ROW, FLAG_ROW, PAD = 26, 62, 42, 8
 RAIL = 22
 # state: (words, tone)
 WORDS = {STARTS: ('Starts here', 'bad'), SEEN: ('First seen here', 'bad'), LOOP: ('Part of a loop', 'bad'),
-         PASSED: ('Got a wrong value', 'bad'), CLEAN: ('Matches up to there', 'ok'), OPEN: ('Not compared', 'warn'),
+         PASSED: ('Got a wrong value', 'bad'), CLEAN: ('Matches so far', 'ok'), OPEN: ('Not compared', 'warn'),
          GIVEN: ('Set by the scenario', 'soft')}
 
 
@@ -58,10 +60,10 @@ class Board(QWidget):
         top = float(HEAD)
         for stage, rows in zip(stages, heights):
             height = max(sum(rows) + extra * len(rows), 74) + 2 * PAD
-            self.stages.append((QRectF(0, top, STAGE_WIDTH, height), stage))
+            self.stages.append((QRectF(0, top, self.stage_width, height), stage))
             place = top + PAD
             for column, row in zip(stage.columns, rows):
-                self.rows.append((QRectF(STAGE_WIDTH, place, self.width() - STAGE_WIDTH - RIGHT, row + extra), column))
+                self.rows.append((QRectF(self.stage_width, place, self.width() - self.stage_width - RIGHT, row + extra), column))
                 place += row + extra
             top += height
         self.update()
@@ -73,11 +75,23 @@ class Board(QWidget):
         super().resizeEvent(event)
         self.arrange()
 
+    def _share(self, limits):
+        low, high, share = limits
+        return round(min(max(self.width() * share, low), high))
+
+    @property
+    def stage_width(self):
+        return self._share(STAGE_WIDTH)
+
+    @property
+    def name_width(self):
+        return self._share(NAME_WIDTH)
+
     # -- time ---------------------------------------------------------------------------
 
     @property
     def left(self):
-        return STAGE_WIDTH + NAME_WIDTH
+        return self.stage_width + self.name_width
 
     @property
     def plot_width(self):
@@ -115,7 +129,7 @@ class Board(QWidget):
             self._stage(painter, rectangle, stage)
         for rectangle, column in self.rows:
             if column.key == selected:
-                painter.fillRect(QRectF(rectangle.left(), rectangle.top(), NAME_WIDTH, rectangle.height()),
+                painter.fillRect(QRectF(rectangle.left(), rectangle.top(), self.name_width, rectangle.height()),
                                  theme.qcolor('selected'))
             painter.save()
             painter.setClipRect(clip)
@@ -150,7 +164,7 @@ class Board(QWidget):
         font, bold = self.font(), self.font()
         bold.setBold(True)
         bold.setPointSize(font.pointSize() + 1)
-        place = QRectF(RAIL + 24, middle - 12, STAGE_WIDTH - RAIL - 32, 20)
+        place = QRectF(RAIL + 24, middle - 12, self.stage_width - RAIL - 32, 20)
         lines = [(stage.instance or 'Scenario inputs', bold, 'text'), (words, font, tone)]
         if stage.tick is not None:
             lines.append((f'from {self.trace.run.time_ms(stage.tick)} ms', font, 'soft'))
@@ -176,7 +190,7 @@ class Board(QWidget):
             if other is not None:
                 text += (', before ' if self.trace.kind == CHANGE else ', expected ') \
                     + enum_text(column, converted(column, other, physical))
-        place = QRectF(rectangle.left() + 8, rectangle.top() + 2, NAME_WIDTH - 14, 18)
+        place = QRectF(rectangle.left() + 8, rectangle.top() + 2, self.name_width - 14, 18)
         font, bold = self.font(), self.font()
         bold.setBold(True)
         for line, style, color in ((column.label, bold, 'text'), (text, font, 'bad' if wrong else 'soft')):

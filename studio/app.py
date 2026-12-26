@@ -51,6 +51,8 @@ def apply_style(application, choice='light'):
     if application.style().name().lower() != 'fusion':
         application.setStyle('Fusion')
     application.setPalette(theme.palette())
+    for kind in ('QLineEdit', 'QCheckBox') if theme.current() == 'dark' else ():
+        application.setPalette(theme.outlined(), kind)
     application.setStyleSheet(theme.style_sheet())
     font = QFont('Segoe UI')
     font.setPointSize(9)

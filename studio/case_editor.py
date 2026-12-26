@@ -494,12 +494,14 @@ class CaseEditor(Dialog):
         self.tolerance_button = button('Tolerance...', 'Tolerance of the signal of the current Expect column',
                                        self.edit_tolerance)
         self.take_button = button('Take over outputs', '', self.take_outputs)
-        self.filter_box = QCheckBox('Only steps of the selected columns')
+        self.filter_box = QCheckBox('Only steps of selection')
         self.filter_box.setToolTip('Show the steps in which a signal of the selected cells is set or checked')
         self.filter_box.toggled.connect(self._filter)
         tools = QHBoxLayout()
         for widget in (self.add_button, self.copy_button, self.delete_button, self.undo_button, self.redo_button,
                        self.signals_button, self.tolerance_button, self.take_button):
+            # The style makes short texts as wide as long ones, and the row has to fit beside the list of tests.
+            widget.setFixedWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 22)
             tools.addWidget(widget)
         tools.addStretch(1)
         tools.addWidget(self.filter_box)
@@ -662,6 +664,7 @@ class CaseEditor(Dialog):
     def _show_head(self):
         for key, edit in self._heads.items():
             edit.setText(str(self.document.head.get(key, '')))
+            edit.setCursorPosition(0)
         self.draft.setChecked(self.document.head.get('draft') is True)
 
     def _draft_clicked(self, checked):

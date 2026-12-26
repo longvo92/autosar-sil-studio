@@ -146,6 +146,16 @@ def palette():
     return result
 
 
+def outlined():
+    """The palette of fields and check boxes. Fusion draws their outline as a darker window color, which nobody sees on a
+    dark window."""
+    from PySide6.QtGui import QPalette
+
+    result = palette()
+    result.setColor(QPalette.ColorRole.Window, qcolor('disabled').lighter(140))
+    return result
+
+
 def contrast(first, second):
     """The contrast ratio of two colors after WCAG 2."""
     def luminance(value):

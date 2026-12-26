@@ -1262,12 +1262,14 @@ HELP = """
 <p><b>Open project...</b> or <b>New from codegen folder...</b>, or drop either on the window. For a new project check
 the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
-<p>Choose a scenario in the list on the left, or drop one. <b>Add</b> above the list makes new ones: <b>New from CAN log...</b> makes one from a BLF log, and
+<p>Choose a scenario in the list on the left, or drop one; a result stays in the list and is a click away.
+<b>Add</b> above the list makes new ones: <b>New from CAN log...</b> makes one from a BLF log, and
 <b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
 where every input gets its values, before anything is built. <b>Log to test case...</b> writes the inputs of a log
-as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b> open a table with one row per step: under
+as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b>
+open a table above the result, with one row per step; the scope shades the time of the current step. Under
 Set an input keeps its value until a later step changes it (grey), under Expect stands what an output must be, such as
-80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. <b>Signals...</b> chooses the columns, <b>Save and run</b>
+80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. <b>Signals...</b> chooses the columns, <b>Save and run</b> (F5)
 marks the checks that failed, and <b>Take over outputs</b> writes what the last run gave into the selected cells;
 check those values, because a fault of the code would become an expected value. Then <b>Run</b>.</p>
 <h2>3. Read the verdict</h2>
@@ -1303,10 +1305,11 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 <b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
 <b>Cursor B</b> measures differences. Rest the mouse on a curve to read its value. <b>Previous change</b> and
 <b>Next change</b> move the cursor to where the selected signal changes. In the menu of <b>Fit</b>, <b>Fit time</b> and
-<b>Fit values</b> leave the other axis alone, and <b>Fit difference</b> shows where the selected signal differs; the menu of a lane (right click) fixes its value range.
+<b>Fit values</b> leave the other axis alone, and <b>Fit difference</b> shows where the selected signal differs; the
+menu of a lane (right click) fixes its value range.
 <b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in the shown time.
-Beside the name of a lane stands the value at the cursor. Wide pale line: expected; thin lines beside it: tolerance; blue: time in which the value may come; triangles: limits of a
-test case; dashed: baseline; points: logged. Red: mismatch; orange:
+Beside the name of a lane stands the value at the cursor. Wide pale line: expected; thin lines beside it:
+tolerance; blue: time in which the value may come; triangles: limits of a test case; dashed: baseline; points: logged. Red: mismatch; orange:
 changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
 <b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
 <h2>Shortcuts</h2>
@@ -1315,13 +1318,13 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
 <tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>
-<tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
+<tr><td>F5 / Shift+F5</td><td>Run, or save and run the test case that is edited / stop</td></tr>
 <tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
 <tr><td>Ctrl+Shift+O</td><td>Choose a folder of tests</td></tr>
 <tr><td>Ctrl+F5 / Ctrl+Shift+F5</td><td>Run all tests of the folder / those that are not good</td></tr>
 <tr><td>F8</td><td>Next test that is not good</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
-<tr><td>Ctrl+F</td><td>Search the signals</td></tr>
+<tr><td>Ctrl+F</td><td>Search the signals; in a test case, choose its signals</td></tr>
 <tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>
 <tr><td>Escape</td><td>Close the area below the scope</td></tr>
 <tr><td>G</td><td>Fault trace</td></tr>

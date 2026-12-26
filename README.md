@@ -31,12 +31,12 @@ For a PC without Python, `python scripts/build_studio.py` builds `dist/AswSilStu
 ## Use the Studio
 
 1. Drop the codegen root on the window: the folder with the composition ARXML and the `*_autosar_rtw` folders. Check the proposed order of the runnables, because it matters.
-2. Choose a scenario, or drop a BLF log. The DBC and definitions files of the last log are used again; **Edit log scenario** replaces a wrong one. **Check inputs** shows where every input of a log gets its values.
+2. Choose a scenario in the list on the left, or drop a BLF log. The DBC and definitions files of the last log are used again; **Edit log scenario** replaces a wrong one. **Check inputs** shows where every input of a log gets its values.
 3. **Run** (F5). After a FAIL the first wrong signal is selected, with the component that wrote it and what that component read.
-4. Click a wrong input to follow it to its writer.
+4. **Fault trace** (G) shows the components from the start of the difference to the selected signal on one time axis. Or click a wrong input to follow it to its writer.
 5. **Debug here** (F9), then F5 in VS Code: the program stops at the statement that writes the signal. Needs VS Code with the Microsoft C/C++ extension.
 
-**Save as baseline** and **Compare with** show what a new release changes. F1 explains the verdicts and shortcuts.
+**Save as baseline** and **Compare with** show what a new release changes. Ctrl+K finds every command by its name; **More > Theme** has a dark look. F1 explains the verdicts and shortcuts.
 
 ## Command line
 
@@ -63,7 +63,7 @@ A test case sets inputs in steps and says what the outputs must be, in physical 
 
 `"tolerance": 0.5` and `"time_tolerance_ms": 20` beside `equals` let the value be a little off, early or late. `--tolerance SpeedLimit=0.5` and `--time-tolerance-ms 20` do so for checks that say nothing; the report names every tolerance that was used.
 
-The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). It marks wrong cells while you type, runs the file and shows which checks failed.
+The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). It marks wrong cells while you type, runs the file with F5 and shows which checks failed, with the curves below the table.
 
 To make a test case from a log scenario, choose **More > Log to test case...** or run:
 
