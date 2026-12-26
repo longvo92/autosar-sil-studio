@@ -121,7 +121,7 @@ def run_arguments(project, scenario, result, settings, *, baseline=None, save_ba
     if not takes_warmup(Path(scenario)):
         # The command line rejects the option.
         settings = replace(settings, warmup_ms='')
-    if not takes_tolerances(Path(scenario)):
+    if not is_test_case(Path(scenario)):
         settings = replace(settings, tolerances=[], time_tolerance_ms='')
     if settings.policy and not Path(settings.policy).is_absolute():
         # A relative path means the project folder, not wherever the application was started.
@@ -133,6 +133,15 @@ def run_arguments(project, scenario, result, settings, *, baseline=None, save_ba
     if save_baseline:
         arguments += ['--save-baseline', save_baseline]
     return arguments
+
+
+def testcase_folder(project):
+    """The work directory in which the engine reads a project for the test case window, apart from that of the runs."""
+    return project_folder(project) / 'e'
+
+
+def generate_arguments(project, work, cflags=()):
+    return [project, '--stage', 'generate', '--work-dir', work, *(f'--cflag={flag}' for flag in cflags)]
 
 
 def debug_arguments(project, scenario, settings, name, time_ms):
@@ -262,8 +271,8 @@ def takes_warmup(path):
     return not (isinstance(data, dict) and ('log' in data or 'steps' in data))
 
 
-def takes_tolerances(path):
-    """Whether the scenario is a test case, which the tolerances of the run settings are for."""
+def is_test_case(path):
+    """Whether a scenario file is a test case; the tolerances of the run settings are for those only."""
     if path.suffix.lower() != '.json':
         return False
     try:

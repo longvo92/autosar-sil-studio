@@ -1263,8 +1263,11 @@ the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
 <p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log, and
 <b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
-where every input gets its values, before anything is built. A test case is a JSON file of steps that set inputs and say
-what the outputs must be; docs/TECHNICAL_DECISIONS.md describes it. Then <b>Run</b>.</p>
+where every input gets its values, before anything is built. <b>New test case...</b> and <b>Edit test case...</b> open a table with one row per step: under
+Set an input keeps its value until a later step changes it (grey), under Expect stands what an output must be, such as
+80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. <b>Signals...</b> chooses the columns, <b>Save and run</b>
+marks the checks that failed, and <b>Take over outputs</b> writes what the last run gave into the selected cells;
+check those values, because a fault of the code would become an expected value. Then <b>Run</b>.</p>
 <h2>3. Read the verdict</h2>
 <table cellpadding="2">
 <tr><td>PASS</td><td>All expected values match.</td></tr>
@@ -1305,6 +1308,7 @@ changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or 
 <table cellpadding="2">
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
+<tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
 <tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>

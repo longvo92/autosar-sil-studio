@@ -310,8 +310,10 @@ class ResultWriter:
             expected.append({'column': checks[0][0].index, 'field': name, 'tolerance': 0, **keys,
                              # Ticks and slack in ticks, the tolerance is physical; reach marks a check of within_ms.
                              # equals is the raw value, None for a check of limits.
-                             'checks': [{'first': item.first, 'last': item.last, 'reach': item.reach, 'equals': item.equals,
-                                         'tolerance': item.tolerance, 'slack': item.slack} for item, _ in checks]})
+                             'checks': [{'first': item.first, 'last': item.last, 'reach': item.reach,
+                                         'equals': item.equals, 'tolerance': item.tolerance, 'slack': item.slack,
+                                         'step': item.step, 'failed': bad[0] if bad else None}
+                                        for item, bad in checks]})
             failed = sorted({tick for _, found in checks for tick in found})
             if failed:
                 entries[f'mismatch/{number}'] = pack(failed, 'uint32')

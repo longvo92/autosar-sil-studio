@@ -22,10 +22,10 @@ from studio.scope import MIN_LANE_HEIGHT, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, debug_arguments,
                             debug_workspace, default_baseline_folder, drop_kind, elapsed_text, error_locations,
                             error_summary, export_csv, find_baselines, find_file, find_scenarios, find_vscode,
-                            home_folder, is_log_scenario, lane_ranges, lanes, milliseconds, newest_log_inputs, open_vscode,
-                            project_folder, project_id, project_title, read_project, replace_file, run_arguments,
-                            run_phase, scenario_problems, settings_summary, stored, takes_tolerances, takes_warmup, texts, tick_number, time_range, valid_log_inputs,
-                            viewable, writable_folder)
+                            home_folder, is_log_scenario, is_test_case, lane_ranges, lanes, milliseconds, newest_log_inputs,
+                            open_vscode, project_folder, project_id, project_title, read_project, replace_file, run_arguments,
+                            run_phase, scenario_problems, settings_summary, stored, takes_warmup, texts, tick_number,
+                            time_range, valid_log_inputs, viewable, writable_folder)
 from studio.signals import SignalList
 from studio.start import OneClick, ReadyPage, StartPage
 from studio.verdict import VerdictBar
@@ -34,6 +34,7 @@ from studio.verdict import VerdictBar
 DEFAULT_LANES, MARKED_LANES = 4, 6
 # The entries of the scenario list that are not a scenario, and the item data that tells them apart.
 NEW_LOG, BROWSE = 'New from CAN log...  (Ctrl+L)', 'Browse for a scenario file...'
+NEW_TEST = 'New test case...  (Ctrl+T)'
 CHOICE_ROLE = Qt.ItemDataRole.UserRole + 1
 DROPS = 'a project file (JSON), a codegen folder, a CAN log (BLF) or a scenario (CSV or JSON)'
 BUSY = 'a run is active; stop it with Shift+F5'
@@ -113,7 +114,7 @@ class MainWindow(QMainWindow):
         self.comparing, self.baseline_folders = False, []
         # What the button of the verdict bar does.
         self._step = None
-        self.help_dialog = None
+        self.help_dialog, self.case_editor = None, None
         # The signals that differ in the shown result, and the one of them that was shown last.
         self._differences, self._position = [], 0
 
@@ -165,6 +166,10 @@ class MainWindow(QMainWindow):
                                     lambda: self.new_log_scenario())
         self.act_edit_log = self._action('Edit log scenario...', 'log', 'Change the log, DBC or definitions files of the '
                                          'selected scenario', 'Ctrl+Shift+L', lambda: self.edit_log_scenario())
+        self.act_test = self._action('New test case...', 'new', 'Write a test case as a table of steps', 'Ctrl+T',
+                                     lambda: self.new_test_case())
+        self.act_edit_test = self._action('Edit test case...', 'new', 'Change the steps of the selected test case',
+                                          'Ctrl+Shift+T', lambda: self.edit_test_case())
         self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', lambda: self.run())
         self.act_stop = self._action('Stop', 'stop', 'Stop the run', 'Shift+F5', lambda: self.engine.stop())
         # No button of its own: the inspector has one next to what it stops at.
@@ -240,8 +245,9 @@ class MainWindow(QMainWindow):
         space = QWidget()
         space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         bar.addWidget(space)
-        self.more_button, menu = self._menu_button('More', 'more', 'Edit the log scenario, export and run settings')
+        self.more_button, menu = self._menu_button('More', 'more', 'Edit the scenario, export and run settings')
         menu.addAction(self.act_edit_log)
+        menu.addAction(self.act_edit_test)
         menu.addSeparator()
         menu.addAction(self.act_csv)
         menu.addAction(self.act_png)
@@ -303,7 +309,8 @@ class MainWindow(QMainWindow):
         self.ready = ReadyPage(self.compare_menu)
         self.ready.pressed.connect(lambda: (self.act_stop if self.engine.running else self.act_run).trigger())
         self.ready.new_log.connect(self.act_log.trigger)
-        self.ready.edit_log.connect(self.act_edit_log.trigger)
+        self.ready.edit_log.connect(
+            lambda: (self.act_edit_test if self.act_edit_test.isEnabled() else self.act_edit_log).trigger())
         self.ready.browse.connect(self.browse_scenario)
         self.ready.settings_pressed.connect(self.act_settings.trigger)
         self.center = QStackedWidget()
@@ -518,7 +525,8 @@ class MainWindow(QMainWindow):
         self.ready.show_project(self.project, self.scenario(), self._comparison_text(),
                                 self.compare_button.isEnabled(), self.compare_button.toolTip())
         self._show_run_settings()
-        self.ready.edit_button.setVisible(self.act_edit_log.isEnabled())
+        edit = self.act_edit_test if self.act_edit_test.isEnabled() else self.act_edit_log
+        self.ready.show_edit(edit if edit.isEnabled() else None)
         running = self.engine.running
         self.ready.show_action(self.act_stop if running else self.act_run,
                                'Stop  (Shift+F5)' if running else 'Run  (F5)')
@@ -530,7 +538,7 @@ class MainWindow(QMainWindow):
         details = [f'warm-up: {settings.warmup_ms} ms' if settings.warmup_ms and not log else '',
                    f'comparison policy: {settings.policy}' if settings.policy else '',
                    *(f'compiler argument: {flag}' for flag in settings.cflags)]
-        test = scenario is None or takes_tolerances(scenario)
+        test = scenario is None or is_test_case(scenario)
         if test:
             details += [f'tolerance: {text}' for text in settings.tolerances]
             details.append(f'time tolerance: {settings.time_tolerance_ms} ms' if settings.time_tolerance_ms else '')
@@ -616,6 +624,8 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self.message(str(exc))
             return False
+        if not self._close_editor():
+            return False
         self._save_state()
         if fresh:
             self.settings.remove(f'projects/{project_id(path)}')
@@ -696,6 +706,9 @@ class MainWindow(QMainWindow):
             self._layout = layout
 
     def closeEvent(self, event):
+        if not self._close_editor():
+            event.ignore()
+            return
         if self.engine.running:
             self.engine.stop()
             self.engine.process and self.engine.process.waitForFinished(10000)
@@ -776,7 +789,8 @@ class MainWindow(QMainWindow):
                 self.scenarios.setItemData(self.scenarios.count() - 1, str(path), Qt.ItemDataRole.ToolTipRole)
             if paths:
                 self.scenarios.insertSeparator(self.scenarios.count())
-            for label, name, choice in ((NEW_LOG, 'log', 'log'), (BROWSE, 'open', 'browse')):
+            for label, name, choice in ((NEW_TEST, 'new', 'test'), (NEW_LOG, 'log', 'log'),
+                                        (BROWSE, 'open', 'browse')):
                 self.scenarios.addItem(icon(name), label, None)
                 self.scenarios.setItemData(self.scenarios.count() - 1, choice, CHOICE_ROLE)
             index = self.scenarios.findData(str(chosen)) if chosen else -1
@@ -802,6 +816,8 @@ class MainWindow(QMainWindow):
             self.scenarios.setCurrentIndex(self._last_scenario)
             if choice == 'log':
                 self.new_log_scenario()
+            elif choice == 'test':
+                self.new_test_case()
             else:
                 self.browse_scenario()
 
@@ -834,12 +850,14 @@ class MainWindow(QMainWindow):
         no_scenario = None if not project or self.scenario() else 'the project has no scenario'
         for action in (self.act_open, self.act_new):
             self._available(action, busy)
-        for action in (self.act_log, self.act_settings, self.act_compare):
+        for action in (self.act_log, self.act_test, self.act_settings, self.act_compare):
             self._available(action, closed or busy)
         for action in (self.act_run, self.act_save):
             self._available(action, closed or busy or no_scenario)
         self._available(self.act_edit_log, closed or busy or no_scenario
                         or (None if is_log_scenario(self.scenario()) else 'the scenario is not a log scenario'))
+        self._available(self.act_edit_test, closed or busy or no_scenario
+                        or (None if is_test_case(self.scenario()) else 'the scenario is not a test case'))
         self.compare_button.setEnabled(not (closed or busy))
         self._show_comparison()
         where = f'\nBaseline folder: {self.baseline_folder}' if self.comparing and project else ''
@@ -1017,6 +1035,8 @@ class MainWindow(QMainWindow):
             if run is not None:
                 try:
                     self.show_run(run, pending)
+                    if self.case_editor is not None and self.case_editor.path == pending['scenario']:
+                        self.case_editor.show_result(run)
                 except Exception as exc:  # whatever it is, the window must not stay at RUNNING
                     self.output.append_output(f'\n{traceback.format_exc()}')
                     run, problem = None, f'The result cannot be shown: {type(exc).__name__}: {exc}'
@@ -1050,6 +1070,8 @@ class MainWindow(QMainWindow):
             self.error = headline
             if is_log_scenario(scenario):
                 step = 'Edit log scenario...', 'Replace a wrong log, DBC or definitions file', self.edit_log_scenario
+            elif is_test_case(scenario):
+                step = 'Edit test case...', 'Correct the marked cells', self.edit_test_case
             else:
                 step = 'Open scenario', f'Open {scenario}', lambda: self.open_scenario(scenario)
         elif location is None:
@@ -1582,6 +1604,71 @@ class MainWindow(QMainWindow):
         if dialog.exec() and dialog.created:
             self._keep_log_inputs(dialog)
             self.add_scenario(dialog.created)
+
+    def new_test_case(self):
+        self._open_editor(None)
+
+    def edit_test_case(self):
+        if self.scenario() is not None:
+            self._open_editor(self.scenario())
+
+    def _open_editor(self, path):
+        from studio.case_editor import CaseEditor
+
+        if self.project is None:
+            return
+        editor = self.case_editor
+        if editor is not None and editor.isVisible():
+            if path is not None and editor.path == path or path is None and editor.path is None:
+                editor.raise_()
+                editor.activateWindow()
+                return
+        if not self._close_editor():
+            return
+        try:
+            self.case_editor = CaseEditor(self.project, path, self, self.run_settings.cflags)
+        except ValueError as exc:
+            self.message(str(exc))
+            return
+        self.case_editor.message = self.message
+        self.case_editor.saved.connect(self._case_saved)
+        self.case_editor.run_requested.connect(self._run_case)
+        context = self.run_context
+        if self.run_data is not None and context and context.get('scenario') == path and not self.outdated:
+            self.case_editor.show_result(self.run_data)
+        self.case_editor.show()
+
+    def _close_editor(self):
+        """Close the window of the test case; whether the user let it."""
+        editor = self.case_editor
+        if editor is None:
+            return True
+        if editor.isVisible() and not editor.close():
+            return False
+        self.case_editor = None
+        editor.deleteLater()
+        return True
+
+    def _case_saved(self, path):
+        if self.engine.running:
+            # The list is locked while a run is active; the file is offered as soon as it is free.
+            self.extra_scenarios = list(dict.fromkeys([*self.extra_scenarios, str(path)]))
+        elif self.scenario() != path:
+            self.add_scenario(path)
+        elif self.run_data is None:
+            self.error = None
+            self._show_idle()
+        else:
+            self.check_outdated()
+        self._enable()
+
+    def _run_case(self, path):
+        if self.engine.running:
+            self.message(f'The test case is saved. {BUSY[0].upper()}{BUSY[1:]}.')
+            return
+        if self.scenario() != path:
+            self.add_scenario(path)
+        self.run()
 
     def edit_log_scenario(self):
         from studio.dialogs import LogScenarioDialog
