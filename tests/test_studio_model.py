@@ -284,7 +284,6 @@ class TestModel(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_NUMPY, 'Optional numpy is unavailable')
-@unittest.skipUnless(HAVE_NUMPY, 'needs numpy')
 class TestTolerances(unittest.TestCase):
     """What the display says is accepted is what the verdict accepts, also where several checks hold in one tick."""
 
@@ -325,6 +324,7 @@ class TestTolerances(unittest.TestCase):
         self.assertEqual((text, band), ('X \u00b1 1', (79, 81)))
 
 
+@unittest.skipUnless(HAVE_NUMPY, 'Optional numpy is unavailable')
 class TestDrawing(unittest.TestCase):
     def test_short_ranges_are_drawn_step_by_step(self):
         import numpy as np
