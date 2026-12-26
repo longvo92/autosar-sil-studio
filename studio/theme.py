@@ -26,7 +26,7 @@ LIGHT = {
     # The scope. A lane with one signal says by its color whether the value is right: trace where nothing differs, wrong
     # and changed where it does, with the value that was wanted or that the baseline has beside it. A lane with several
     # signals takes the numbered colors to tell them apart.
-    'axis': '#525d6b', 'trace': '#0f6cb0', 'wrong': '#d3202c', 'changed': '#b84a08', 'wanted': '#8a6100',
+    'axis': '#525d6b', 'trace': '#0f6cb0', 'wrong': '#d3202c', 'changed': '#b84a08', 'wanted': '#14181f',
     'baseline': '#7a3ad1', 'checked': '#2f9150', 'cursor': '#161b22', 'cursor_b': '#0a7a3d', 'shade_step': '#1a9c86',
     'shade_bad': '#d3202c', 'shade_change': '#c2500c', 'shade_window': '#3c6ebe', 'shade_held': '#b98400',
     'shade_warmup': '#787873', 'shade_invalid': '#aa0096',
@@ -149,6 +149,7 @@ QLabel[drop="true"] {{ border: 2px dashed {c['frame']}; border-radius: 10px; col
 QLabel#toolbarScenario {{ color: {c['soft']}; }}
 
 QDialog, QMessageBox {{ background: {c['base']}; }}
+QDialog[popup="true"] {{ border: 1px solid {c['frame']}; }}
 QWidget[panel="true"] {{ background: {c['base']}; border-radius: 10px; }}
 QMainWindow::separator {{ background: {c['window']}; width: {GAP}px; height: {GAP}px; }}
 QMainWindow::separator:hover {{ background: {c['accent']}; }}
@@ -157,13 +158,12 @@ QSplitter::handle:hover {{ background: {c['accent']}; }}
 QDockWidget {{ font-weight: 600; color: {c['soft']}; }}
 QDockWidget::title {{ background: {c['window']}; padding: 4px 8px; text-align: left; }}
 
-QToolBar {{ background: {c['window']}; border: 0; padding: 8px 0 0 0; spacing: 4px; }}
-QToolBar#toolbar {{ padding: 8px 0 0 0; }}
-QToolBar#details-bar {{ padding: 6px 0 6px 0; }}
+QToolBar {{ background: {c['window']}; border: 0; padding: 0; spacing: 4px; }}
 
 QPushButton, QToolButton {{ background: {c['button']}; color: {c['text']}; border: 1px solid transparent;
     border-radius: 6px; padding: 5px 12px; }}
 QToolButton {{ padding: 5px 9px; }}
+QPushButton[compact="true"] {{ padding: 5px 9px; }}
 QToolButton[autoRaise="true"] {{ background: transparent; }}
 QPushButton:hover, QToolButton:hover {{ background: {c['hover']}; }}
 QPushButton:pressed, QToolButton:pressed {{ background: {c['line']}; }}
@@ -193,6 +193,7 @@ QLineEdit, QComboBox, QAbstractSpinBox {{ background: {c['field']}; color: {c['t
 QPlainTextEdit, QTextEdit, QTextBrowser {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['line']};
     border-radius: 6px; padding: 4px; selection-background-color: {c['selected']};
     selection-color: {c['selected_text']}; }}
+QTextBrowser[plain="true"] {{ background: {c['base']}; border: 0; }}
 QPlainTextEdit[entry="true"], QTextEdit[entry="true"] {{ border-color: {c['frame']}; }}
 QLineEdit:hover, QComboBox:hover {{ border-color: {c['soft']}; }}
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border-color: {c['accent']}; }}

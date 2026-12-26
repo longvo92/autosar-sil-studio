@@ -9,7 +9,8 @@ import traceback
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFileDialog, QMainWindow, QMenu, QMessageBox,
-                               QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolBar, QToolButton, QWidget)
+                               QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolBar, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from studio import APP_NAME, theme
 from studio.app import apply_style, system_theme
@@ -49,6 +50,8 @@ FOLDER_WIDTH = 130
 LIST_WIDTH, SUITE_WIDTH = 300, 340
 # The width that the names of the project and of the scenario take at most in the toolbar.
 PROJECT_WIDTH, SCENARIO_WIDTH = 170, 230
+# The height of the bars at the upper and at the lower edge of the window.
+BAR_HEIGHT, DETAILS_HEIGHT = 50, 42
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
 
@@ -143,7 +146,7 @@ class MainWindow(QMainWindow):
         menu = QMenu('Theme', parent)
         group = QActionGroup(menu)
         self.theme_actions = {}
-        for choice, text in (('system', 'As Windows'), ('light', 'Light'), ('dark', 'Dark')):
+        for choice, text in (('system', 'Theme of Windows'), ('light', 'Light theme'), ('dark', 'Dark theme')):
             action = self.theme_actions[choice] = menu.addAction(text)
             action.setCheckable(True)
             action.setChecked(choice == self.theme_choice())
@@ -286,6 +289,8 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.scenario_label)
         space = QWidget()
         space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        # The style gives a toolbar the same margin on all sides; this one needs room above and below alone.
+        space.setFixedHeight(BAR_HEIGHT)
         bar.addWidget(space)
         bar.addAction(self.act_commands)
         self.compare_button, self.compare_menu = self._menu_button('Compare with: nothing', 'compare', '')
@@ -323,16 +328,23 @@ class MainWindow(QMainWindow):
         self.verdict = VerdictBar()
         self.verdict.acted.connect(lambda: self._step and self._step())
         self.verdict.show_assumptions.connect(lambda: self.open_details('assumptions'))
-        verdict_bar.addWidget(self.verdict)
+        frame = QWidget()
+        inside = QVBoxLayout(frame)
+        inside.setContentsMargins(0, 0, 0, theme.GAP)
+        inside.addWidget(self.verdict)
+        verdict_bar.addWidget(frame)
         self.addToolBar(verdict_bar)
         self.verdict_toolbar = verdict_bar
 
     def _dock(self, title, name, widget, area):
         dock = QDockWidget(title, self)
         dock.setObjectName(name)
-        dock.setWidget(widget)
+        # Before the dock takes the widget, because Qt then asks once for what the style depends on.
         widget.setProperty('panel', True)
         widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        dock.setWidget(widget)
         dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable
                          | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         self.addDockWidget(area, dock)
@@ -437,6 +449,9 @@ class MainWindow(QMainWindow):
             self.detail_buttons[name] = button
             bar.addWidget(button)
             self._shortcut(f'Ctrl+{number}', self, lambda chosen=name: self.toggle_details(chosen))
+        space = QWidget()
+        space.setFixedSize(1, DETAILS_HEIGHT)
+        bar.addWidget(space)
         self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
         self.details_bar = bar
         # The tab that was open last, or nothing: the area is closed until it is asked for.
@@ -1963,7 +1978,7 @@ class MainWindow(QMainWindow):
             editor.show_result(self.run_data)
         editor.show()
         height = max(self.bench.height(), 2)
-        self.bench.setSizes([height // 2, height - height // 2])
+        self.bench.setSizes([height * 56 // 100, height - height * 56 // 100])
         editor.view.setFocus()
         self.enable()
 
@@ -2095,13 +2110,25 @@ class MainWindow(QMainWindow):
             self.suite.check()
             self.enable()
 
+    def command_groups(self):
+        """[(title, [action, ...]), ...] of what Ctrl+K offers, those of the look included."""
+        groups = [
+            ('Run and find', [self.act_run, self.act_stop, self.act_next, self.act_debug, self.act_save,
+                              self.act_compare, self.act_settings]),
+            ('Projects and scenarios', [self.act_open, self.act_new, self.act_log, self.act_edit_log, self.act_convert,
+                                        self.act_test, self.act_edit_test, self.act_browse]),
+            ('Test folder', [self.act_suite_open, self.act_suite_run, self.act_suite_bad, self.act_suite_next,
+                             self.act_suite_report, self.act_suite_close]),
+            ('Export, help and look', [self.act_csv, self.act_png, self.act_help, *self.theme_actions.values()])]
+        named = {action for _, actions in groups for action in actions}
+        rest = [action for action in self.actions() if action.text() and action not in named | {self.act_commands}]
+        return groups + ([('More', rest)] if rest else [])
+
     def commands(self):
-        """The actions that Ctrl+K offers, those of the look and of the bottom area included."""
-        return [action for action in self.actions() if action is not self.act_commands and action.text()] \
-            + list(self.theme_actions.values())
+        return [action for _, actions in self.command_groups() for action in actions]
 
     def show_commands(self):
-        dialog = Commands(self.commands(), self)
+        dialog = Commands(self.command_groups(), self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         corner = self.mapToGlobal(self.rect().topLeft())
         dialog.move(corner.x() + (self.width() - dialog.width()) // 2, corner.y() + 90)

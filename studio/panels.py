@@ -12,7 +12,7 @@ from studio.session import ARXML_PROBLEM, BUILD_ERROR
 
 # Groups of assumptions that are open from the start; the others are open while they are short.
 RISKY = ('connector', 'no data', 'altered', 'other')
-SHORT_GROUP = 5
+SHORT_GROUP = 12
 
 
 class AssumptionsPanel(QWidget):

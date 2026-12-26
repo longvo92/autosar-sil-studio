@@ -34,6 +34,17 @@ class TestTheme(WindowCase):
                 with self.subTest(theme=name, text=text, back=back):
                     self.assertGreaterEqual(theme.contrast(colors[text], colors[back]), 4.5)
 
+    def test_a_wrong_value_and_the_wanted_one_are_easy_to_tell_apart(self):
+        """They lie on each other in the scope. Brown on red was as bright and nearly as red."""
+        from studio import theme
+
+        for name, colors in theme.THEMES.items():
+            for value, other in (('wrong', 'wanted'), ('changed', 'baseline')):
+                parts = [[int(colors[role][at:at + 2], 16) for at in (1, 3, 5)] for role in (value, other)]
+                distance = sum((one - two) ** 2 for one, two in zip(*parts)) ** 0.5
+                with self.subTest(theme=name, value=value):
+                    self.assertTrue(theme.contrast(colors[value], colors[other]) > 1.9 or distance > 150, distance)
+
     def test_the_look_changes_with_an_open_result_and_is_remembered(self):
         from studio import theme
 
@@ -119,6 +130,31 @@ class TestTheme(WindowCase):
                     count, found = self.unreadable(window)
                     self.assertGreater(count, 20)
                     self.assertEqual(found, [])
+
+    def test_a_window_looks_the_same_before_and_after_its_style_is_applied_again(self):
+        """Qt asks for the properties of a widget once. One that was set later had no effect until the theme changed."""
+        from PySide6.QtWidgets import QApplication
+
+        project = write_project(self.root / 'fresh')
+        for show in ('start', 'ready', 'scope', 'connections'):
+            # A new window each time: the style that is applied again here would repair the next screen as well.
+            window = self.window()
+            if show != 'start':
+                window.open_project(project)
+            if show in ('scope', 'connections'):
+                self.run_scenario(window, 'wrong.csv')
+                window.scope.show_view(show)
+            settle()
+            before = window.grab().toImage()
+            QApplication.instance().setStyleSheet('')
+            window.set_theme(window.theme_choice())
+            settle()
+            after = window.grab().toImage()
+            self.assertEqual(before.size(), after.size())
+            other = sum(before.pixel(x, y) != after.pixel(x, y) for x in range(0, before.width(), 3)
+                        for y in range(0, before.height(), 3))
+            with self.subTest(screen=show):
+                self.assertLess(other / (before.width() * before.height() / 9), 0.002)
 
     def test_every_icon_of_a_command_can_be_seen_in_a_menu(self):
         from studio import theme

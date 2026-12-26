@@ -1,51 +1,81 @@
 """Every action of the window by its name, for a person who does not know in which menu it is (Ctrl+K)."""
 from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QBrush, QKeySequence
 from PySide6.QtWidgets import QDialog, QHeaderView, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
-ROWS = 14
+from studio import theme
+
+ROWS = 16
+# Behind this word the tooltip of an action says why it cannot run now.
+WHY = 'Not available: '
+WORDS_ROLE, ACTION_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 
 
 class Commands(QDialog):
     """A field and the actions that hold its words; Enter runs the marked one."""
 
-    def __init__(self, actions, parent=None):
+    def __init__(self, groups, parent=None):
+        """groups are (title, [action, ...])."""
         super().__init__(parent, Qt.WindowType.Popup)
-        self.actions_shown = actions
+        self.setProperty('popup', True)
+        self.actions_shown = [action for _, actions in groups for action in actions]
         self.field = QLineEdit()
         self.field.setPlaceholderText('Type a part of a command')
         self.field.setClearButtonEnabled(True)
         self.list = QTreeWidget()
+        # Before it measures its lines, whose height comes from the style.
+        self.list.ensurePolished()
         self.list.setColumnCount(2)
         self.list.setHeaderHidden(True)
         self.list.setRootIsDecorated(False)
+        self.list.setIndentation(0)
         self.list.setUniformRowHeights(True)
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list.header().setStretchLastSection(False)
         self.list.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.list.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(theme.SPACE, theme.SPACE, theme.SPACE, theme.SPACE)
+        layout.setSpacing(theme.GAP)
         layout.addWidget(self.field)
         layout.addWidget(self.list)
-        for action in actions:
-            text = action.text().replace('&', '')
-            item = QTreeWidgetItem(self.list, [text, action.shortcut().toString(
-                QKeySequence.SequenceFormat.NativeText)])
-            item.setIcon(0, action.icon())
-            item.setToolTip(0, action.toolTip())
-            # One that cannot run now stays in the list, where its tooltip says why.
-            item.setDisabled(not action.isEnabled())
-            item.setData(0, Qt.ItemDataRole.UserRole, f'{text} {action.toolTip()}'.casefold())
+        # (line with the title of a group, the lines of its actions)
+        self.groups = []
+        number = 0
+        for title, actions in groups:
+            head = QTreeWidgetItem(self.list, [title])
+            head.setFlags(Qt.ItemFlag.NoItemFlags)
+            font = head.font(0)
+            font.setBold(True)
+            head.setFont(0, font)
+            head.setForeground(0, QBrush(theme.qcolor('soft')))
+            self.groups.append((head, []))
+            for action in actions:
+                text, tip = action.text().replace('&', ''), action.toolTip()
+                ready = action.isEnabled()
+                # What cannot run now stays in the list and says why.
+                item = QTreeWidgetItem(self.list, [text, action.shortcut().toString(
+                    QKeySequence.SequenceFormat.NativeText) if ready else tip.rpartition(WHY)[2].rstrip('.')
+                    if WHY in tip else ''])
+                item.setIcon(0, action.icon())
+                item.setToolTip(0, tip)
+                item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item.setForeground(1, QBrush(theme.qcolor('soft')))
+                item.setDisabled(not ready)
+                item.setData(0, WORDS_ROLE, f'{text} {tip}'.casefold())
+                item.setData(0, ACTION_ROLE, number)
+                number += 1
+                self.groups[-1][1].append(item)
         self.field.textChanged.connect(lambda _: self.filter())
         self.field.returnPressed.connect(self.run)
         self.field.installEventFilter(self)
         self.list.itemClicked.connect(lambda item, _: self.run(item))
         self.filter()
-        self.resize(560, 60 + ROWS * max(self.list.sizeHintForRow(0), 18))
+        self.resize(640, 72 + ROWS * max(self.list.sizeHintForRow(0), 18))
 
     def _items(self):
-        return [self.list.topLevelItem(row) for row in range(self.list.topLevelItemCount())]
+        """The lines of the commands, without the titles between them."""
+        return [item for _, items in self.groups for item in items]
 
     def names(self):
         """The commands that are shown now."""
@@ -54,7 +84,9 @@ class Commands(QDialog):
     def filter(self):
         words = self.field.text().casefold().split()
         for item in self._items():
-            item.setHidden(not all(word in item.data(0, Qt.ItemDataRole.UserRole) for word in words))
+            item.setHidden(not all(word in item.data(0, WORDS_ROLE) for word in words))
+        for head, items in self.groups:
+            head.setHidden(all(item.isHidden() for item in items))
         # A hit in the name counts more than one in the description.
         ready = [item for item in self._items() if not item.isHidden() and not item.isDisabled()]
         named = [item for item in ready if all(word in item.text(0).casefold() for word in words)]
@@ -74,9 +106,9 @@ class Commands(QDialog):
 
     def run(self, item=None):
         item = item or self.list.currentItem()
-        if item is None or item.isDisabled():
+        if item is None or item.isDisabled() or item.data(0, ACTION_ROLE) is None:
             return
-        action = self.actions_shown[self.list.indexOfTopLevelItem(item)]
+        action = self.actions_shown[item.data(0, ACTION_ROLE)]
         self.close()
         # After the click is over: a command may open a dialog, whose event loop deletes this window, and Qt would go on
         # with the click in a list that is gone.

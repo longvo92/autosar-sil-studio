@@ -5,14 +5,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QStyledItemDelegate, QTableView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from sil_build import load_generation, replay_fields
 from sil_testcase import Names, find_problems
 from studio import theme
-from studio.dialogs import Dialog, digits_only, quiet_button
+from studio.dialogs import Dialog, digits_only, form_layout, quiet_button
 from studio.runner import EngineProcess
 from studio.session import InputWatch, error_summary, free_name, generate_arguments, replace_file, testcase_folder
 from studio.testcase import EXPECT, SET, SYNTAX, CaseDocument, format_cell, number_of, parse_cell, with_value
@@ -164,7 +164,10 @@ class StepTable(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if part in (TIME, COMMENT):
                 return 'Time, ms' if part == TIME else 'Comment'
-            return f'{"Set" if part == SET else "Expect"}\n{name}\n{self._unit(part, name)}'
+            text = f'{"Set" if part == SET else "Expect"}\n{name}'
+            # Without any unit the line for them would only take room from the steps.
+            units = any(self._unit(*column) for column in self.columns if column[0] in (SET, EXPECT))
+            return f'{text}\n{self._unit(part, name)}' if units else text
         if role == Qt.ItemDataRole.ForegroundRole:
             return {SET: theme.qcolor('set'), EXPECT: theme.qcolor('expect')}.get(part)
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -296,13 +299,12 @@ class SignalPicker(Dialog):
             item.setText(3, table.units.get((found['kind'], found['name']), '') if found else '')
             self.items[name] = item
         self.tree.addTopLevelItems(list(self.items.values()))
-        note = QLabel('A signal without a check mark has no column. What the steps say about it stays in the file.')
-        note.setWordWrap(True)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        for widget in (self.search, self.tree, note, buttons):
+        layout = self.body('Signals of the table', 'A signal without a check mark has no column. What the steps say about it '
+                           'stays in the file.')
+        for widget in (self.search, self.tree, buttons):
             layout.addWidget(widget)
 
     def _filter(self, text):
@@ -330,18 +332,14 @@ class ToleranceDialog(Dialog):
         self.time = QLineEdit(str(entry.get('time_ms', '')))
         self.time.setPlaceholderText('none')
         digits_only(self.time)
-        form = QFormLayout()
-        form.addRow('Signal', QLabel(name))
+        form = form_layout()
         form.addRow('Value \u00b1', self.value)
         form.addRow('Time \u00b1, ms', self.time)
-        note = QLabel('Holds for every check of the signal in this test case that gives none itself.')
-        note.setWordWrap(True)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
+        layout = self.body(name, 'The tolerance of every check of this signal in the test case that gives none itself.')
         layout.addLayout(form)
-        layout.addWidget(note)
         layout.addWidget(buttons)
 
     def _accept(self):
@@ -448,17 +446,23 @@ class CaseEditor(Dialog):
         self.title = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         font = self.title.font()
         font.setBold(True)
-        font.setPointSize(font.pointSize() + 2)
+        font.setPointSize(theme.TITLE)
         self.title.setFont(font)
         head = QHBoxLayout()
         for label, edit, stretch in (('Description', self.description, 5), ('Requirement', self.requirement, 2),
                                      ('Duration, ms', self.duration, 2), ('Time tolerance, ms', self.slack, 1)):
-            head.addWidget(QLabel(label))
-            head.addWidget(edit, stretch)
+            field = QVBoxLayout()
+            field.setSpacing(2)
+            caption = QLabel(label)
+            caption.setBuddy(edit)
+            theme.set_tone(caption, 'soft')
+            field.addWidget(caption)
+            field.addWidget(edit)
+            head.addLayout(field, stretch)
         self.draft = QCheckBox('Draft')
         self.draft.setToolTip('Nobody has approved yet what this test case expects. A run and the report of a suite say so.')
         self.draft.clicked.connect(self._draft_clicked)
-        head.addWidget(self.draft)
+        head.addWidget(self.draft, 0, Qt.AlignmentFlag.AlignBottom)
 
         self.view = StepView(self)
 
@@ -501,7 +505,8 @@ class CaseEditor(Dialog):
         for widget in (self.add_button, self.copy_button, self.delete_button, self.undo_button, self.redo_button,
                        self.signals_button, self.tolerance_button, self.take_button):
             # The style makes short texts as wide as long ones, and the row has to fit beside the list of tests.
-            widget.setFixedWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 22)
+            widget.setProperty('compact', True)
+            widget.setFixedWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 24)
             tools.addWidget(widget)
         tools.addStretch(1)
         tools.addWidget(self.filter_box)
@@ -513,7 +518,7 @@ class CaseEditor(Dialog):
         self.view.setWordWrap(False)
         rows = self.view.verticalHeader()
         rows.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        rows.setDefaultSectionSize(self.fontMetrics().height() + 8)
+        rows.setDefaultSectionSize(self.fontMetrics().height() + 9)
         header = self.view.horizontalHeader()
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self._header_menu)
@@ -542,8 +547,11 @@ class CaseEditor(Dialog):
         for item in (self.run_button, self.save_button, self.new_button, self.close_button):
             top.addWidget(item)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 4)
-        layout.setSpacing(5)
+        layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
+        layout.setSpacing(theme.GAP)
+        # A part of the window, and not a dialog over it.
+        self.setProperty('panel', True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout.addLayout(top)
         layout.addLayout(head)
         layout.addLayout(tools)

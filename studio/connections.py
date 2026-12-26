@@ -12,6 +12,7 @@ from studio.values import enum_text
 
 ROW, HEADER, FOOT = 26, 34, 6
 # The space that a line takes between a neighbor and the center.
+# The widest space for the links; a narrow view has less of it.
 GAP = 64
 BOX_SPACE = 12
 CENTER_HEIGHT = 64
@@ -242,7 +243,8 @@ class Connections(QWidget):
         # Room for the vertical scroll bar is kept, whether it is there yet or not.
         width = max(self.view.width() - self.view.verticalScrollBar().sizeHint().width() - 16, 480)
         center_width = min(max(width * 0.22, 130), 220)
-        side_width = min(max((width - center_width - 2 * GAP) / 2, 150), 320)
+        gap = min(GAP, width * 0.09)
+        side_width = min(max((width - center_width - 2 * gap) / 2, 130), 320)
 
         def side_height(groups):
             return sum(HEADER + len(columns) * ROW + FOOT + BOX_SPACE for columns in groups.values()) - BOX_SPACE
@@ -254,7 +256,7 @@ class Connections(QWidget):
         self.scene.addItem(self.boxes[title])
         for groups, side in ((left, -1), (right, 1)):
             top = 0
-            inner = side * (center_width / 2 + GAP)
+            inner = side * (center_width / 2 + gap)
             x = inner - side_width if side < 0 else inner
             # The box that holds the selected signal comes first.
             for source, columns in sorted(groups.items(), key=lambda item: all(c.signal != selected for c in item[1])):

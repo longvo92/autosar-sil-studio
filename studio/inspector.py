@@ -98,7 +98,7 @@ class Section(QWidget):
         self.button.setText(title)
         self.button.setCheckable(True)
         self.button.setAutoRaise(True)
-        self.button.setArrowType(Qt.ArrowType.RightArrow)
+        set_icon(self.button, 'right', 'soft')
         self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.button.toggled.connect(self._apply)
@@ -120,7 +120,7 @@ class Section(QWidget):
         self.button.setChecked(value)
 
     def _apply(self, value):
-        self.button.setArrowType(Qt.ArrowType.DownArrow if value else Qt.ArrowType.RightArrow)
+        set_icon(self.button, 'down' if value else 'right', 'soft')
         if value:
             self.opening.emit()
         self.content.setVisible(value)

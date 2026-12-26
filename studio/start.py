@@ -1,9 +1,10 @@
 """The two screens before a result: the start without a project and a project that is ready to run."""
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QPushButton,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QToolButton, QVBoxLayout, QWidget)
 
 from studio import theme
 from studio.icons import icon, set_icon
@@ -77,6 +78,33 @@ class RecentList(QListWidget):
             super().keyPressEvent(event)
 
 
+class ProjectLines(QStyledItemDelegate):
+    """Draws the name of a project stronger than what is known about it."""
+
+    def paint(self, painter, option, index):
+        option = QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        lines, option.text = option.text.split('\u2028'), ''
+        style = option.widget.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
+        area = option.rect.adjusted(option.decorationSize.width() + 26, 8, -10, -8)
+        height = area.height() // len(lines)
+        painter.save()
+        for row, text in enumerate(lines):
+            font = QFont(option.font)
+            font.setBold(not row)
+            painter.setFont(font)
+            painter.setPen(theme.qcolor('soft' if row else 'text'))
+            painter.drawText(QRect(area.left(), area.top() + row * height, area.width(), height),
+                             Qt.AlignmentFlag.AlignVCenter, painter.fontMetrics().elidedText(
+                                 text, Qt.TextElideMode.ElideMiddle, area.width()))
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        return QSize(size.width(), 3 * (option.fontMetrics.height() + 2) + 16)
+
+
 class StartPage(QWidget):
     """No project is open: the recent ones, the two ways to get one and where to drop it."""
 
@@ -90,6 +118,7 @@ class StartPage(QWidget):
         layout.addWidget(heading(QLabel('Projects'), theme.HERO))
         intro = QLabel('Test the generated code of a project on this PC.')
         intro.setWordWrap(True)
+        theme.set_tone(intro, 'soft')
         layout.addWidget(intro)
         layout.addSpacing(8)
         buttons = QHBoxLayout()
@@ -110,7 +139,8 @@ class StartPage(QWidget):
         self.recent.setUniformItemSizes(True)
         self.recent.setIconSize(QSize(20, 20))
         self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.recent.setStyleSheet('QListWidget::item { padding: 3px 4px; }')
+        self.recent.setItemDelegate(ProjectLines(self.recent))
+        self.recent.setProperty('panel', True)
         self.recent.itemClicked.connect(self._clicked)
         self.recent.currentItemChanged.connect(lambda *_: self._selection())
         self.recent.opened.connect(self._open)

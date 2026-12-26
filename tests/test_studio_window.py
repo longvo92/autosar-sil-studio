@@ -701,6 +701,15 @@ class TestLanesAndTrace(WindowCase):
         self.assertEqual(len(scope.lanes[scope.lane_of('signal:In_Value')].judged['checked'].pairs), 0)
         self.assertEqual(scope.view_buttons['trace'].isEnabled(), True)
 
+    def test_the_connections_need_no_scrolling_to_the_side(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'narrow'))
+        self.run_scenario(window, 'wrong.csv')
+        window.scope.show_view('connections')
+        settle()
+        view = window.connections.view
+        self.assertEqual((view.horizontalScrollBar().minimum(), view.horizontalScrollBar().maximum()), (0, 0))
+
     def test_the_fault_trace_shares_time_cursor_and_selection(self):
         from PySide6.QtCore import QPoint, Qt
         from PySide6.QtTest import QTest
@@ -1408,6 +1417,31 @@ class TestScreens(WindowCase):
         dialog.field.clear()
         QTest.keyClick(dialog.field, Qt.Key.Key_Down)
         self.assertIsNotNone(dialog.list.currentItem())
+        dialog.close()
+
+    def test_commands_stand_in_groups_and_say_why_one_cannot_run(self):
+        window = self.window()
+        dialog = window.show_commands()
+        titles = [head.text(0) for head, _ in dialog.groups]
+        self.assertEqual(titles[0], 'Run and find')
+        run = next(item for item in dialog._items() if item.text(0) == 'Run')
+        self.assertIn('open a project first', run.text(1))
+        # A group without a match goes with its commands, and its title can never be chosen.
+        dialog.field.setText('theme')
+        shown = [head.text(0) for head, _ in dialog.groups if not head.isHidden()]
+        self.assertEqual(shown, ['Export, help and look'])
+        self.assertNotIn(dialog.list.currentItem(), [head for head, _ in dialog.groups])
+        dialog.close()
+
+    def test_every_page_of_the_help_can_be_read(self):
+        window = self.window()
+        window.show_help()
+        dialog = window.help_dialog
+        self.assertGreater(len(dialog.pages), 5)
+        for row, (title, _) in enumerate(dialog.pages):
+            dialog.titles.setCurrentRow(row)
+            self.assertTrue(dialog.text.toPlainText().startswith(title))
+            self.assertGreater(len(dialog.text.toPlainText()), len(title) + 40)
         dialog.close()
 
     def test_recent_projects(self):

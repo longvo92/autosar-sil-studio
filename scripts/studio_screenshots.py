@@ -414,9 +414,12 @@ def sample_pictures(window, camera, sample, temp, options):
     run(window, 'FAIL')
     camera.window(window, 'fail-overview')
     camera.window(window, 'fail-first-mismatch')
-    window.open_details('differences')
+    window.show_differences()
     camera.window(window, 'fail-differences')
-    window.close_details()
+    window.show_differences()
+    window.scope.show_view('trace')
+    camera.window(window, 'fail-trace')
+    window.scope.show_view('scope')
     list_pictures(window, camera)
     inspector_pictures(window, camera, 'inspector')
 
@@ -430,7 +433,10 @@ def sample_pictures(window, camera, sample, temp, options):
         if window.run_data.logged(column) is not None:
             window.scope.add_column(column.key, at_top=True)
     camera.window(window, 'not-checked-log')
-    for name in ('assumptions', 'connections', 'log'):
+    window.scope.show_view('connections')
+    camera.window(window, 'connections')
+    window.scope.show_view('scope')
+    for name in ('assumptions', 'log'):
         window.open_details(name)
         camera.window(window, f'details-{name}')
     window.close_details()
@@ -639,9 +645,9 @@ def scale_pictures(window, camera, temp, components, ticks):
     window.scope.fit()
     camera.window(window, 'scale-20-lanes')
     window.follow(f'signal:c{components // 2:02}_Next_Level' if components > 2 else 'signal:End_Level')
-    window.open_details('connections')
+    window.scope.show_view('connections')
     camera.window(window, 'scale-connections')
-    window.close_details()
+    window.scope.show_view('scope')
     window.signals.search.setText('c07')
     camera.window(window, 'scale-search')
     window.signals.search.setText('')
