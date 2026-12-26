@@ -1263,7 +1263,8 @@ the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
 <p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log, and
 <b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
-where every input gets its values, before anything is built. <b>New test case...</b> and <b>Edit test case...</b> open a table with one row per step: under
+where every input gets its values, before anything is built. <b>Log to test case...</b> writes the inputs of a log
+as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b> open a table with one row per step: under
 Set an input keeps its value until a later step changes it (grey), under Expect stands what an output must be, such as
 80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. <b>Signals...</b> chooses the columns, <b>Save and run</b>
 marks the checks that failed, and <b>Take over outputs</b> writes what the last run gave into the selected cells;

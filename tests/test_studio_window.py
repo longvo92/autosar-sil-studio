@@ -1160,7 +1160,8 @@ class TestScreens(WindowCase):
         self.assertEqual(window.scenario().name, 'good.csv')
 
         entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
-        self.assertEqual(entries, [window.act_edit_log, window.act_edit_test, window.act_csv, window.act_png, window.act_settings])
+        self.assertEqual(entries, [window.act_edit_log, window.act_convert, window.act_edit_test, window.act_csv,
+                                   window.act_png, window.act_settings])
         self.assertIn(window.act_settings, window.more_button.menu().actions())
         window.project_menu.aboutToShow.emit()
         actions = window.project_menu.actions()
