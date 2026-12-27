@@ -108,8 +108,8 @@ class Commands(QDialog):
                 item.setDisabled(not ready)
                 item.setData(0, WORDS_ROLE, f'{text} {tip}'.casefold())
                 item.setData(0, ACTION_ROLE, number)
-                # One of several values, such as a theme.
-                item.setData(0, SETTING_ROLE, action.actionGroup() is not None)
+                # A choice of the look, such as a theme or a hidden panel.
+                item.setData(0, SETTING_ROLE, action.isCheckable())
                 number += 1
                 self.groups[-1][1].append(item)
         self.field.textChanged.connect(lambda _: self.filter())
@@ -120,12 +120,14 @@ class Commands(QDialog):
         self.resize(LIST_WIDTH, 72 + ROWS * max(self.list.sizeHintForRow(0), 18))
 
     def open_over(self, box):
-        """Show the list with its field where the box is, inside the screen."""
+        """Show the list with its field where the box is, inside the screen; at the top of the window without a box."""
         self.layout().activate()
-        corner = box.mapToGlobal(box.rect().topLeft())
-        x = corner.x() + (box.width() - self.width()) // 2
-        y = corner.y() + (box.height() - self.field.height()) // 2 - self.field.y()
-        area = box.screen().availableGeometry()
+        window = self.parentWidget()
+        place = box or window
+        corner = place.mapToGlobal(place.rect().topLeft())
+        x = corner.x() + (place.width() - self.width()) // 2
+        y = corner.y() + ((box.height() - self.field.height()) // 2 - self.field.y() if box else theme.GAP)
+        area = place.screen().availableGeometry()
         self.setGeometry(max(min(x, area.right() + 1 - self.width()), area.left()),
                          max(min(y, area.bottom() + 1 - self.height()), area.top()), self.width(), self.height())
         self.show()

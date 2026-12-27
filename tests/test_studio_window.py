@@ -837,6 +837,69 @@ class TestLanesAndTrace(WindowCase):
         self.assertTrue(window.scenario_label.isVisible())
         self.assertEqual(window.scenario_label.full, 'good.csv')
 
+    def test_parts_of_the_window_can_be_hidden_and_stay_hidden(self):
+        """The menu of Qt for the bars and docks had every line grayed."""
+        window = self.window()
+        project = write_project(self.root / 'hide')
+        window.open_project(project)
+        parts = {'tests': window.suite_dock, 'signals': window.signal_dock, 'inspector': window.inspector_dock,
+                 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
+
+        def shown():
+            settle()
+            return {name for name, widget in parts.items() if not widget.isHidden()}
+
+        def offered(chosen):
+            menu = chosen.createPopupMenu()
+            self.addCleanup(menu.deleteLater)
+            return [action.text() for action in menu.actions() if action.isVisible() and not action.isSeparator()]
+
+        # Only what the screen has is offered, and all of it works.
+        self.assertEqual((offered(window), shown()), (['Tests', 'Toolbar'], {'tests', 'toolbar'}))
+        self.run_scenario(window, 'wrong.csv')
+        self.assertEqual(offered(window), ['Tests', 'Signals', 'Inspector', 'Toolbar', 'Verdict', 'Assumptions and log'])
+        self.assertEqual(shown(), set(parts))
+        for name in parts:
+            action = window.act_panels[name]
+            self.assertTrue(action.isEnabled() and action.isChecked(), name)
+            action.trigger()
+            self.assertEqual((shown(), action.isChecked()), (set(parts) - {name}, False))
+            action.trigger()
+            self.assertEqual((shown(), action.isChecked()), (set(parts), True))
+        window.act_details.trigger()
+        self.assertFalse(window.bottom_dock.isHidden())
+        window.act_details.trigger()
+        self.assertTrue(window.bottom_dock.isHidden())
+        # Hidden through another run, a test case and a new window.
+        for name in ('inspector', 'verdict', 'tests'):
+            window.act_panels[name].trigger()
+        left = {'signals', 'toolbar'}
+        self.assertEqual(shown(), left)
+        self.assertIsNone(window.signal_dock.titleBarWidget(), 'Without its neighbor it has no tab with its name')
+        self.run_scenario(window, 'wrong.csv')
+        self.assertEqual(shown(), left)
+        window.close()
+        window = self.window()
+        parts = {'tests': window.suite_dock, 'signals': window.signal_dock, 'inspector': window.inspector_dock,
+                 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
+        window.open_project(project)
+        self.run_scenario(window, 'wrong.csv')
+        self.assertEqual(shown(), left)
+        # With everything hidden, the keys and Ctrl+K still lead back.
+        for name in left:
+            window.show_panel(name, False)
+        self.assertEqual(shown(), set())
+        window.focus_search()
+        self.assertEqual(shown(), {'signals'})
+        dialog = window.show_commands()
+        self.assertTrue(dialog.isVisible())
+        dialog.field.setText('show everything')
+        self.assertEqual(dialog.names()[:1], ['Show everything'])
+        dialog.close()
+        window.act_show_all.trigger()
+        self.assertEqual(shown(), set(parts))
+        self.assertNotIn('Show everything', offered(window))
+
     def test_the_fault_trace_keeps_the_arrow_and_marks_what_a_click_chooses(self):
         """A cross over the curves and a hand over the names made it hard to aim."""
         from PySide6.QtCore import QPoint, Qt
@@ -1518,8 +1581,9 @@ class TestScreens(WindowCase):
 
         entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
         self.assertEqual(entries, [window.act_csv, window.act_png, window.act_settings, window.view_menu.menuAction()])
-        self.assertEqual(window.view_menu.actions(), [menu.menuAction() for menu in (
-            window.theme_menu, *window.width_menus)])
+        self.assertEqual([action for action in window.view_menu.actions() if not action.isSeparator()],
+                         [*(menu.menuAction() for menu in (window.theme_menu, *window.width_menus)),
+                          *window.panel_actions])
         self.assertIn(window.act_settings, window.more_button.menu().actions())
         window.project_menu.aboutToShow.emit()
         actions = window.project_menu.actions()

@@ -1381,7 +1381,8 @@ the shown time. <b>Connections</b> draws who writes the selected signal and who 
 <tr><td>Dark yellow line below</td><td>No input samples in the log</td></tr>
 <tr><td>Purple bar below</td><td>Not a number, or infinite</td></tr>
 </table>
-<p>A test case that is edited shades the time of its current step. The buttons at the right of the verdict
+<p>A test case that is edited shades the time of its current step. A right click on a bar or a title, or <b>View</b> under
+<b>More</b>, hides parts of the window. The buttons at the right of the verdict
 open the assumptions and the <b>Log</b> below the scope.</p>
 <h2>Shortcuts</h2>
 <table>

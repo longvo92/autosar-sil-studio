@@ -52,6 +52,8 @@ LIST_WIDTH, SUITE_WIDTH = 300, 340
 PROJECT_WIDTH, SCENARIO_WIDTH = 170, 230
 # The height of the bars at the upper and at the lower edge of the window.
 BAR_HEIGHT = 50
+# The parts of the window that the user can hide, with the words of their menu.
+PANELS = {'tests': 'Tests', 'signals': 'Signals', 'inspector': 'Inspector', 'toolbar': 'Toolbar', 'verdict': 'Verdict'}
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
 
@@ -118,6 +120,7 @@ class MainWindow(QMainWindow):
         # The layout with the docks that a test case hides while it is edited.
         self._bench_layout = None
         self._phase, self._started = None, 0.0
+        self.hidden = set(stored(self.settings.value('studio/hidden', ''), [], texts)) & PANELS.keys()
         self._build_actions()
         self._build_toolbar()
         self._build_views()
@@ -135,6 +138,69 @@ class MainWindow(QMainWindow):
         self.enable()
         self._accept_drops()
         QApplication.styleHints().colorSchemeChanged.connect(self._system_theme_changed)
+
+    # -- what is hidden ------------------------------------------------------------------
+
+    def _build_panel_actions(self):
+        self.act_panels = {}
+        for name, text in PANELS.items():
+            action = self.act_panels[name] = QAction(text, self)
+            action.setToolTip(f'Show or hide: {text}')
+            action.triggered.connect(lambda shown, name=name: self.show_panel(name, shown))
+        self.act_details = QAction('Assumptions and log', self)
+        self.act_details.setToolTip('Show or hide the area below the scope')
+        self.act_details.triggered.connect(
+            lambda shown: self.open_details(self._open_details or 'assumptions') if shown else self.close_details())
+        for action in (*self.act_panels.values(), self.act_details):
+            action.setCheckable(True)
+        self.act_show_all = QAction('Show everything', self)
+        self.act_show_all.setToolTip('Bring back every hidden part of the window')
+        self.act_show_all.triggered.connect(lambda: self._keep_hidden(set()))
+        self.panel_actions = [*self.act_panels.values(), self.act_details, self.act_show_all]
+
+    def show_panel(self, name, shown=True):
+        """Show or hide a part of the window from now on, also in the next session."""
+        self._keep_hidden(self.hidden - {name} if shown else self.hidden | {name})
+
+    def _keep_hidden(self, names):
+        if names != self.hidden:
+            self.hidden = names
+            self.settings.setValue('studio/hidden', json.dumps(sorted(names)))
+            self.settings.sync()
+        self._show_panels()
+
+    def _show_panels(self):
+        """Every part of the window that belongs to the screen, except those that the user has hidden."""
+        beside = self._result_shown and not self.editing
+        belongs = {'tests': self.project is not None, 'signals': beside, 'inspector': beside, 'toolbar': True,
+                   # Without a result the verdict is there only when it has something to tell.
+                   'verdict': self.project is not None and (self._result_shown or self.verdict.state != 'NOT RUN')}
+        for name, widget in (('tests', self.suite_dock), ('signals', self.signal_dock),
+                             ('inspector', self.inspector_dock), ('toolbar', self.toolbar),
+                             ('verdict', self.verdict_toolbar)):
+            widget.setVisible(belongs[name] and name not in self.hidden)
+            self.act_panels[name].setVisible(belongs[name])
+            self.act_panels[name].setChecked(name not in self.hidden)
+        self.act_details.setVisible(self._result_shown)
+        self.act_show_all.setVisible(bool(self.hidden))
+        self.setContentsMargins(theme.GAP, theme.GAP if 'toolbar' in self.hidden else 0, theme.GAP, theme.GAP)
+        self._title_docks()
+
+    def createPopupMenu(self):
+        """What a right click on a bar or on the title of a panel offers."""
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.addActions(self.panel_actions[:-1])
+        menu.addSeparator()
+        menu.addAction(self.act_show_all)
+        return menu
+
+    def contextMenuEvent(self, event):
+        super().contextMenuEvent(event)
+        if not event.isAccepted():
+            # Also on a free place: with the bars hidden there may be nothing else to click on.
+            self.createPopupMenu().popup(event.globalPos())
+            event.accept()
 
     # -- the look -----------------------------------------------------------------------
 
@@ -226,6 +292,7 @@ class MainWindow(QMainWindow):
     def _build_actions(self):
         # The tooltip of every action while it is available.
         self._tips = {}
+        self._build_panel_actions()
         self.act_open = self._action('Open project...', 'open', 'Open a project', 'Ctrl+O', lambda: self.ask_open())
         self.act_new = self._action('New from codegen folder...', 'new', 'Create a project from generated code',
                                     'Ctrl+N', lambda: self.new_project())
@@ -301,7 +368,6 @@ class MainWindow(QMainWindow):
         bar = QToolBar('Toolbar')
         bar.setObjectName('toolbar')
         bar.setMovable(False)
-        bar.toggleViewAction().setEnabled(False)
         bar.setIconSize(QSize(18, 18))
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.project_button, self.project_menu = self._menu_button(
@@ -334,6 +400,8 @@ class MainWindow(QMainWindow):
                             self._width_menu('cursor', 'Cursor width', self.view_menu)]
         for widths in self.width_menus:
             self.view_menu.addMenu(widths)
+        self.view_menu.addSeparator()
+        self.view_menu.addActions(self.panel_actions)
         bar.addWidget(self.more_button)
         bar.addAction(self.act_help)
         # One button for both; each action keeps its shortcut.
@@ -346,12 +414,12 @@ class MainWindow(QMainWindow):
         self.run_button.installEventFilter(OneClick(self.run_button))
         self.run_action = bar.addWidget(self.run_button)
         self.addToolBar(bar)
+        self.toolbar = bar
 
         self.addToolBarBreak()
         verdict_bar = QToolBar('Verdict')
         verdict_bar.setObjectName('verdict')
         verdict_bar.setMovable(False)
-        verdict_bar.toggleViewAction().setEnabled(False)
         self.verdict = VerdictBar()
         self.verdict.acted.connect(lambda: self._step and self._step())
         frame = QWidget()
@@ -455,7 +523,10 @@ class MainWindow(QMainWindow):
         """The tabs of Tests and Signals name them and are dragged to move them. Away from each other they have no tab,
         and each needs a title bar for that."""
         for dock in (self.suite_dock, self.signal_dock):
-            alone, bar = dock.isFloating() or not self.tabifiedDockWidgets(dock), dock.titleBarWidget()
+            other = 'signals' if dock is self.suite_dock else 'tests'
+            alone = (dock.isFloating() or not self.tabifiedDockWidgets(dock)
+                     or self._result_shown and other in self.hidden)
+            bar = dock.titleBarWidget()
             if alone == (bar is not None):
                 dock.setTitleBarWidget(None if alone else QWidget())
                 if bar is not None:
@@ -505,14 +576,10 @@ class MainWindow(QMainWindow):
         self.center.setCurrentWidget(page)
         if show and self.editing:
             # Beside the test case there is no room for the docks, which would be squeezed and stay so.
-            self.verdict_toolbar.show()
             self._hide_docks(self._layout)
         elif show:
-            self.verdict_toolbar.show()
             restored = self._layout is not None and self.restoreState(self._layout)
             self.bottom_dock.hide()
-            for widget in docks:
-                widget.show()
             # A stored layout may know nothing of the list of tests.
             self.show_lists()
             if not restored:
@@ -520,7 +587,7 @@ class MainWindow(QMainWindow):
                 self._size_docks()
                 # The first result of a project is about its signals, that of a folder about its tests.
                 (self.signal_dock if self.suite.folder is None else self.suite_dock).raise_()
-        self._show_bar()
+        self._show_panels()
         self._show_detail_buttons()
         # The page before a result has this choice itself, and the first page has nothing to run or compare.
         self.compare_action.setVisible(result)
@@ -575,12 +642,14 @@ class MainWindow(QMainWindow):
         self.verdict.log_button.setVisible(self._result_shown)
         for name, button in self.detail_buttons.items():
             button.setChecked(not self.bottom_dock.isHidden() and self.tabs.currentWidget() is self.details[name])
+        self.act_details.setChecked(not self.bottom_dock.isHidden())
 
     def focus_search(self):
         if self.editing:
             self.case_editor.signals_button.click()
             return
         if self._result_shown:
+            self.show_panel('signals')
             # The list may be behind that of the tests, or float in a window of its own.
             self.signal_dock.raise_()
             self.signals.window().activateWindow()
@@ -595,6 +664,7 @@ class MainWindow(QMainWindow):
     def show_differences(self):
         """The signals that differ, in the list."""
         if self._result_shown and not self.editing:
+            self.show_panel('signals')
             self.signal_dock.raise_()
             self.signals.window().activateWindow()
             self.signals.set_mode(DIFFERENT if self.signals.different and self.signals.mode() != DIFFERENT else ALL)
@@ -620,21 +690,15 @@ class MainWindow(QMainWindow):
         """Give the test case and its result the room of the signals and the inspector; layout is the one to go back to,
         or None for that of a first result."""
         self._bench_layout = layout
-        for dock in (self.signal_dock, self.inspector_dock):
-            dock.hide()
+        self._show_panels()
         width = LIST_WIDTH if self.suite.folder is None else SUITE_WIDTH
         self.resizeDocks([self.suite_dock], [width], Qt.Orientation.Horizontal)
-
-    def _show_bar(self):
-        """Without a result the verdict bar is there only when it has something to tell."""
-        self.verdict_toolbar.setVisible(self.project is not None
-                                        and (self._result_shown or self.verdict.state != 'NOT RUN'))
 
     def _set_state(self, state, scenario, sentence, step=None, assumptions=None, tip=None):
         """step is (text, tooltip, what it does) of the button that offers the next action."""
         self._step = step[2] if step else None
         self.verdict.show_state(state, scenario, sentence, step and step[:2], assumptions, tip)
-        self._show_bar()
+        self._show_panels()
 
     def _folder_name(self, folder):
         """A baseline folder as the user knows it: from the project folder if it is below, otherwise in full."""
@@ -1334,7 +1398,7 @@ class MainWindow(QMainWindow):
 
     def show_lists(self):
         """The list of tests stays on every screen of a project, because a test without a result has none of its own."""
-        self.suite_dock.setVisible(self.project is not None)
+        self._show_panels()
         if self.project is not None and not self._result_shown:
             width = LIST_WIDTH if self.suite.folder is None else SUITE_WIDTH
             self.resizeDocks([self.suite_dock], [width], Qt.Orientation.Horizontal)
@@ -2054,9 +2118,6 @@ class MainWindow(QMainWindow):
             layout, self._bench_layout = self._bench_layout or self._layout, None
             if layout is not None:
                 self.restoreState(layout)
-            for dock in (self.signal_dock, self.inspector_dock):
-                dock.show()
-            self._show_bar()
             self.show_lists()
             self._apply_details()
             if layout is None:
@@ -2160,7 +2221,8 @@ class MainWindow(QMainWindow):
             ('Test folder', [self.act_suite_open, self.act_suite_run, self.act_suite_bad, self.act_suite_next,
                              self.act_suite_report, self.act_suite_close]),
             ('Export, help and look', [self.act_csv, self.act_png, self.act_help, *self.theme_actions.values(),
-                                       *self.width_actions.values()])]
+                                       *self.width_actions.values(),
+                                       *(action for action in self.panel_actions if action.isVisible())])]
         named = {action for _, actions in groups for action in actions}
         rest = [action for action in self.actions() if action.text() and action not in named | {self.act_commands}]
         return groups + ([('More', rest)] if rest else [])
@@ -2171,7 +2233,7 @@ class MainWindow(QMainWindow):
     def show_commands(self):
         dialog = Commands(self.command_groups(), self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.open_over(self.command_box.button)
+        dialog.open_over(self.command_box.button if self.toolbar.isVisible() else None)
         return dialog
 
     def show_help(self):
