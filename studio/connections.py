@@ -30,7 +30,7 @@ class Box(QGraphicsRectItem):
         if click:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         font = QFont()
-        font.setBold(True)
+        font.setWeight(theme.STRONG)
         for text, style, offset in ((title, font, 9), (subtitle, QFont(), 32)):
             if not text or offset + 14 > rect.height():
                 continue
@@ -90,8 +90,7 @@ class LinkText(QGraphicsSimpleTextItem):
     def __init__(self, click, bold):
         super().__init__()
         self.click = click
-        font = QFont()
-        font.setBold(bold)
+        font = theme.code_font(strong=bold)
         self.setFont(font)
         self.setZValue(2)
         self.value = QGraphicsSimpleTextItem(self)

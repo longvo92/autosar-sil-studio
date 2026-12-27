@@ -64,10 +64,7 @@ class Card(QFrame):
         self.set_tone(tone)
         self.value.setWordWrap(True)
         self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        font = self.value.font()
-        font.setPointSize(theme.TITLE)
-        font.setBold(True)
-        self.value.setFont(font)
+        self.value.setFont(theme.code_font(theme.TITLE, strong=True))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
         layout.setSpacing(0)
@@ -158,7 +155,7 @@ class Inspector(QWidget):
             ('Forward', 'right', 1, 'Forward again')))
         self.time = QLabel()
         self.name = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
-        self._font(self.name, theme.TITLE)
+        self.name.setFont(theme.code_font(theme.HEADING + 1, strong=True))
         self.actual, self.wanted, self.before = self.cards = (
             Card('Actual', 'text'), Card('Expected', 'wanted'), Card('Baseline', 'baseline'))
         self.value = self.actual.value
@@ -249,12 +246,6 @@ class Inspector(QWidget):
         self.layout_parts = layout
         # Room for an open section. Without a fixed number a table that is just being filled makes the window higher.
         self.setMinimumHeight(LEAST_HEIGHT)
-
-    def _font(self, label, size):
-        font = label.font()
-        font.setPointSize(size)
-        font.setBold(True)
-        label.setFont(font)
 
     def _travel_button(self, text, arrow, delta, tip):
         button = QToolButton()
@@ -609,7 +600,7 @@ class Inspector(QWidget):
             self.list.setSpan(row, 0, 1, 4)
             item = fill(self.list, row, 0, title, color=TITLE_COLOR, foreground='text')
             font = item.font()
-            font.setBold(True)
+            font.setWeight(theme.STRONG)
             item.setFont(font)
             # A title is no line to walk to or to choose.
             item.setFlags(Qt.ItemFlag.NoItemFlags)

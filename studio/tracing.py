@@ -1,8 +1,8 @@
 """The fault trace on the screen: one row of components per step of the way, all on one time axis with one cursor."""
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPen, QPolygonF
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QLabel, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 import numpy as np
@@ -138,7 +138,7 @@ class Board(QWidget):
             self._name(painter, rectangle, column)
         x = self.x_of(run.time_ms(self.scope.cursor))
         if self.left <= x <= self.left + self.plot_width:
-            painter.setPen(QPen(theme.qcolor('cursor'), 1))
+            painter.setPen(self.pen('cursor', self.scope.cursor_width))
             painter.drawLine(QPointF(x, HEAD - 4), QPointF(x, self.height()))
 
     def _grid(self, painter, low, high, step, labels):
@@ -174,7 +174,7 @@ class Board(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         font, bold = self.font(), self.font()
-        bold.setBold(True)
+        bold.setWeight(theme.STRONG)
         bold.setPointSize(font.pointSize() + 1)
         place = QRectF(RAIL + 24, middle - 12, self.stage_width - RAIL - 32, 20)
         lines = [(stage.instance or 'Scenario inputs', bold, 'text'), (words, font, tone)]
@@ -205,8 +205,7 @@ class Board(QWidget):
             if other:
                 text += f', {"before" if self.trace.kind == CHANGE else "expected"} {other}'
         place = QRectF(rectangle.left() + 8, rectangle.top() + 2, self.name_width - 14, 18)
-        font, bold = self.font(), self.font()
-        bold.setBold(True)
+        font, bold = theme.code_font(), theme.code_font(strong=True)
         for line, style, color in ((column.label, bold, 'text'), (text, font, 'bad' if wrong else 'soft')):
             painter.setFont(style)
             painter.setPen(theme.qcolor(color))
@@ -243,27 +242,32 @@ class Board(QWidget):
         # The colors of the scope: one line where nothing differs, the wrong value and the wanted one where it does.
         wrong = np.zeros(run.ticks, dtype=bool)
         wrong[marked] = True
-        lines = [(actual, 'trace', 1.6)]
+        lines = [(actual, 'trace', self.scope.line_width)]
         if actual is not None:
-            lines.append((np.where(wrong, actual, np.nan), 'changed' if change else 'wrong', 2.6))
+            lines.append((np.where(wrong, actual, np.nan), 'changed' if change else 'wrong', self.scope.line_width))
         if other is not None:
             differs = wrong if change or actual is None else other != actual
-            lines.append((np.where(differs, other, np.nan), 'baseline' if change else 'wanted', 1.4))
+            lines.append((np.where(differs, other, np.nan), 'baseline' if change else 'wanted', self.scope.thin_width))
         for data, role, width in lines:
-            pen = QPen(theme.qcolor(role), width)
             if data is None:
                 continue
             ticks, points = decimate(data, start, stop, bins)
-            if np.count_nonzero(np.diff(points)) > 600:
-                pen.setWidth(1)
-            painter.setPen(pen)
+            painter.setPen(self.pen(role, width))
             x = self.left + (ticks * run.tick_ms - low) / (high - low) * self.plot_width
             y = area.bottom() - (points - bottom) / (top - bottom) * area.height()
             # A gap, such as a tick without a check, ends one line and starts the next.
             valid = np.isfinite(y)
             for first, last in spans(np.flatnonzero(valid)):
-                painter.drawPolyline(QPolygonF([QPointF(*point) for point in zip(x[first:last].tolist(),
-                                                                                y[first:last].tolist())]))
+                # Single lines: Qt strokes a wide polyline of many points far too slowly.
+                points = [QPointF(*point) for point in zip(x[first:last].tolist(), y[first:last].tolist())]
+                painter.drawLines([QLineF(*pair) for pair in zip(points, points[1:])])
+
+    @staticmethod
+    def pen(role, width):
+        """A pen whose width is in pixels of the screen, as in the scope."""
+        pen = QPen(theme.qcolor(role), width)
+        pen.setCosmetic(True)
+        return pen
 
     # -- the mouse ----------------------------------------------------------------------
 

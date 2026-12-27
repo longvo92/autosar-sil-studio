@@ -102,6 +102,7 @@ class Tree(QTreeWidget):
         super().__init__(parent)
         self._boxed, self._pressed = False, False
         self.values = Values(self)
+        self.setFont(theme.code_font())
         self.setItemDelegate(self.values)
 
     def box_at(self, position):
@@ -292,7 +293,7 @@ class SignalList(QWidget):
     def _top(self, title):
         top = QTreeWidgetItem(self.tree, [title])
         font = top.font(0)
-        font.setBold(True)
+        font.setWeight(theme.STRONG)
         top.setFont(0, font)
         top.setToolTip(0, title)
         return top

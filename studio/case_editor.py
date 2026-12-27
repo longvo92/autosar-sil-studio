@@ -445,7 +445,7 @@ class CaseEditor(Dialog):
             edit.editingFinished.connect(lambda key=key: self._head_edited(key))
         self.title = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         font = self.title.font()
-        font.setBold(True)
+        font.setWeight(theme.STRONG)
         font.setPointSize(theme.TITLE)
         self.title.setFont(font)
         head = QHBoxLayout()
@@ -511,6 +511,10 @@ class CaseEditor(Dialog):
         tools.addStretch(1)
         tools.addWidget(self.filter_box)
 
+        self.view.setFont(theme.code_font())
+        # The names above the columns decide how many of them fit; in the wider font the last one was out of view.
+        for header in (self.view.horizontalHeader(), self.view.verticalHeader()):
+            header.setFont(self.font())
         self.view.setModel(self.table)
         self.view.setItemDelegate(CellDelegate(self.view))
         self.view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)

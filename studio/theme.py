@@ -3,7 +3,7 @@
 Widgets take a tone (see set_tone) instead of a style sheet of their own, and items of lists take the name of a color, so
 that the look can change while the window is open.
 """
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFont
 
 
 LIGHT = {
@@ -56,6 +56,11 @@ THEMES = {'light': LIGHT, 'dark': DARK}
 LANES = 8
 # The sizes of text in points, and the distances between and inside things in pixels. Nothing uses another one.
 TEXT, HEADING, TITLE, CARD, HERO = 10, 11, 14, 17, 19
+# What stands for itself, such as the name of a signal, its value and the log, is written as in a terminal, a size smaller
+# because its letters are wider. Only fonts that the system has; the last one is the name of any such font.
+CODE, CODE_FONTS = 9, ('Cascadia Mono', 'Consolas', 'monospace')
+CODE_FAMILIES = ', '.join(f"'{name}'" for name in CODE_FONTS)
+STRONG = QFont.Weight.DemiBold
 TIGHT, GAP, SPACE, WIDE = 4, 8, 12, 24
 # What the user can choose; system follows Windows.
 CHOICES = ('system', 'light', 'dark')
@@ -88,6 +93,14 @@ class using:
 
     def __exit__(self, *_):
         use(self.previous)
+
+
+def code_font(size=CODE, strong=False):
+    font = QFont(CODE_FONTS)
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setPointSize(size)
+    font.setWeight(STRONG if strong else QFont.Weight.Normal)
+    return font
 
 
 def color(role):
@@ -143,7 +156,7 @@ def style_sheet():
 QLabel[strong="true"] {{ font-weight: 600; }}
 QFrame[rule="true"] {{ color: {c['line']}; }}
 QFrame[card="true"] {{ background: {c['field']}; border-radius: 8px; }}
-QFrame[card="true"] QLabel[strong="true"] {{ font-size: {CARD}pt; }}
+QFrame[card="true"] QLabel[strong="true"] {{ font-size: {CARD}pt; font-family: {CODE_FAMILIES}; }}
 QLabel[drop="true"] {{ border: 2px dashed {c['frame']}; border-radius: 10px; color: {c['soft']};
     background: {c['base']}; font-size: {HEADING}pt; }}
 QLabel#toolbarScenario {{ color: {c['soft']}; }}

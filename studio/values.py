@@ -1,7 +1,7 @@
 """The tables of the inspector: the values of all shown signals, and the runnables and calls of a tick."""
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QPalette
-from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QLayout, QPushButton, QSizePolicy, QStyle,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLabel, QLayout, QPushButton, QSizePolicy, QStyle,
                                QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -123,6 +123,8 @@ class FitTable(QTableWidget):
     def __init__(self, headers, flexible=(), least=0, preferred=6, lowest=3, parent=None):
         super().__init__(0, len(headers), parent)
         self.setHorizontalHeaderLabels(headers)
+        self.setFont(theme.code_font())
+        self.horizontalHeader().setFont(QApplication.font())
         self.flexible, self.least = tuple(flexible), least
         self.preferred, self.lowest = preferred, lowest
         # {row: full name} of the rows whose first cell shows a name, shortened so that they can be told apart.

@@ -90,7 +90,7 @@ class Commands(QDialog):
             head = QTreeWidgetItem(self.list, [title])
             head.setFlags(Qt.ItemFlag.NoItemFlags)
             font = head.font(0)
-            font.setBold(True)
+            font.setWeight(theme.STRONG)
             head.setFont(0, font)
             head.setForeground(0, QBrush(theme.qcolor('soft')))
             self.groups.append((head, []))

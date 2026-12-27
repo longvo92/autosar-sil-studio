@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QDrag, QKeySequence, QPainterPath, QPolygonF, QShortcut
+from PySide6.QtGui import QBrush, QDrag, QFontMetrics, QKeySequence, QPainterPath, QPolygonF, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QToolTip, QVBoxLayout, QWidget)
 
@@ -125,7 +125,7 @@ class TimeAxis(pg.AxisItem):
         super().__init__('bottom')
         self.enableAutoSIPrefix(False)
         # The labels of the first and last tick may reach over the ends of the axis.
-        self.setStyle(hideOverlappingLabels=24)
+        self.setStyle(hideOverlappingLabels=24, tickFont=theme.code_font())
 
     def tickStrings(self, values, scale, spacing):
         return [f'{value:.10g}' for value in values]
@@ -140,7 +140,7 @@ class LaneAxis(pg.AxisItem):
         self.integers = False
         self.enableAutoSIPrefix(False)
         self.setWidth(AXIS_WIDTH)
-        self.setStyle(tickTextOffset=4, hideOverlappingLabels=True, maxTickLevel=1)
+        self.setStyle(tickTextOffset=4, hideOverlappingLabels=True, maxTickLevel=1, tickFont=theme.code_font())
 
     def tickValues(self, low, high, size):
         if not self.enum:
@@ -157,7 +157,7 @@ class LaneAxis(pg.AxisItem):
     def tickStrings(self, values, scale, spacing):
         if not self.enum:
             return [f'{value:.10g}' if abs(value) < 1e7 else f'{value:.4g}' for value in values]
-        metrics = self.scope.fontMetrics()
+        metrics = QFontMetrics(theme.code_font())
         return [metrics.elidedText(self.enum.get(int(value), f'{value:g}'), Qt.TextElideMode.ElideRight,
                                    AXIS_WIDTH - 12) for value in values]
 
@@ -969,7 +969,7 @@ class Scope(QWidget):
                 style = Qt.PenStyle.DashLine if dash else Qt.PenStyle.SolidLine
                 return pg.mkPen(theme.qcolor(name, alpha), width=width, style=style)
 
-            beside = (self.line_width + 1) // 2
+            beside = self.thin_width
             # (role, values, pen, z). What was wanted lies as a thin line on the wrong value, so
             # that both colors are seen even where they are next to each other. A lane with several signals keeps their colors: what was
             # wanted is dashed there, and the strip below says where a value is wrong.
@@ -1063,6 +1063,7 @@ class Scope(QWidget):
     def _show_values(self, lane):
         """The names of a lane with their values at the cursor."""
         run, parts = self.run_data, []
+        code = f'font-family:{theme.CODE_FAMILIES};font-size:{theme.CODE}pt'
         for column in lane.columns:
             sample = run.sample(column, self.cursor)
             if column.kind == 'logged':
@@ -1075,8 +1076,8 @@ class Scope(QWidget):
                 'change' if self.cursor in run.marked_ticks(column, CHANGE) else 'soft'
             square = '' if len(lane.columns) == 1 else \
                 f'<span style="color:{theme.color(lane.colors[column.key])}">&#9632; </span>'
-            text = (f'{square}<span style="color:{theme.color("text")};font-weight:600">{escape(column.label)}</span>'
-                    f' &nbsp;<span style="color:{theme.color(tone)};font-weight:{600 if tone != "soft" else 400}">'
+            text = (f'{square}<span style="{code};color:{theme.color("text")};font-weight:600">{escape(column.label)}</span>'
+                    f' &nbsp;<span style="{code};color:{theme.color(tone)};font-weight:{600 if tone != "soft" else 400}">'
                     f'{escape(shown)}</span>')
             for kind, other, name, role in (('bad', sample.expected, 'expected', 'wanted'),
                                             ('change', sample.baseline, 'baseline', 'baseline')):
@@ -1085,7 +1086,8 @@ class Scope(QWidget):
                     other = run.wanted_text(column, self.cursor, other, self.physical, unit, tolerance=False) \
                         if kind == 'bad' else other and other + unit
                     if other:
-                        text += f' &nbsp;<span style="color:{theme.color(role)}">{name} {escape(other)}</span>'
+                        text += (f' &nbsp;<span style="color:{theme.color(role)}">{name} '
+                                 f'<span style="{code}">{escape(other)}</span></span>')
             parts.append(text)
         if lane.is_preview:
             parts = [lane.notes[0], *parts, *lane.notes[1:]]
@@ -1339,12 +1341,18 @@ class Scope(QWidget):
         self.update_curves()
         self._show_readout()
 
+    @property
+    def thin_width(self):
+        """The width of what was wanted, on which the wrong value has to stay visible."""
+        return (self.line_width + 1) // 2
+
     def set_widths(self, line=None, cursor=None):
         """The widths of the curves and of the cursors, in pixels; None keeps one."""
         line, cursor = line or self.line_width, cursor or self.cursor_width
         if (line, cursor) != (self.line_width, self.cursor_width):
             self.line_width, self.cursor_width = line, cursor
             self.renew()
+            self.trace_view.board.update()
 
     def renew(self):
         """Draw everything again in the colors of the theme."""

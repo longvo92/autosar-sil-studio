@@ -21,7 +21,7 @@ START_WIDTH, READY_WIDTH, ERROR_WIDTH = 760, 720, 1200
 def heading(label, size):
     font = label.font()
     font.setPointSize(size)
-    font.setBold(True)
+    font.setWeight(theme.STRONG)
     label.setFont(font)
     return label
 
@@ -92,7 +92,7 @@ class ProjectLines(QStyledItemDelegate):
         painter.save()
         for row, text in enumerate(lines):
             font = QFont(option.font)
-            font.setBold(not row)
+            font.setWeight(theme.STRONG if not row else QFont.Weight.Normal)
             painter.setFont(font)
             painter.setPen(theme.qcolor('soft' if row else 'text'))
             painter.drawText(QRect(area.left(), area.top() + row * height, area.width(), height),

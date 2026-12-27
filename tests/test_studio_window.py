@@ -737,6 +737,42 @@ class TestLanesAndTrace(WindowCase):
                 for role, width in (('actual', line), ('wrong', line), ('expected', (line + 1) // 2)):
                     self.assertEqual(thickness(curves[role], False), {width}, role)
                 self.assertEqual(thickness(lane.cursors[0], True), {cursor})
+                # The fault trace draws them with the same pens.
+                board = scope.trace_view.board
+                drawn = []
+                with patch.object(board, 'pen', lambda role, width, pen=board.pen: drawn.append((role, width))
+                                  or pen(role, width)):
+                    scope.show_trace(True)
+                    settle()
+                    board.grab()
+                scope.show_trace(False)
+                self.assertEqual(set(drawn) & {('trace', line), ('wrong', line), ('wanted', (line + 1) // 2),
+                                               ('cursor', cursor)}, set(drawn))
+                self.assertEqual({role for role, _ in drawn}, {'trace', 'wrong', 'wanted', 'cursor'})
+                self.assertTrue(board.pen('trace', line).isCosmetic())
+
+    def test_names_values_and_the_log_are_written_as_in_a_terminal(self):
+        from PySide6.QtGui import QFontInfo
+        from PySide6.QtWidgets import QLabel
+        from studio import theme
+
+        window = self.window()
+        window.open_project(write_project(self.root / 'fonts'))
+        self.run_scenario(window, 'wrong.csv')
+        settle()
+        code = QFontInfo(theme.code_font()).family()
+        self.assertTrue(QFontInfo(theme.code_font()).fixedPitch())
+        inspector = window.inspector
+        cards = [label for label in inspector.findChildren(QLabel) if label.property('strong') and label.isVisible()
+                 and label.parent().property('card')]
+        self.assertTrue(cards)
+        for look in ('dark', 'light'):
+            window.set_theme(look)
+            settle()
+            for widget in (window.signals.tree, inspector.list, inspector.name, window.output, *cards):
+                self.assertEqual(QFontInfo(widget.font()).family(), code, widget)
+            for widget in (window.run_button, window.verdict, inspector.list.horizontalHeader()):
+                self.assertNotEqual(QFontInfo(widget.font()).family(), code, widget)
 
     def test_the_widths_are_kept_and_a_change_keeps_the_view(self):
         window = self.window()
@@ -3843,7 +3879,7 @@ class TestRedesignFindings(WindowCase):
         self.assertIn('expected -3  [Nm] and at most -4  [Nm]', window.signals.items['signal:Torque'].toolTip(0))
         self.assertIn(f'expected {both};', window.verdict.sentence.full)
         self.assertIn('expected -3 Nm and at most -4 Nm',
-                      window.scope.lanes[window.scope.lane_of('signal:Torque')].legend_text)
+                      re.sub('<[^>]+>', '', window.scope.lanes[window.scope.lane_of('signal:Torque')].legend_text))
         window.inspector.values_section.set_open(True)
         table = window.inspector.values.table
         self.assertIn(both, [table.item(row, column).text() for row in range(table.rowCount())

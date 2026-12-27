@@ -41,7 +41,7 @@ class AssumptionsPanel(QWidget):
         for group, title, lines in group_assumptions(run.assumptions):
             top = QTreeWidgetItem(self.list, [f'{title} ({len(lines)})'])
             font = top.font(0)
-            font.setBold(True)
+            font.setWeight(theme.STRONG)
             top.setFont(0, font)
             for line in lines:
                 QTreeWidgetItem(top, [line]).setToolTip(0, line)
@@ -74,10 +74,7 @@ class OutputPanel(QPlainTextEdit):
         self.setReadOnly(True)
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.setMaximumBlockCount(20000)
-        font = QFont('Consolas')
-        font.setStyleHint(QFont.StyleHint.Monospace)
-        font.setPointSize(9)
-        self.setFont(font)
+        self.setFont(theme.code_font())
         self.setPlaceholderText('The console output of a run appears here.')
         self.colors = ErrorColors(self.document())
 

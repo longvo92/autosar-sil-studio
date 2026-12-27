@@ -93,7 +93,7 @@ def text_line(text, tone='', size=None, bold=False):
     if size:
         font = label.font()
         font.setPointSize(size)
-        font.setBold(True)
+        font.setWeight(theme.STRONG)
         label.setFont(font)
     if tone or bold:
         theme.set_tone(label, tone, bold=bold)
@@ -276,7 +276,7 @@ class NewProjectDialog(Dialog):
         self.count_label = QLabel()
         self.count_label.setWordWrap(True)
         font = self.count_label.font()
-        font.setBold(True)
+        font.setWeight(theme.STRONG)
         self.count_label.setFont(font)
         layout.addWidget(self.count_label)
         self.schedule = table(('Order', 'Component', 'Event', 'ms', 'Why'), stretch=1, kind=OrderTable)
