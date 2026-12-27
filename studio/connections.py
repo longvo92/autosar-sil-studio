@@ -240,10 +240,10 @@ class Connections(QWidget):
 
         # The neighborhood fills the width of the view, so that no scrolling to the side is needed.
         # Room for the vertical scroll bar is kept, whether it is there yet or not.
-        width = max(self.view.width() - self.view.verticalScrollBar().sizeHint().width() - 16, 480)
+        width = max(self.view.width() - self.view.verticalScrollBar().sizeHint().width() - 16, 400)
         center_width = min(max(width * 0.22, 130), 220)
         gap = min(GAP, width * 0.09)
-        side_width = min(max((width - center_width - 2 * gap) / 2, 130), 320)
+        side_width = min(max((width - center_width - 2 * gap) / 2, 100), 320)
 
         def side_height(groups):
             return sum(HEADER + len(columns) * ROW + FOOT + BOX_SPACE for columns in groups.values()) - BOX_SPACE

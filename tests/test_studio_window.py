@@ -941,7 +941,6 @@ class TestLanesAndTrace(WindowCase):
 
     def test_names_values_and_the_log_are_written_as_in_a_terminal(self):
         from PySide6.QtGui import QFontInfo
-        from PySide6.QtWidgets import QLabel
         from studio import theme
 
         window = self.window()
@@ -951,14 +950,14 @@ class TestLanesAndTrace(WindowCase):
         code = QFontInfo(theme.code_font()).family()
         self.assertTrue(QFontInfo(theme.code_font()).fixedPitch())
         inspector = window.inspector
-        cards = [label for label in inspector.findChildren(QLabel) if label.property('strong') and label.isVisible()
-                 and label.parent().property('card')]
+        cards = [card.value for card in inspector.cards if card.isVisible()]
         self.assertTrue(cards)
         for look in ('dark', 'light'):
             window.set_theme(look)
             settle()
             for widget in (window.signals.tree, inspector.list, inspector.name, window.output, *cards):
                 self.assertEqual(QFontInfo(widget.font()).family(), code, widget)
+            self.assertEqual({card.font().pointSize() for card in cards}, {theme.CARD})
             for widget in (window.run_button, window.verdict, inspector.list.horizontalHeader()):
                 self.assertNotEqual(QFontInfo(widget.font()).family(), code, widget)
 

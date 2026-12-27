@@ -3,7 +3,7 @@
 Widgets take a tone (see set_tone) instead of a style sheet of their own, and items of lists take the name of a color, so
 that the look can change while the window is open.
 """
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QFontInfo
 
 
 LIGHT = {
@@ -151,12 +151,14 @@ def style_sheet():
         f'QLabel[badge="{state}"] {{ color: {color(state)}; background: {color(state + "_back")}; font-weight: 600; '
         'border-radius: 6px; }' for state in ('bad', 'change'))
     c = {name: color(name) for name in THEMES[_current]}
+    # The one that the system takes: a style sheet does not know that 'monospace' stands for another font.
+    code = QFontInfo(code_font()).family()
     return f'''{tones}
 {states}
 QLabel[strong="true"] {{ font-weight: 600; }}
 QFrame[rule="true"] {{ color: {c['line']}; }}
 QFrame[card="true"] {{ background: {c['field']}; border-radius: 8px; }}
-QFrame[card="true"] QLabel[strong="true"] {{ font-size: {CARD}pt; font-family: {CODE_FAMILIES}; }}
+QFrame[card="true"] QLabel[strong="true"] {{ font-size: {CARD}pt; font-family: '{code}'; }}
 QLabel[drop="true"] {{ border: 2px dashed {c['frame']}; border-radius: 10px; color: {c['soft']};
     background: {c['base']}; font-size: {HEADING}pt; }}
 QLabel#toolbarScenario {{ color: {c['soft']}; }}
