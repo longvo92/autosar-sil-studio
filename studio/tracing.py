@@ -2,7 +2,7 @@
 import math
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPen
+from PySide6.QtGui import QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QLabel, QScrollArea, QToolTip, QVBoxLayout, QWidget
 
 import numpy as np
@@ -194,6 +194,11 @@ class Board(QWidget):
             place.translate(0, 18)
         painter.setFont(font)
 
+    def value_font(self, text, width):
+        """The font of values, or the narrower one of the window where it would cut the expected value."""
+        font = theme.code_font()
+        return font if QFontMetrics(font).horizontalAdvance(text) <= width else self.font()
+
     def _name(self, painter, rectangle, column):
         run, tick, physical = self.trace.run, self.scope.cursor, self.scope.physical
         sample = run.sample(column, tick)
@@ -209,7 +214,7 @@ class Board(QWidget):
             if other:
                 text += f', {"before" if self.trace.kind == CHANGE else "expected"} {other}'
         place = QRectF(rectangle.left() + 8, rectangle.top() + 2, self.name_width - 14, 18)
-        font, bold = theme.code_font(), theme.code_font(strong=True)
+        font, bold = self.value_font(text, place.width()), theme.code_font(strong=True)
         for line, style, color in ((column.label, bold, 'text'), (text, font, 'bad' if wrong else 'soft')):
             painter.setFont(style)
             painter.setPen(theme.qcolor(color))

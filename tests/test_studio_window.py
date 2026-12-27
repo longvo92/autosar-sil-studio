@@ -754,7 +754,9 @@ class TestLanesAndTrace(WindowCase):
     def test_the_fault_trace_keeps_the_arrow_and_marks_what_a_click_chooses(self):
         """A cross over the curves and a hand over the names made it hard to aim."""
         from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtGui import QFontMetrics
         from PySide6.QtTest import QTest
+        from studio import theme
 
         window = self.window()
         window.open_project(write_project(self.root / 'arrow'))
@@ -776,6 +778,11 @@ class TestLanesAndTrace(WindowCase):
             else:
                 self.assertTrue(board.pointed.contains(place))
                 self.assertLessEqual(board.pointed.right(), board.left)
+        # A value that is too wide in the font of values takes the narrower one, before anything of it is cut.
+        text = '-12, expected -13'
+        wide = QFontMetrics(theme.code_font()).horizontalAdvance(text)
+        self.assertEqual(board.value_font(text, wide).families(), theme.code_font().families())
+        self.assertLess(QFontMetrics(board.value_font(text, wide - 1)).horizontalAdvance(text), wide)
         QTest.mouseMove(board, name)
         settle()
         chosen = []
