@@ -239,6 +239,31 @@ def is_project_data(data):
     return isinstance(data, dict) and bool({'components', 'arxml', 'cells'} & data.keys())
 
 
+def legacy(data):
+    """A hand-written manifest of cells and bindings, which has no composition that a result could describe."""
+    return 'cells' in data and not {'components', 'arxml'} & data.keys()
+
+
+def readiness(data, scenario):
+    """(what kind of project it is, whether it can run here), from what the project file itself says.
+
+    Sources, compiler and ARXML are not looked at; the engine names what is wrong with them.
+    """
+    if legacy(data):
+        return ('Legacy manifest, without a composition',
+                'Not supported here: ASW SIL Studio shows results of composition projects. Run it on the command line: '
+                'python sil.py PROJECT.json')
+    components, signals, schedule = (data.get(name) for name in ('components', 'signals', 'schedule'))
+    if isinstance(components, dict):
+        parts = [(len(components), 'component')]
+        parts += [(len(items), word) for items, word in ((signals, 'signal'), (schedule, 'runnable'))
+                  if isinstance(items, (dict, list))]
+        kind = 'Manifest: ' + ', '.join(f'{count} {word}{"" if count == 1 else "s"}' for count, word in parts)
+    else:
+        kind = 'ARXML composition; its components are known after the first run'
+    return kind, 'Ready to run' if scenario else 'No scenario yet'
+
+
 def is_scenario_data(data):
     return isinstance(data, dict) and ('log' in data or 'blf' in data or 'steps' in data)
 
@@ -281,7 +306,8 @@ def read_project(path):
     except (OSError, ValueError) as exc:
         raise ValueError(f'Cannot read the project {path}: {exc}') from exc
     if not is_project_data(data):
-        raise ValueError(f'{path} is not a project file')
+        raise ValueError(f'{path} is not a project file. Choose a project.json, or create one with New from codegen '
+                         'folder.')
     return data
 
 

@@ -24,9 +24,9 @@ from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, SCOPE, SYS
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
                             debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
                             error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
-                            find_vscode, free_name, home_folder, is_log_scenario, is_test_case, lane_ranges, lanes,
+                            find_vscode, free_name, home_folder, is_log_scenario, is_test_case, lane_ranges, lanes, legacy,
                             milliseconds, newest_log_inputs, open_vscode, project_folder, project_id, project_title,
-                            read_project, replace_file, run_arguments, run_phase, scenario_problems, settings_summary,
+                            read_project, readiness, replace_file, run_arguments, run_phase, scenario_problems, settings_summary,
                             stored, takes_warmup, texts, tick_number, time_range, valid_last_run, valid_log_inputs,
                             viewable,
                             writable_folder)
@@ -480,6 +480,8 @@ class MainWindow(QMainWindow):
         self.assumptions = AssumptionsPanel()
         self.connections = self.scope.connections
         self.connections.opened.connect(self.open_in_scope)
+        self.scope.overview.shown.connect(self._show_overview)
+        self.scope.overview.opened.connect(self._open_from_overview)
         self.scope.view_chosen.connect(self._keep_view_choice)
         self._restore_split()
         self.inspector = Inspector(self.scope)
@@ -527,7 +529,7 @@ class MainWindow(QMainWindow):
             self.setTabPosition(area, QTabWidget.TabPosition.North)
         self.suite_dock = self._dock('Tests', 'tests', self.suite.panel, Qt.DockWidgetArea.LeftDockWidgetArea)
         self.signal_dock = self._dock('Signals', 'signals', self.signals, Qt.DockWidgetArea.LeftDockWidgetArea)
-        self.tabifyDockWidget(self.suite_dock, self.signal_dock)
+        self.splitDockWidget(self.suite_dock, self.signal_dock, Qt.Orientation.Vertical)
         for dock in (self.suite_dock, self.signal_dock):
             for moved in (dock.topLevelChanged, dock.dockLocationChanged):
                 # Not at once: Qt is still moving the dock.
@@ -544,8 +546,8 @@ class MainWindow(QMainWindow):
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     def _title_docks(self):
-        """The tabs of Tests and Signals name them and are dragged to move them. Away from each other they have no tab,
-        and each needs a title bar for that."""
+        """Tests and Signals that the user has put into tabs are named by the tabs and dragged by them. Otherwise each
+        needs a title bar for that."""
         for dock in (self.suite_dock, self.signal_dock):
             other = 'signals' if dock is self.suite_dock else 'tests'
             alone = (dock.isFloating() or not self.tabifiedDockWidgets(dock)
@@ -579,8 +581,10 @@ class MainWindow(QMainWindow):
     def _size_docks(self):
         width, height = self.width(), self.height()
         left = max(LIST_WIDTH if self.suite.folder is None else SUITE_WIDTH, min(int(width * 0.18), 330))
-        right = max(410, min(int(width * 0.3), 560))
+        right = max(340, min(int(width * 0.22), 500))
         self.resizeDocks([self.signal_dock, self.inspector_dock], [left, right], Qt.Orientation.Horizontal)
+        self.resizeDocks([self.suite_dock, self.signal_dock], [height * 2 // 5, height * 3 // 5],
+                         Qt.Orientation.Vertical)
         if not self.bottom_dock.isHidden():
             self.resizeDocks([self.bottom_dock], [max(200, int(height * 0.29))], Qt.Orientation.Vertical)
 
@@ -681,6 +685,22 @@ class MainWindow(QMainWindow):
             self.signals.window().activateWindow()
             self.signals.search.setFocus()
             self.signals.search.selectAll()
+
+    def _show_overview(self):
+        """Fill the overview; a hidden one is filled when it comes into view."""
+        overview = self.scope.overview
+        if not overview.isVisible() or self.run_data is None:
+            return
+        context = self.run_context or {}
+        files = ('Changed since the run: ' + ', '.join(self.outdated)) if self.outdated else 'Unchanged since the run'
+        facts = {'Compared with': self._comparison_text() if context else '', 'Files': files}
+        if self.suite.folder is not None:
+            facts['Test folder'] = self.suite.panel.summary.full or str(self.suite.folder.name)
+        overview.show_result(self.run_data, self.verdict.state, facts)
+
+    def _open_from_overview(self, key, kind, tick):
+        self.scope.show_view(self.view_choice())
+        self.open_mark(key, kind, tick)
 
     def view_choice(self):
         """The view of a result: the system above the curves, or the curves alone."""
@@ -792,6 +812,7 @@ class MainWindow(QMainWindow):
         self.ready.show_project(self.project, self.scenario(), self._comparison_text(),
                                 self.compare_button.isEnabled(), self.compare_button.toolTip())
         self._show_run_settings()
+        self.ready.show_readiness(*readiness(self.data, self.scenario()))
         edit = self.act_edit_test if self.act_edit_test.isEnabled() else self.act_edit_log
         self.ready.show_edit(edit if edit.isEnabled() else None)
         running = self.engine.running
@@ -950,7 +971,7 @@ class MainWindow(QMainWindow):
                            'cursor': stored(value('cursor'), 0, tick_number)}
         self.scope.set_physical(value('units') != 'raw')
         # Keys of their own: a layout of an earlier window does not fit this one.
-        layout = self.settings.value(self._key('result_layout_2'))
+        layout = self.settings.value(self._key('result_layout_3'))
         if isinstance(layout, QByteArray):
             self._layout = layout
         folder = text('suite')
@@ -977,7 +998,7 @@ class MainWindow(QMainWindow):
             self.settings.setValue(self._key(name), value)
         # Where the docks are; before the window was shown there is nothing to keep.
         if self.isVisible() and self._dock_layout() is not None:
-            self.settings.setValue(self._key('result_layout_2'), self._dock_layout())
+            self.settings.setValue(self._key('result_layout_3'), self._dock_layout())
         self.settings.sync()
 
     def _restore_split(self):
@@ -1000,10 +1021,10 @@ class MainWindow(QMainWindow):
 
     def reset_layout(self):
         """Docks, hidden parts and the split of the system view as in a new installation; nothing of a project."""
-        self.settings.remove('studio/layout_2')
+        self.settings.remove('studio/layout_3')
         self.settings.remove('studio/system_split')
         if self.project is not None:
-            self.settings.remove(self._key('result_layout_2'))
+            self.settings.remove(self._key('result_layout_3'))
         self._layout = None
         self._keep_hidden(set())
         self._restore_split()
@@ -1013,8 +1034,7 @@ class MainWindow(QMainWindow):
                 dock.setFloating(False)
                 self.addDockWidget(area, dock)
                 dock.show()
-            self.tabifyDockWidget(self.suite_dock, self.signal_dock)
-            (self.signal_dock if self.suite.folder is None else self.suite_dock).raise_()
+            self.splitDockWidget(self.suite_dock, self.signal_dock, Qt.Orientation.Vertical)
             self._show_panels()
             self.layout().activate()
             self._size_docks()
@@ -1027,7 +1047,7 @@ class MainWindow(QMainWindow):
 
     def _restore_window(self):
         geometry = self.settings.value('window/geometry')
-        layout = self.settings.value('studio/layout_2')
+        layout = self.settings.value('studio/layout_3')
         if isinstance(geometry, QByteArray):
             self.restoreGeometry(geometry)
             self._keep_on_screen()
@@ -1046,7 +1066,7 @@ class MainWindow(QMainWindow):
         if self.isVisible():
             self.settings.setValue('window/geometry', self.saveGeometry())
             if layout is not None:
-                self.settings.setValue('studio/layout_2', layout)
+                self.settings.setValue('studio/layout_3', layout)
             if self.scope.connections.isVisible():
                 self.settings.setValue('studio/system_split', json.dumps(self.scope.splitter.sizes()))
             self.save_state()
@@ -1197,6 +1217,7 @@ class MainWindow(QMainWindow):
         state = 'Running' if self.engine.running else 'Ready' if self.verdict.state in ('NO PROJECT', 'NOT RUN') \
             else self.verdict.state
         self.status.show_status(state, self.run_data, self.scope.cursor)
+        self._show_overview()
 
     def enable(self):
         # The verdict, the list and the page before a run name the scenario; here it is only named when another one than
@@ -1211,14 +1232,15 @@ class MainWindow(QMainWindow):
             self._available(action, busy)
         for action in (self.act_log, self.act_test, self.act_settings, self.act_compare):
             self._available(action, closed or busy)
-        self._available(self.act_run, closed or busy or (None if self.editing else no_scenario))
-        self._available(self.act_save, closed or busy or no_scenario)
+        unsupported = 'a legacy manifest runs on the command line only' if project and legacy(self.data) else None
+        self._available(self.act_run, closed or busy or unsupported or (None if self.editing else no_scenario))
+        self._available(self.act_save, closed or busy or unsupported or no_scenario)
         for action in (self.act_edit_log, self.act_convert):
             self._available(action, closed or busy or no_scenario
                             or (None if is_log_scenario(self.scenario()) else 'the scenario is not a log scenario'))
         self._available(self.act_suite_open, closed or busy)
         no_suite = closed or busy or (None if self.suite.folder else 'choose a test folder first')
-        self._available(self.act_suite_run, no_suite)
+        self._available(self.act_suite_run, no_suite or unsupported)
         bad = len(self.suite.not_good())
         self.act_suite_bad.setText(f'Run not good ({bad})' if bad else 'Run not good')
         self._available(self.act_suite_bad, no_suite or (None if bad else 'all tests are good'))
@@ -1258,7 +1280,8 @@ class MainWindow(QMainWindow):
         self._show_status()
 
     def run(self, save_baseline=None):
-        if self.engine.running or self.project is None or not self.save_edited() or self.scenario() is None:
+        if (self.engine.running or self.project is None or legacy(self.data) or not self.save_edited()
+                or self.scenario() is None):
             return False
         scenario = self.scenario()
         if save_baseline is None and self._baseline_is_missing():

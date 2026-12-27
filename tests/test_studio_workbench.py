@@ -124,7 +124,7 @@ class TestShell(base.WindowCase):
         for wrong in ('[1]', '[0, 5]', '["a", "b"]', '{', '[1.5, 2]'):
             window.settings.setValue('studio/system_split', wrong)
             window._restore_split()
-        window.settings.setValue('studio/layout_2', QByteArray(b'junk'))
+        window.settings.setValue('studio/layout_3', QByteArray(b'junk'))
         window.settings.setValue('window/geometry', QByteArray(b'junk'))
         window.settings.sync()
         other = self.window()
@@ -134,6 +134,54 @@ class TestShell(base.WindowCase):
         other.move(100000, 100000)
         other._keep_on_screen()
         self.assertTrue(other.screen().availableGeometry().intersects(other.frameGeometry()))
+
+
+
+
+@unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
+class TestOverviewAndExplorer(base.WindowCase):
+    def test_the_overview_names_the_run_and_leads_to_a_difference(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'overview'))
+        self.run_scenario(window, 'wrong.csv')
+        window.scope.view_buttons['overview'].click()
+        settle()
+        overview = window.scope.overview
+        self.assertTrue(overview.isVisible())
+        self.assertEqual(overview.verdict.text(), 'FAIL')
+        facts = {name: label.text() for name, label in overview.facts.items()}
+        self.assertEqual((facts['Scenario'], facts['Components'], facts['Files']),
+                         ('wrong.csv', '2', 'Unchanged since the run'))
+        self.assertEqual(overview.differences.item(0, 0).text(), 'Out_Value')
+        window.scope.set_cursor(0)
+        overview.differences.cellClicked.emit(0, 0)
+        settle()
+        self.assertEqual((window.scope.shown_view, window.scope.cursor), ('connections', 25))
+        # An edited input is told there as well.
+        (window.project.parent / 'wrong.csv').write_text('time_ms,set.In_Value\n0,1\n', encoding='utf-8')
+        window.scope.view_buttons['overview'].click()
+        window.check_outdated()
+        settle()
+        self.assertIn('Changed since the run', overview.facts['Files'].text())
+
+    def test_tests_stand_above_the_signals(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'explorer'))
+        self.run_scenario(window, 'wrong.csv')
+        self.assertTrue(window.suite_dock.isVisible() and window.signal_dock.isVisible())
+        self.assertFalse(window.tabifiedDockWidgets(window.suite_dock))
+        self.assertLess(window.suite_dock.geometry().top(), window.signal_dock.geometry().top())
+
+    def test_a_project_says_what_it_is_and_a_legacy_one_why_it_cannot_run_here(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'ready'))
+        self.assertEqual(window.ready.kind.text(), 'Manifest: 2 components, 4 signals, 2 runnables')
+        self.assertEqual(window.ready.readiness.text(), 'Ready to run')
+        window.open_project(base.ROOT / 'examples' / 'demo' / 'project.json')
+        self.assertIn('Not supported here', window.ready.readiness.text())
+        self.assertFalse(window.act_run.isEnabled())
+        self.assertIn('command line', window.act_run.toolTip())
+        self.assertFalse(window.run())  # run() itself has to refuse as well
 
 
 if __name__ == '__main__':

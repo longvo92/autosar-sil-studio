@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayou
 
 from studio import theme
 from studio.connections import Connections
+from studio.overview import Overview
 from studio.model import CHANGE, MISMATCH, decimate, merge_spans, spans
 from studio.trace import Trace
 from studio.tracing import TraceView
@@ -21,7 +22,7 @@ from studio.values import converted, enum_text
 KEYS_MIME = 'application/x-aswsil-keys'
 LANE_MIME = 'application/x-aswsil-lane'
 # What the middle of the window shows: the curves, the way of a difference, or the neighbors of a component.
-SCOPE, TRACE, CONNECTIONS = 'scope', 'trace', 'connections'
+SCOPE, TRACE, CONNECTIONS, OVERVIEW = 'scope', 'trace', 'connections', 'overview'
 # The part of the height that the system takes above the curves, in percent.
 SYSTEM_SHARE = 54
 AXIS_WIDTH = 96
@@ -452,7 +453,8 @@ class Scope(QWidget):
         switch = QHBoxLayout()
         switch.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, 0)
         switch.setSpacing(2)
-        for name, text, tip in ((CONNECTIONS, 'System', 'Who writes the selected signal and who reads it, above the '
+        for name, text, tip in ((OVERVIEW, 'Overview', 'What was run, whether it still fits its files and what differs'),
+                                (CONNECTIONS, 'System', 'Who writes the selected signal and who reads it, above the '
                                  'curves (Ctrl+2)'),
                                 (SCOPE, 'Scope', 'The curves of the signals alone'),
                                 (TRACE, 'Fault trace', 'Show the components from the start of the difference to the '
@@ -510,6 +512,9 @@ class Scope(QWidget):
         self.trace_view = TraceView(self)
         self.trace_view.hide()
         layout.addWidget(self.trace_view, 1)
+        self.overview = Overview()
+        self.overview.hide()
+        layout.addWidget(self.overview, 1)
         self.setProperty('panel', True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -600,15 +605,16 @@ class Scope(QWidget):
             return
         self.view_buttons[name].setChecked(True)
         # The trace has an axis of its own and takes the whole place.
-        self.splitter.setVisible(name != TRACE)
+        self.splitter.setVisible(name in (SCOPE, CONNECTIONS))
         self.connections.setVisible(name == CONNECTIONS)
         self.trace_view.setVisible(name == TRACE)
+        self.overview.setVisible(name == OVERVIEW)
         self.ruler.setVisible(self.run_data is not None and bool(self.lanes))
         self._offer_tools()
         self._show_trace()
 
     def _offer_tools(self):
-        self.zoom_box.setVisible(self.zoom_box.isChecked() and self.shown_view != TRACE)
+        self.zoom_box.setVisible(self.zoom_box.isChecked() and self.shown_view in (SCOPE, CONNECTIONS))
         self.fit_cursors_button.setVisible(self.second is not None)
 
     def show_trace(self, shown):

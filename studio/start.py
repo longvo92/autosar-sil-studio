@@ -258,6 +258,13 @@ class ReadyPage(QWidget):
         grid.addWidget(self.settings_label, 2, 0)
         grid.addWidget(self.settings_button, 2, 1, Qt.AlignmentFlag.AlignLeft)
         self.show_run_settings('', '')
+        # What the project is and whether it can run here.
+        self.kind, self.readiness = QLabel(), QLabel()
+        for row, (name, value) in enumerate((('Project', self.kind), ('Readiness', self.readiness)), 3):
+            value.setWordWrap(True)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            grid.addWidget(QLabel(name), row, 0, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(value, row, 1, 1, 2)
         layout.addLayout(grid)
         layout.addSpacing(12)
         actions = QHBoxLayout()
@@ -324,6 +331,11 @@ class ReadyPage(QWidget):
         self.compare_button.setText(f'{text}  \u25be')
         self.compare_button.setEnabled(enabled)
         self.compare_button.setToolTip(tip)
+
+    def show_readiness(self, kind, state):
+        self.kind.setText(kind)
+        self.readiness.setText(state)
+        theme.set_tone(self.readiness, 'warn' if state.startswith('Not supported') else 'text')
 
     def show_edit(self, action):
         """Offer the action that edits the scenario, or nothing."""
