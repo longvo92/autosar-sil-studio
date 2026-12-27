@@ -20,7 +20,7 @@ from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, OutputPanel
 from studio.runner import EngineProcess
-from studio.scope import CONNECTIONS, MIN_LANE_HEIGHT, Scope
+from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, WIDTHS, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
                             debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
                             error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
@@ -153,6 +153,31 @@ class MainWindow(QMainWindow):
             group.addAction(action)
             action.triggered.connect(lambda _=False, chosen=choice: self.set_theme(chosen))
         return menu
+
+    def width_choice(self, name):
+        try:
+            width = int(self.settings.value(f'studio/{name}_width', DEFAULT_WIDTH))
+        except (TypeError, ValueError):
+            return DEFAULT_WIDTH
+        return width if width in WIDTHS else DEFAULT_WIDTH
+
+    def _width_menu(self, name, title, parent):
+        """The widths of the curves ('line') or of the cursors ('cursor')."""
+        menu = QMenu(title, parent)
+        group = QActionGroup(menu)
+        for width in WIDTHS:
+            action = self.width_actions[name, width] = menu.addAction(f'{title}: {width} px')
+            action.setCheckable(True)
+            action.setChecked(width == self.width_choice(name))
+            group.addAction(action)
+            action.triggered.connect(lambda _=False, chosen=width: self.set_width(name, chosen))
+        return menu
+
+    def set_width(self, name, width):
+        self.settings.setValue(f'studio/{name}_width', width)
+        self.settings.sync()
+        self.width_actions[name, width].setChecked(True)
+        self.scope.set_widths(**{name: width})
 
     def set_theme(self, choice):
         self.settings.setValue('studio/theme', choice)
@@ -307,6 +332,10 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_settings)
         self.theme_menu = self._theme_menu(menu)
         menu.addMenu(self.theme_menu)
+        self.width_actions = {}
+        self.width_menus = [self._width_menu('line', 'Line width', menu), self._width_menu('cursor', 'Cursor width', menu)]
+        for widths in self.width_menus:
+            menu.addMenu(widths)
         bar.addWidget(self.more_button)
         bar.addAction(self.act_help)
         # One button for both; each action keeps its shortcut.
@@ -356,6 +385,7 @@ class MainWindow(QMainWindow):
         self.signals.selected.connect(self.follow)
         self.signals.opened.connect(self.open_signal)
         self.scope = Scope()
+        self.scope.set_widths(self.width_choice('line'), self.width_choice('cursor'))
         self.scope.cursor_changed.connect(self._cursor_changed)
         self.scope.lanes_changed.connect(self._lanes_changed)
         self.scope.column_picked.connect(self._show_connections)
@@ -2133,7 +2163,8 @@ class MainWindow(QMainWindow):
                                         self.act_test, self.act_edit_test, self.act_browse]),
             ('Test folder', [self.act_suite_open, self.act_suite_run, self.act_suite_bad, self.act_suite_next,
                              self.act_suite_report, self.act_suite_close]),
-            ('Export, help and look', [self.act_csv, self.act_png, self.act_help, *self.theme_actions.values()])]
+            ('Export, help and look', [self.act_csv, self.act_png, self.act_help, *self.theme_actions.values(),
+                                       *self.width_actions.values()])]
         named = {action for _, actions in groups for action in actions}
         rest = [action for action in self.actions() if action.text() and action not in named | {self.act_commands}]
         return groups + ([('More', rest)] if rest else [])

@@ -28,10 +28,12 @@ MIN_LANE_HEIGHT = 62
 # A signal with two values needs less, and gets a smaller share of the free height.
 MIN_FLAG_HEIGHT = 46
 FLAG_SHARE, LANE_SHARE = 2, 5
+# Widths of the curves and of the cursors in pixels of the screen. Whole numbers only: a line of 1.7 pixels is drawn with
+# one pixel or with two, depending on where it lies, so that equal lines look different.
+WIDTHS = (1, 2, 3, 4)
+DEFAULT_WIDTH = 2
 # Pixel distance within which a drag takes hold of a cursor.
 GRAB = 6
-# Value changes in view above which a line is drawn one pixel wide; Qt strokes wider pens far too slowly then.
-DENSE = 600
 
 
 class Spans(pg.GraphicsObject):
@@ -474,6 +476,7 @@ class Scope(QWidget):
         layout.addWidget(self.ruler)
         # The span of time that is shaded in every lane, or None.
         self.band = None
+        self.line_width = self.cursor_width = DEFAULT_WIDTH
         self.trace_view = TraceView(self)
         self.connections = Connections()
         for view in (self.trace_view, self.connections):
@@ -961,25 +964,24 @@ class Scope(QWidget):
             lane.colors[column.key] = role_of
             column_color = theme.qcolor(role_of)
 
-            def pens(name, width=1.0, alpha=255, dash=False):
-                """The pen of a line and that of a dense one."""
+            def pen_of(name, width=1, alpha=255, dash=False):
                 name = name if alone_in_lane or name == 'baseline' else role_of
                 style = Qt.PenStyle.DashLine if dash else Qt.PenStyle.SolidLine
-                return (pg.mkPen(theme.qcolor(name, alpha), width=width, style=style),
-                        pg.mkPen(theme.qcolor(name, alpha), width=1))
+                return pg.mkPen(theme.qcolor(name, alpha), width=width, style=style)
 
-            # (role, values, (pen, pen of a dense line), z). What was wanted lies as a thin line on the wrong value, so
+            beside = (self.line_width + 1) // 2
+            # (role, values, pen, z). What was wanted lies as a thin line on the wrong value, so
             # that both colors are seen even where they are next to each other. A lane with several signals keeps their colors: what was
             # wanted is dashed there, and the strip below says where a value is wrong.
-            styles = (('expected', self._differing(run.expected, MISMATCH), pens('wanted', 1.4, dash=not alone_in_lane), 7),
-                      ('baseline', self._differing(run.baseline, CHANGE), pens('baseline', 1.4, dash=not alone_in_lane), 7),
-                      ('band', self._band(0), pens('wanted', 1, 150), 2), ('band', self._band(1), pens('wanted', 1, 150), 2),
-                      ('low', self._limit(0), pens('wanted', 1, 200), 2), ('high', self._limit(1), pens('wanted', 1, 200), 2),
-                      ('actual', run.series, pens('trace', 1.7), 3),
-                      ('changed', self._wrong(CHANGE), pens('changed', 2.6), 5),
-                      ('wrong', self._wrong(MISMATCH), pens('wrong', 2.6), 6))
+            styles = (('expected', self._differing(run.expected, MISMATCH), pen_of('wanted', beside, dash=not alone_in_lane), 7),
+                      ('baseline', self._differing(run.baseline, CHANGE), pen_of('baseline', beside, dash=not alone_in_lane), 7),
+                      ('band', self._band(0), pen_of('wanted', 1, 150), 2), ('band', self._band(1), pen_of('wanted', 1, 150), 2),
+                      ('low', self._limit(0), pen_of('wanted', 1, 200), 2), ('high', self._limit(1), pen_of('wanted', 1, 200), 2),
+                      ('actual', run.series, pen_of('trace', self.line_width), 3),
+                      ('changed', self._wrong(CHANGE), pen_of('changed', self.line_width), 5),
+                      ('wrong', self._wrong(MISMATCH), pen_of('wrong', self.line_width), 6))
             drawn = {}
-            for role, source, (pen, thin), z in styles:
+            for role, source, pen, z in styles:
                 if role in ('changed', 'wrong') and not alone_in_lane:
                     continue
                 data = source(column, self.physical)
@@ -987,7 +989,6 @@ class Scope(QWidget):
                     continue
                 drawn[role] = data
                 curve = pg.PlotCurveItem(pen=pen, connect='finite')
-                curve.pens, curve.dense = (pen, thin), False
                 curve.setZValue(z)
                 plot.addItem(curve, ignoreBounds=True)
                 lane.curves.append((role, column, data, curve))
@@ -1054,7 +1055,7 @@ class Scope(QWidget):
 
         lane.cursors = []
         for style, color in ((Qt.PenStyle.SolidLine, theme.color('cursor')), (Qt.PenStyle.DashLine, theme.color('cursor_b'))):
-            line = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(color, width=1, style=style))
+            line = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen(color, width=self.cursor_width, style=style))
             line.setZValue(10)
             plot.addItem(line, ignoreBounds=True)
             lane.cursors.append(line)
@@ -1241,10 +1242,6 @@ class Scope(QWidget):
             lane.box.updateMatrix()
             for _, _, data, curve in lane.curves:
                 ticks, values = decimate(data, start, stop, bins)
-                dense = bool(np.count_nonzero(np.diff(values)) > DENSE)
-                if dense != curve.dense:
-                    curve.dense = dense
-                    curve.setPen(curve.pens[dense])
                 curve.setData(ticks * run.tick_ms, values, connect='finite')
             for first, second, area in lane.between:
                 ticks, values = decimate(first, start, stop, bins)
@@ -1341,6 +1338,13 @@ class Scope(QWidget):
         self._apply_range()
         self.update_curves()
         self._show_readout()
+
+    def set_widths(self, line=None, cursor=None):
+        """The widths of the curves and of the cursors, in pixels; None keeps one."""
+        line, cursor = line or self.line_width, cursor or self.cursor_width
+        if (line, cursor) != (self.line_width, self.cursor_width):
+            self.line_width, self.cursor_width = line, cursor
+            self.renew()
 
     def renew(self):
         """Draw everything again in the colors of the theme."""

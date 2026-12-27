@@ -682,7 +682,7 @@ class TestLanesAndTrace(WindowCase):
         column = run.first('mismatch')[1]
         marked = set(run.marked_ticks(column, 'mismatch').tolist())
         lane = scope.lanes[scope.lane_of(column.key)]
-        drawn = {role: (set(np.flatnonzero(np.isfinite(data)).tolist()), curve.pens[0].color().name())
+        drawn = {role: (set(np.flatnonzero(np.isfinite(data)).tolist()), curve.opts['pen'].color().name())
                  for role, _, data, curve in lane.curves}
         self.assertEqual(drawn['wrong'], (marked, theme_color('wrong')))
         # The wanted value is drawn where it is another one, and only there.
@@ -700,6 +700,64 @@ class TestLanesAndTrace(WindowCase):
         scope.add_column('signal:In_Value')
         self.assertEqual(len(scope.lanes[scope.lane_of('signal:In_Value')].judged['checked'].pairs), 0)
         self.assertEqual(scope.view_buttons['trace'].isEnabled(), True)
+
+    def test_equal_lines_are_equally_wide_wherever_they_lie(self):
+        """Lines of 1.7 pixels were drawn with one pixel in one lane and with two in the next."""
+        from PySide6.QtCore import QLineF
+        from PySide6.QtGui import QImage, QPainter
+
+        window = self.window()
+        window.open_project(write_project(self.root / 'widths'))
+        self.run_scenario(window, 'wrong.csv')
+        scope = window.scope
+        scope.fit()
+
+        def thickness(item, across):
+            """How many pixels wide an item is drawn at many places between two pixels."""
+            found = set()
+            for shift in range(20):
+                image = QImage(40, 40, QImage.Format.Format_RGB32)
+                image.fill(0xffffff)
+                painter = QPainter(image)
+                painter.setPen(item.opts['pen'] if hasattr(item, 'opts') else item.pen)
+                place = 20 + shift / 20
+                painter.drawLine(QLineF(place, 0, place, 40) if across else QLineF(0, place, 40, place))
+                painter.end()
+                found.add(sum(image.pixelColor(*((at, 21) if across else (21, at))).lightness() < 250
+                              for at in range(40)))
+            return found
+
+        for line, cursor in ((2, 2), (1, 4), (3, 1)):
+            with self.subTest(line=line, cursor=cursor):
+                window.set_width('line', line)
+                window.set_width('cursor', cursor)
+                lane = scope.lanes[scope.lane_of(window.run_data.first('mismatch')[1].key)]
+                curves = {role: curve for role, _, _, curve in lane.curves}
+                self.assertLessEqual({'actual', 'wrong', 'expected'}, set(curves))
+                for role, width in (('actual', line), ('wrong', line), ('expected', (line + 1) // 2)):
+                    self.assertEqual(thickness(curves[role], False), {width}, role)
+                self.assertEqual(thickness(lane.cursors[0], True), {cursor})
+
+    def test_the_widths_are_kept_and_a_change_keeps_the_view(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'kept'))
+        self.run_scenario(window, 'wrong.csv')
+        scope = window.scope
+        scope.set_cursor(2)
+        scope.set_x_range(10, 40)
+        before = [[column.key for column in lane.columns] for lane in scope.lanes], scope.cursor, tuple(scope.x_range)
+        window.width_actions['cursor', 4].trigger()
+        window.width_actions['line', 3].trigger()
+        self.assertEqual(before, ([[column.key for column in lane.columns] for lane in scope.lanes], scope.cursor,
+                                  tuple(scope.x_range)))
+        self.assertIn(window.width_actions['cursor', 4], window.commands())
+        other = self.window()
+        self.assertEqual((other.scope.line_width, other.scope.cursor_width), (3, 4))
+        self.assertTrue(other.width_actions['cursor', 4].isChecked())
+        # A file that somebody changed by hand does not stop the start.
+        for wrong in ('thick', '99'):
+            other.settings.setValue('studio/line_width', wrong)
+            self.assertEqual(other.width_choice('line'), 2)
 
     def test_the_connections_need_no_scrolling_to_the_side(self):
         window = self.window()
@@ -1298,7 +1356,8 @@ class TestScreens(WindowCase):
 
         entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
         self.assertEqual(entries, [window.act_edit_log, window.act_convert, window.act_edit_test, window.act_csv,
-                                   window.act_png, window.act_settings, window.theme_menu.menuAction()])
+                                   window.act_png, window.act_settings, window.theme_menu.menuAction(),
+                                   *(menu.menuAction() for menu in window.width_menus)])
         self.assertIn(window.act_settings, window.more_button.menu().actions())
         window.project_menu.aboutToShow.emit()
         actions = window.project_menu.actions()
