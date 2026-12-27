@@ -71,5 +71,70 @@ class TestSystemView(base.WindowCase):
         self.assertEqual(len(opened), 1)
 
 
+
+
+@unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
+class TestShell(base.WindowCase):
+    def test_the_status_line_tells_state_time_and_tick(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'status'))
+        self.assertEqual((window.status.state.text(), window.status.cursor.text()), ('Ready', ''))
+        self.run_scenario(window, 'wrong.csv')
+        window.scope.set_cursor(7)
+        self.assertEqual(window.status.state.text(), 'FAIL')
+        self.assertIn('Duration 400 ms', window.status.run.text())
+        self.assertEqual(window.status.cursor.text(), 'Cursor 70 ms  \u00b7  Tick 7')
+
+    def test_run_is_split_while_a_folder_of_tests_is_open(self):
+        window = self.window()
+        project = write_project(self.root / 'split')
+        window.open_project(project)
+        self.assertIsNone(window.run_button.menu())
+        window.suite.open(project.parent)
+        window.enable()
+        self.assertEqual([action.text() for action in window.run_button.menu().actions()],
+                         ['Run', 'Run all', 'Run not good (3)'])
+        self.assertIs(window.run_button.defaultAction(), window.act_run)
+        window.act_suite_close.trigger()
+        self.assertIsNone(window.run_button.menu())
+
+    def test_the_split_of_the_system_view_is_kept_and_reset(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'layout'))
+        self.run_scenario(window, 'wrong.csv')
+        height = sum(window.scope.splitter.sizes())
+        window.scope.splitter.setSizes([height * 3 // 10, height * 7 // 10])
+        kept = window.scope.splitter.sizes()
+        window.close()
+        other = self.window()
+        other.open_project(window.project)
+        self.run_scenario(other, 'wrong.csv')
+        self.assertAlmostEqual(other.scope.splitter.sizes()[0], kept[0], delta=20)
+        other.show_panel('inspector', False)
+        other.act_reset_layout.trigger()
+        settle()
+        self.assertTrue(other.inspector_dock.isVisible())
+        first, second = other.scope.splitter.sizes()
+        self.assertGreater(first, second * 0.8)
+
+    def test_damaged_and_off_screen_layouts_do_not_hurt(self):
+        from PySide6.QtCore import QByteArray
+
+        window = self.window()
+        for wrong in ('[1]', '[0, 5]', '["a", "b"]', '{', '[1.5, 2]'):
+            window.settings.setValue('studio/system_split', wrong)
+            window._restore_split()
+        window.settings.setValue('studio/layout_2', QByteArray(b'junk'))
+        window.settings.setValue('window/geometry', QByteArray(b'junk'))
+        window.settings.sync()
+        other = self.window()
+        other.open_project(write_project(self.root / 'damaged'))
+        self.run_scenario(other, 'wrong.csv')
+        self.assertTrue(other.inspector_dock.isVisible() and other.connections.isVisible())
+        other.move(100000, 100000)
+        other._keep_on_screen()
+        self.assertTrue(other.screen().availableGeometry().intersects(other.frameGeometry()))
+
+
 if __name__ == '__main__':
     unittest.main()

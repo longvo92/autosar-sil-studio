@@ -26,6 +26,8 @@ class TestTheme(WindowCase):
                     'selected_text': ('selected',), 'accent_text': ('accent',), 'set': ('window', 'button'),
                     'expect': ('window', 'button'), 'busy': ('box',), 'bad': ('window', 'base'),
                     'warn': ('window', 'base'), 'change': ('window', 'base'), 'ok': ('window', 'base'),
+                    'header_text': ('header', 'header_button', 'header_hover'),
+                    'header_soft': ('header', 'header_button'),
                     **{f'lane{index}': ('base',) for index in range(theme.LANES)}}
         for name, colors in theme.THEMES.items():
             pairs = [(text, back) for text, backs in surfaces.items() for back in backs]

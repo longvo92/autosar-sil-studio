@@ -23,6 +23,9 @@ LIGHT = {
     'cell_expect': '#fdf8e8', 'set': '#1a56ab', 'expect': '#7a5200',
     # The drawing of the connections.
     'box': '#edf0f5', 'box_center': '#e2ebfa', 'box_line': '#7d8998', 'box_mark': '#1a5fc4',
+    # The header, dark in both looks, with what stands on it.
+    'header': '#122139', 'header_text': '#f2f6fc', 'header_soft': '#b4c2d8', 'header_button': '#21334e',
+    'header_hover': '#2c4060', 'header_line': '#66799a',
     # The scope. A lane with one signal says by its color whether the value is right: trace where nothing differs, wrong
     # and changed where it does, with the value that was wanted or that the baseline has beside it. A lane with several
     # signals takes the numbered colors to tell them apart.
@@ -45,6 +48,8 @@ DARK = {
     'held': '#8591a1', 'cell_problem': '#54252a', 'cell_failed': '#6b2c33', 'cell_set': '#152033',
     'cell_expect': '#26221a', 'set': '#8dbcff', 'expect': '#f0c869',
     'box': '#212731', 'box_center': '#1c2c47', 'box_line': '#6b788a', 'box_mark': '#5b9dff',
+    'header': '#0a1426', 'header_text': '#e8ecf2', 'header_soft': '#a9b7cd', 'header_button': '#182741',
+    'header_hover': '#233552', 'header_line': '#566a8c',
     'axis': '#a3afbf', 'trace': '#6fd3ff', 'wrong': '#ff6b6b', 'changed': '#ff9f5a', 'wanted': '#ffd34d',
     'baseline': '#c79bff', 'checked': '#3f9d63', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'shade_step': '#45c9b0',
     'shade_bad': '#ff6b6b', 'shade_change': '#ff9f5a', 'shade_window': '#6a9cf0', 'shade_held': '#e0a82e',
@@ -174,6 +179,16 @@ QDockWidget {{ font-weight: 600; color: {c['soft']}; }}
 QDockWidget::title {{ background: {c['window']}; padding: 4px 8px; text-align: left; }}
 
 QToolBar {{ background: {c['window']}; border: 0; padding: 0; spacing: 4px; }}
+QToolBar#toolbar {{ background: {c['header']}; border-radius: 10px; padding: 0 {GAP}px; }}
+QToolBar#toolbar QToolButton {{ background: transparent; color: {c['header_text']}; }}
+QToolBar#toolbar QToolButton:hover {{ background: {c['header_hover']}; }}
+QToolBar#toolbar QToolButton:focus {{ border-color: {c['header_soft']}; }}
+QToolBar#toolbar QToolButton:disabled {{ color: {c['header_line']}; }}
+QToolBar#toolbar QLabel {{ color: {c['header_soft']}; background: transparent; }}
+QToolBar#toolbar QLabel#brand {{ color: {c['header_text']}; font-weight: 700; font-size: {TITLE}pt; }}
+QStatusBar {{ background: {c['window']}; color: {c['soft']}; }}
+QStatusBar::item {{ border: 0; }}
+QStatusBar QLabel {{ color: {c['soft']}; padding: 0 {GAP}px; }}
 
 QPushButton, QToolButton {{ background: {c['button']}; color: {c['text']}; border: 1px solid transparent;
     border-radius: 6px; padding: 5px 12px; }}
@@ -190,20 +205,27 @@ QToolButton::menu-button {{ border: 0; border-left: 1px solid {c['line']}; width
 QToolButton::menu-arrow {{ image: url("{image('down', 'soft')}"); width: 12px; height: 12px; }}
 QToolButton[popupMode="1"] {{ padding-right: 24px; }}
 QToolButton::menu-indicator {{ image: none; }}
-QPushButton[commandbox="true"] {{ background: {c['field']}; color: {c['soft']}; border-color: {c['frame']}; }}
-QPushButton[commandbox="true"]:hover {{ color: {c['text']}; border-color: {c['soft']}; }}
+QPushButton[commandbox="true"] {{ background: {c['header_button']}; color: {c['header_soft']};
+    border-color: {c['header_line']}; }}
+QPushButton[commandbox="true"]:hover {{ background: {c['header_hover']}; color: {c['header_text']}; }}
 QPushButton[primary="true"], QToolButton[primary="true"], QPushButton:default {{ background: {c['accent']};
     color: {c['accent_text']}; font-weight: 600; }}
 QPushButton[primary="true"]:hover, QToolButton[primary="true"]:hover, QPushButton:default:hover {{
     background: {c['accent_hover']}; }}
+QToolBar#toolbar QToolButton[primary="true"] {{ background: {c['accent']}; color: {c['accent_text']}; }}
+QToolBar#toolbar QToolButton[primary="true"]:hover {{ background: {c['accent_hover']}; }}
+QToolBar#toolbar QToolButton[primary="true"]:disabled {{ background: {c['header_button']}; color: {c['header_soft']}; }}
+QToolBar#toolbar QToolButton[primary="true"][popupMode="1"] {{ padding-right: 24px; }}
 QPushButton[primary="true"]:focus, QPushButton:default:focus {{ border: 2px solid {c['text']}; }}
 QPushButton[primary="true"]:disabled, QToolButton[primary="true"]:disabled, QPushButton:default:disabled {{
     background: {c['button']}; color: {c['disabled']}; }}
-QToolButton[segment="true"] {{ background: {c['window']}; color: {c['soft']}; border-radius: 6px; padding: 5px 14px; }}
+QToolButton[segment="true"] {{ background: transparent; color: {c['soft']}; border: 0; border-radius: 0;
+    border-bottom: 2px solid transparent; padding: 5px 14px; }}
 QToolButton[segment="true"]:hover {{ color: {c['text']}; background: {c['button']}; }}
-QToolButton[segment="true"]:checked {{ background: {c['hover']}; color: {c['text']}; font-weight: 600; }}
+QToolButton[segment="true"]:checked {{ background: transparent; color: {c['accent']}; font-weight: 600;
+    border-bottom-color: {c['accent']}; }}
 QToolButton[segment="true"]:disabled {{ color: {c['disabled']}; }}
-QToolButton[segment="true"]:focus {{ border-color: {c['accent']}; }}
+QToolButton[segment="true"]:focus {{ background: {c['button']}; }}
 
 QLineEdit, QComboBox, QAbstractSpinBox {{ background: {c['field']}; color: {c['text']}; border: 1px solid {c['frame']};
     border-radius: 6px; padding: 4px 8px; selection-background-color: {c['selected']};

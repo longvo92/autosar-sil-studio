@@ -9,7 +9,7 @@ import traceback
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFileDialog, QMainWindow, QMenu, QMessageBox,
-                               QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolBar, QToolButton,
+                               QLabel, QSizePolicy, QSplitter, QStackedWidget, QTabWidget, QToolBar, QToolButton,
                                QVBoxLayout, QWidget)
 
 from studio import APP_NAME, theme
@@ -20,7 +20,7 @@ from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, OutputPanel
 from studio.runner import EngineProcess
-from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, SCOPE, WIDTHS, Scope
+from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, SCOPE, SYSTEM_SHARE, WIDTHS, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
                             debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
                             error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
@@ -32,6 +32,7 @@ from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, b
                             writable_folder)
 from studio.signals import ALL, DIFFERENT, SignalList
 from studio.start import OneClick, ReadyPage, StartPage
+from studio.statusline import StatusLine
 from studio.suite import SuiteController
 from studio.values import converted
 from studio.verdict import ElidedLabel, VerdictBar
@@ -52,14 +53,20 @@ LIST_WIDTH, SUITE_WIDTH = 300, 340
 PROJECT_WIDTH, SCENARIO_WIDTH = 170, 230
 # The height of the bars at the upper and at the lower edge of the window.
 BAR_HEIGHT = 50
+# From this width of the window on the header says what the product is.
+WIDE_HEADER = 1360
 # The parts of the window that the user can hide, with the words of their menu.
 PANELS = {'tests': 'Tests', 'signals': 'Signals', 'inspector': 'Inspector', 'toolbar': 'Toolbar', 'verdict': 'Verdict'}
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
 
 
-class RunButton(QToolButton):
-    """The button of Run and Stop. It is filled, so its icon needs another color than that of its action in a menu."""
+class ActionButton(QToolButton):
+    """A button of an action on a surface of its own color, so that its icon needs another color than in a menu."""
+
+    def __init__(self, role='accent_text'):
+        super().__init__()
+        self.role = role
 
     def setDefaultAction(self, action):
         super().setDefaultAction(action)
@@ -71,7 +78,7 @@ class RunButton(QToolButton):
 
     def _draw_icon(self):
         if self.defaultAction() is not None:
-            set_icon(self, self.defaultAction().property('iconName'), 'accent_text')
+            set_icon(self, self.defaultAction().property('iconName'), self.role)
 
 
 class MainWindow(QMainWindow):
@@ -123,6 +130,8 @@ class MainWindow(QMainWindow):
         self.hidden = set(stored(self.settings.value('studio/hidden', ''), [], texts)) & PANELS.keys()
         self._build_actions()
         self._build_toolbar()
+        self.status = StatusLine(self)
+        self.setStatusBar(self.status)
         self._build_views()
         self.watch_timer = QTimer(self)
         self.watch_timer.setInterval(1500)
@@ -327,6 +336,8 @@ class MainWindow(QMainWindow):
                                          lambda: self.show_commands())
         self.act_help = self._action('Help', 'help', 'How to read the verdict and find a fault', 'F1',
                                      lambda: self.show_help())
+        self.act_reset_layout = self._action('Reset layout', 'settings', 'Put every part of the window back where it was '
+                                             'at the start', None, lambda: self.reset_layout())
         self.act_suite_open = self._action('Choose test folder...', 'open', 'List the test cases and scenarios of a folder '
                                            'and its subfolders', 'Ctrl+Shift+O', lambda: self.choose_suite())
         self.act_suite_run = self._action('Run all', 'run', 'Build if needed and run every test of the folder',
@@ -356,7 +367,7 @@ class MainWindow(QMainWindow):
     def _menu_button(self, text, name, tip):
         button = self._tool_button()
         button.setText(f'{text} \u25be')
-        set_icon(button, name)
+        set_icon(button, name, 'header_text')
         button.setToolTip(tip)
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(button)
@@ -370,6 +381,10 @@ class MainWindow(QMainWindow):
         bar.setMovable(False)
         bar.setIconSize(QSize(18, 18))
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.brand, self.brand_note = QLabel('ASW SIL'), QLabel('Engineering Workbench')
+        self.brand.setObjectName('brand')
+        bar.addWidget(self.brand)
+        self.brand_note_action = bar.addWidget(self.brand_note)
         self.project_button, self.project_menu = self._menu_button(
             'Project', 'open', 'Recent projects, open, new from codegen folder')
         self.project_menu.aboutToShow.connect(self._fill_project_menu)
@@ -402,10 +417,16 @@ class MainWindow(QMainWindow):
             self.view_menu.addMenu(widths)
         self.view_menu.addSeparator()
         self.view_menu.addActions(self.panel_actions)
+        self.view_menu.addAction(self.act_reset_layout)
         bar.addWidget(self.more_button)
-        bar.addAction(self.act_help)
+        help_button = self._dress(ActionButton('header_text'))
+        help_button.setDefaultAction(self.act_help)
+        bar.addWidget(help_button)
         # One button for both; each action keeps its shortcut.
-        self.run_button = self._dress(RunButton())
+        self.run_button = self._dress(ActionButton())
+        # The runs of a folder of tests, offered beside Run while there is one.
+        self.run_menu = QMenu(self.run_button)
+        self.run_menu.setToolTipsVisible(True)
         self.run_button.setProperty('primary', True)
         self.run_button.setAutoRaise(False)
         self.run_button.setDefaultAction(self.act_run)
@@ -460,6 +481,7 @@ class MainWindow(QMainWindow):
         self.connections = self.scope.connections
         self.connections.opened.connect(self.open_in_scope)
         self.scope.view_chosen.connect(self._keep_view_choice)
+        self._restore_split()
         self.inspector = Inspector(self.scope)
         self.inspector.changed.connect(self._inspector_moved)
         self.inspector.followed.connect(self.follow)
@@ -718,6 +740,7 @@ class MainWindow(QMainWindow):
         self._step = step[2] if step else None
         self.verdict.show_state(state, scenario, sentence, step and step[:2], assumptions, tip)
         self._show_panels()
+        self._show_status()
 
     def _folder_name(self, folder):
         """A baseline folder as the user knows it: from the project folder if it is below, otherwise in full."""
@@ -957,11 +980,57 @@ class MainWindow(QMainWindow):
             self.settings.setValue(self._key('result_layout_2'), self._dock_layout())
         self.settings.sync()
 
+    def _restore_split(self):
+        """The heights of the system and of the curves as they were left; anything else than two sizes is ignored."""
+        sizes = stored(self.settings.value('studio/system_split', ''), None,
+                       lambda value: isinstance(value, list) and len(value) == 2
+                       and all(type(size) is int and 0 < size < 100000 for size in value))
+        self.scope.splitter.setSizes(sizes or [SYSTEM_SHARE * 10, (100 - SYSTEM_SHARE) * 10])
+
+    def _keep_on_screen(self):
+        """A window that was left on a screen that is not there any more comes back to the first one."""
+        frame = self.frameGeometry()
+        for screen in QApplication.screens():
+            shared = screen.availableGeometry().intersected(frame)
+            if shared.width() >= 120 and shared.height() >= 60:
+                return
+        area = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(self.width(), area.width()), min(self.height(), area.height()))
+        self.move(area.topLeft())
+
+    def reset_layout(self):
+        """Docks, hidden parts and the split of the system view as in a new installation; nothing of a project."""
+        self.settings.remove('studio/layout_2')
+        self.settings.remove('studio/system_split')
+        if self.project is not None:
+            self.settings.remove(self._key('result_layout_2'))
+        self._layout = None
+        self._keep_hidden(set())
+        self._restore_split()
+        if self._result_shown and not self.editing:
+            left, right = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
+            for dock, area in ((self.suite_dock, left), (self.signal_dock, left), (self.inspector_dock, right)):
+                dock.setFloating(False)
+                self.addDockWidget(area, dock)
+                dock.show()
+            self.tabifyDockWidget(self.suite_dock, self.signal_dock)
+            (self.signal_dock if self.suite.folder is None else self.suite_dock).raise_()
+            self._show_panels()
+            self.layout().activate()
+            self._size_docks()
+        self.settings.sync()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # A narrow window keeps the name of the product and drops what explains it.
+        self.brand_note_action.setVisible(self.width() >= WIDE_HEADER)
+
     def _restore_window(self):
         geometry = self.settings.value('window/geometry')
         layout = self.settings.value('studio/layout_2')
         if isinstance(geometry, QByteArray):
             self.restoreGeometry(geometry)
+            self._keep_on_screen()
         if isinstance(layout, QByteArray):
             self._layout = layout
 
@@ -978,6 +1047,8 @@ class MainWindow(QMainWindow):
             self.settings.setValue('window/geometry', self.saveGeometry())
             if layout is not None:
                 self.settings.setValue('studio/layout_2', layout)
+            if self.scope.connections.isVisible():
+                self.settings.setValue('studio/system_split', json.dumps(self.scope.splitter.sizes()))
             self.save_state()
         self.suite.forget()
         self.settings.sync()
@@ -1109,6 +1180,24 @@ class MainWindow(QMainWindow):
             if action.isEnabled():
                 menu.insertAction(self._more_line, action)
 
+    def _offer_runs(self):
+        """With a folder of tests Run is split: its arrow names which run of the folder is meant."""
+        split = self.suite.folder is not None and not self.engine.running
+        if split and not self.run_menu.actions():
+            self.run_menu.addActions([self.act_run, self.act_suite_run, self.act_suite_bad])
+        if (self.run_button.menu() is not None) == split:
+            return
+        self.run_button.setMenu(self.run_menu if split else None)
+        self.run_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup if split
+                                     else QToolButton.ToolButtonPopupMode.DelayedPopup)
+        self.run_button.style().unpolish(self.run_button)
+        self.run_button.style().polish(self.run_button)
+
+    def _show_status(self):
+        state = 'Running' if self.engine.running else 'Ready' if self.verdict.state in ('NO PROJECT', 'NOT RUN') \
+            else self.verdict.state
+        self.status.show_status(state, self.run_data, self.scope.cursor)
+
     def enable(self):
         # The verdict, the list and the page before a run name the scenario; here it is only named when another one than
         # that of the result is chosen.
@@ -1149,6 +1238,7 @@ class MainWindow(QMainWindow):
         # A button that holds a second action would offer it in a menu.
         self.run_button.removeAction(other)
         self.run_button.setDefaultAction(action)
+        self._offer_runs()
         self._available(self.act_browse, closed or busy)
         no_result = None if self.run_data is not None else 'run a scenario first'
         empty = no_result or (None if self.scope.shown_columns() else 'no signal is in the scope')
@@ -1165,6 +1255,7 @@ class MainWindow(QMainWindow):
             self.act_debug.setToolTip(f'Stop in VS Code where {text}, at the cursor or the last time before it (F9)'
                                       if name else f'Debug here (F9): {text}')
         self._update_ready()
+        self._show_status()
 
     def run(self, save_baseline=None):
         if self.engine.running or self.project is None or not self.save_edited() or self.scenario() is None:
@@ -1761,6 +1852,7 @@ class MainWindow(QMainWindow):
         self.inspector.refresh()
         self.connections.refresh(self.scope.cursor, self.scope.physical)
         self.signals.show_values(self._value_at_cursor)
+        self._show_status()
 
     def _value_at_cursor(self, key):
         """(text, name of a color) of a signal for the list."""

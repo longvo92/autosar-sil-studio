@@ -31,7 +31,7 @@ class CommandBox(QWidget):
         self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.button.setToolTip(tip)
         self.button.setAccessibleName('Commands')
-        set_icon(self.button, 'search')
+        set_icon(self.button, 'search', 'header_soft')
         self.button.clicked.connect(lambda: pressed())
 
     def place(self):
