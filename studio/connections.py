@@ -1,8 +1,9 @@
 """One neighborhood of the composition: what feeds a component on the left, who reads from it on the right."""
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtWidgets import (QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem,
-                               QGraphicsView, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget)
+                               QGraphicsView, QHBoxLayout, QLabel, QMenu, QToolButton, QVBoxLayout,
+                               QWidget)
 
 from studio import theme
 from studio.icons import set_icon
@@ -127,6 +128,8 @@ class Connections(QWidget):
     component_picked = Signal(object)
     # Back (-1) or Forward (1) was clicked.
     travel = Signal(int)
+    # A signal was double-clicked: the key of its column, to be looked at in the curves.
+    opened = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -154,6 +157,9 @@ class Connections(QWidget):
         self.view.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.view.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        # What the last press hit. A click draws anew, so that a double click cannot be left to the items.
+        self._clicked = None
+        self.view.viewport().installEventFilter(self)
         bar = QHBoxLayout()
         bar.addWidget(self.back)
         bar.addWidget(self.forward)
@@ -170,6 +176,43 @@ class Connections(QWidget):
         self.current = None
         self.set_travel(False, False)
         self._draw()
+
+    # -- clicks -----------------------------------------------------------------------
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self._clicked = None
+        elif event.type() == QEvent.Type.MouseButtonDblClick and self._clicked:
+            (kind, name), self._clicked = self._clicked, None
+            if kind == 'signal':
+                self.opened.emit(name)
+            else:
+                self._open_component(name, event.globalPosition().toPoint())
+            return True
+        return super().eventFilter(watched, event)
+
+    def _click_signal(self, key):
+        self._clicked = ('signal', key)
+        self.picked.emit(key)
+
+    def _click_component(self, instance):
+        self._clicked = ('component', instance)
+        self.component_picked.emit(instance)
+
+    def outputs(self, instance):
+        """The signals that a component writes, or for None the external inputs."""
+        return [column for column in self.run_data.columns if column.kind == 'signal' and column.writer == instance]
+
+    def _open_component(self, instance, position):
+        """One signal is opened at once; of several the user chooses, so that none is plotted unasked."""
+        outputs = self.outputs(instance)
+        if len(outputs) == 1:
+            self.opened.emit(outputs[0].key)
+        elif outputs:
+            self.menu = QMenu(self)
+            for column in outputs:
+                self.menu.addAction(f'Show {column.label} in Scope', lambda key=column.key: self.opened.emit(key))
+            self.menu.popup(position)
 
     # -- navigation -------------------------------------------------------------------
 
@@ -288,7 +331,7 @@ class Connections(QWidget):
         if source is None:
             title = EXTERNAL_INPUTS if side < 0 else EXTERNAL_OUTPUTS
             if side < 0:
-                click = lambda: self.component_picked.emit(None)  # noqa: E731
+                click = lambda: self._click_component(None)  # noqa: E731
         elif source == IRVS:
             title = 'Own IRVs'
         elif source == UNREAD:
@@ -297,13 +340,13 @@ class Connections(QWidget):
             title = source.removeprefix('service ')
         else:
             title = source
-            click = lambda instance=source: self.component_picked.emit(instance)  # noqa: E731
+            click = lambda instance=source: self._click_component(instance)  # noqa: E731
         key = title if title not in self.boxes else f'{title} (reader)'
         self.boxes[key] = Box(rect, title, '', click)
         self.scene.addItem(self.boxes[key])
 
     def _link(self, column, start, end, place, selected):
-        click = lambda key=column.key: self.picked.emit(key)  # noqa: E731
+        click = lambda key=column.key: self._click_signal(key)  # noqa: E731
         link = Link(start, end, click, selected)
         text = LinkText(click, selected)
         self.scene.addItem(link)

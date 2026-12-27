@@ -7,8 +7,8 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QDrag, QFontMetrics, QKeySequence, QPainterPath, QPolygonF, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
-                               QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QSplitter,
+                               QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from studio import theme
 from studio.connections import Connections
@@ -22,6 +22,8 @@ KEYS_MIME = 'application/x-aswsil-keys'
 LANE_MIME = 'application/x-aswsil-lane'
 # What the middle of the window shows: the curves, the way of a difference, or the neighbors of a component.
 SCOPE, TRACE, CONNECTIONS = 'scope', 'trace', 'connections'
+# The part of the height that the system takes above the curves, in percent.
+SYSTEM_SHARE = 54
 AXIS_WIDTH = 96
 RIGHT_MARGIN = 22
 MIN_LANE_HEIGHT = 62
@@ -356,6 +358,8 @@ class Lane:
 class Scope(QWidget):
     GRAB = GRAB
     cursor_changed = Signal()
+    # The user clicked one of the view buttons: its name.
+    view_chosen = Signal(str)
     lanes_changed = Signal()
     column_picked = Signal(str)
     # Another range of time is shown.
@@ -448,14 +452,16 @@ class Scope(QWidget):
         switch = QHBoxLayout()
         switch.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, 0)
         switch.setSpacing(2)
-        for name, text, tip in ((SCOPE, 'Scope', 'The curves of the signals'),
+        for name, text, tip in ((CONNECTIONS, 'System', 'Who writes the selected signal and who reads it, above the '
+                                 'curves (Ctrl+2)'),
+                                (SCOPE, 'Scope', 'The curves of the signals alone'),
                                 (TRACE, 'Fault trace', 'Show the components from the start of the difference to the '
-                                 'selected signal (G)'),
-                                (CONNECTIONS, 'Connections', 'Who writes the selected signal and who reads it (Ctrl+2)')):
+                                 'selected signal (G)')):
             button = self.view_buttons[name] = self._button(text, tip, lambda name=name: self.show_view(name), True)
             button.setAutoRaise(False)
             button.setProperty('segment', True)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.clicked.connect(lambda _=False, name=name: self.view_chosen.emit(name))
             group.addButton(button)
             switch.addWidget(button)
         self.trace_button = self.view_buttons[TRACE]
@@ -478,19 +484,32 @@ class Scope(QWidget):
         layout.setContentsMargins(0, 0, 0, theme.TIGHT)
         layout.setSpacing(0)
         layout.addLayout(switch)
-        layout.addWidget(self.tools)
-        layout.addWidget(self.scroll, 1)
-        layout.addWidget(self.ruler)
+        # The system above the curves. The tools belong to the curves and move with them.
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.connections = Connections()
+        self.connections.hide()
+        self.plots = QWidget()
+        inside = QVBoxLayout(self.plots)
+        inside.setContentsMargins(0, 0, 0, 0)
+        inside.setSpacing(0)
+        inside.addWidget(self.tools)
+        inside.addWidget(self.scroll, 1)
+        inside.addWidget(self.ruler)
+        self.splitter.addWidget(self.connections)
+        self.splitter.addWidget(self.plots)
+        self.splitter.setStretchFactor(0, SYSTEM_SHARE)
+        self.splitter.setStretchFactor(1, 100 - SYSTEM_SHARE)
+        self.splitter.setSizes([SYSTEM_SHARE * 10, (100 - SYSTEM_SHARE) * 10])
+        layout.addWidget(self.splitter, 1)
         # The span of time that is shaded in every lane, or None.
         self.band = None
         self.line_width = self.cursor_width = DEFAULT_WIDTH
         self.second = None
         self._offer_tools()
         self.trace_view = TraceView(self)
-        self.connections = Connections()
-        for view in (self.trace_view, self.connections):
-            view.hide()
-            layout.addWidget(view, 1)
+        self.trace_view.hide()
+        layout.addWidget(self.trace_view, 1)
         self.setProperty('panel', True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -580,17 +599,16 @@ class Scope(QWidget):
         if not self.view_buttons[name].isEnabled():
             return
         self.view_buttons[name].setChecked(True)
-        # The ruler belongs to the lanes; the trace has an axis of its own.
-        self.scroll.setVisible(name == SCOPE)
-        self.ruler.setVisible(name == SCOPE and self.run_data is not None and bool(self.lanes))
-        self.trace_view.setVisible(name == TRACE)
+        # The trace has an axis of its own and takes the whole place.
+        self.splitter.setVisible(name != TRACE)
         self.connections.setVisible(name == CONNECTIONS)
-        self.tools.setVisible(name != CONNECTIONS)
+        self.trace_view.setVisible(name == TRACE)
+        self.ruler.setVisible(self.run_data is not None and bool(self.lanes))
         self._offer_tools()
         self._show_trace()
 
     def _offer_tools(self):
-        self.zoom_box.setVisible(self.zoom_box.isChecked() and self.shown_view == SCOPE)
+        self.zoom_box.setVisible(self.zoom_box.isChecked() and self.shown_view != TRACE)
         self.fit_cursors_button.setVisible(self.second is not None)
 
     def show_trace(self, shown):
@@ -865,7 +883,7 @@ class Scope(QWidget):
             self.view.ci.layout.setRowStretchFactor(row, 0 if lane is None else FLAG_SHARE if lane.flag else LANE_SHARE)
             self.view.ci.layout.setRowMinimumHeight(row, 0 if lane is None else lane.least_height - 4)
         # The whole widget is hidden without lanes: a hidden axis would give up its width and lose the alignment.
-        self.ruler.setVisible(run is not None and bool(self.lanes) and self.shown_view == SCOPE)
+        self.ruler.setVisible(run is not None and bool(self.lanes))
         self.empty.setGeometry(self.scroll.rect())
         self.empty.setVisible(run is not None and not self.lanes)
         self._apply_range()

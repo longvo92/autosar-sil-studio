@@ -20,7 +20,7 @@ from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, OutputPanel
 from studio.runner import EngineProcess
-from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, WIDTHS, Scope
+from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, SCOPE, WIDTHS, Scope
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
                             debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
                             error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
@@ -458,6 +458,8 @@ class MainWindow(QMainWindow):
 
         self.assumptions = AssumptionsPanel()
         self.connections = self.scope.connections
+        self.connections.opened.connect(self.open_in_scope)
+        self.scope.view_chosen.connect(self._keep_view_choice)
         self.inspector = Inspector(self.scope)
         self.inspector.changed.connect(self._inspector_moved)
         self.inspector.followed.connect(self.follow)
@@ -589,6 +591,8 @@ class MainWindow(QMainWindow):
                 (self.signal_dock if self.suite.folder is None else self.suite_dock).raise_()
         self._show_panels()
         self._show_detail_buttons()
+        if show:
+            self.scope.show_view(SCOPE if self.editing else self.view_choice())
         # The page before a result has this choice itself, and the first page has nothing to run or compare.
         self.compare_action.setVisible(result)
         self.run_action.setVisible(page is not self.start)
@@ -655,6 +659,21 @@ class MainWindow(QMainWindow):
             self.signals.window().activateWindow()
             self.signals.search.setFocus()
             self.signals.search.selectAll()
+
+    def view_choice(self):
+        """The view of a result: the system above the curves, or the curves alone."""
+        return SCOPE if self.settings.value('studio/view') == SCOPE else CONNECTIONS
+
+    def _keep_view_choice(self, name):
+        # The trace is a look at one fault, not the way every result is to be shown.
+        if name in (SCOPE, CONNECTIONS):
+            self.settings.setValue('studio/view', name)
+            self.settings.sync()
+
+    def open_in_scope(self, key):
+        """The curve of a signal of the system view, with the cursor where it is."""
+        self.scope.show_view(SCOPE)
+        self._bring(key, self.scope.cursor)
 
     def show_connections(self):
         # The key also works where no result is shown; the next one would then open without its curves.
@@ -2076,6 +2095,8 @@ class MainWindow(QMainWindow):
         if self._result_shown:
             self._hide_docks(self._dock_layout())
         self.case_editor = editor
+        # Under the table there is room for the curves only.
+        self.scope.show_view(SCOPE)
         self.bench.insertWidget(0, editor)
         context = self.run_context
         if self.run_data is not None and context and context.get('scenario') == path and not self.outdated:
@@ -2123,6 +2144,7 @@ class MainWindow(QMainWindow):
             if layout is None:
                 self.layout().activate()
                 self._size_docks()
+            self.scope.show_view(self.view_choice())
         self.check_outdated()
         self.enable()
 
