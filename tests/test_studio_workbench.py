@@ -238,5 +238,41 @@ class TestCards(base.WindowCase):
         self.assertEqual((view.hidden_neighbors('ctrl', set()), view.hidden_neighbors('ctrl', {'sink'})), (1, 0))
 
 
+
+
+@unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
+class TestCurves(base.WindowCase):
+    def test_the_time_of_the_cursor_is_written_once_below_the_lanes(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'label'))
+        self.run_scenario(window, 'wrong.csv')
+        scope = window.scope
+        scope.set_cursor(7)
+        self.assertTrue(scope.time_label.isVisible())
+        self.assertEqual(scope.time_label.toPlainText(), '70 ms')
+        scope.set_x_range(200, 300)
+        self.assertFalse(scope.time_label.isVisible())
+
+    def test_no_color_of_a_signal_is_taken_for_a_difference(self):
+        from studio import theme
+
+        for name, colors in theme.THEMES.items():
+            for index in range(theme.LANES):
+                for state in ('wrong', 'changed'):
+                    one, two = (colors[role] for role in (theme.lane_color(index), state))
+                    distance = sum((int(one[at:at + 2], 16) - int(two[at:at + 2], 16)) ** 2 for at in (1, 3, 5)) ** 0.5
+                    with self.subTest(theme=name, lane=index, state=state):
+                        self.assertGreater(distance, 80)
+
+    def test_a_jump_from_the_overview_shows_the_curve(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'jump'))
+        self.run_scenario(window, 'wrong.csv')
+        window.scope.view_buttons['overview'].click()
+        window.act_next.trigger()
+        settle()
+        self.assertEqual((window.scope.shown_view, window.scope.cursor), ('connections', 25))
+
+
 if __name__ == '__main__':
     unittest.main()

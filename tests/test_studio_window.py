@@ -645,7 +645,8 @@ class TestLanesAndTrace(WindowCase):
         tall, low = scope.lanes
         self.assertEqual((tall.flag, low.flag), (False, True))
         self.assertLess(low.box.height(), tall.box.height())
-        self.assertEqual(set(tall.colors.values()), {'trace'})
+        own = theme.lane_color(run.columns.index(wrong))
+        self.assertEqual(tall.colors, {wrong.key: own})
         # The name stands with its value, in the color of a difference only where there is one.
         ticks = run.marked_ticks(wrong, 'mismatch')
         right = next(tick for tick in range(run.ticks) if tick not in ticks)
@@ -671,7 +672,8 @@ class TestLanesAndTrace(WindowCase):
         # Two signals of one lane keep colors that tell them apart.
         scope.merge(1, 0)
         self.assertEqual(len(set(scope.lanes[0].colors.values())), 2)
-        self.assertNotIn('trace', scope.lanes[0].colors.values())
+        # A signal keeps its color wherever it is shown.
+        self.assertEqual(scope.lanes[0].colors[wrong.key], own)
 
     def test_a_wrong_value_has_another_color_and_the_wanted_one_beside_it(self):
         """A pale line under the curve was not seen; and a curve that nobody compared must not look like a right one."""

@@ -411,6 +411,11 @@ class Scope(QWidget):
         self.ruler_label = pg.TextItem('time, ms', color=theme.color('soft'), anchor=(0, 0))
         self.ruler_label.setParentItem(item)
         self.ruler_label.setPos(8, 10)
+        # The time of the cursor, once for all lanes.
+        self.time_label = pg.TextItem(anchor=(0.5, 0))
+        self.time_label.setParentItem(item)
+        self.time_label.setZValue(20)
+        self.time_label.hide()
 
         self.fit_button = self._button('Fit', 'Show the whole run (F)', self.fit)
         self.fit_cursors_button = self._button('Fit cursors', 'Show the range between the cursors (C)',
@@ -992,26 +997,27 @@ class Scope(QWidget):
             item.setZValue(z)
             plot.addItem(item, ignoreBounds=True)
 
-        base = run.columns.index(lane.columns[0]) if lane.columns else 0
         lane.curves, lane.between, lane.scatters, lane.dots, lane.colors = [], [], [], [], {}
         units = {column.unit for column in lane.columns if column.unit}
-        for slot, column in enumerate(lane.columns):
+        for column in lane.columns:
             alone_in_lane = len(lane.columns) == 1
-            role_of = 'trace' if alone_in_lane else theme.lane_color(base + slot)
+            # The color of a signal is that of its place in the run, so that it keeps it in every lane and after every
+            # rearrangement. Red and orange are not among these colors; they stand for differences alone.
+            role_of = theme.lane_color(run.columns.index(column))
             lane.colors[column.key] = role_of
             column_color = theme.qcolor(role_of)
 
             def pen_of(name, width=1, alpha=255, dash=False):
-                name = name if alone_in_lane or name == 'baseline' else role_of
+                name = role_of if name == 'trace' or not alone_in_lane and name != 'baseline' else name
                 style = Qt.PenStyle.DashLine if dash else Qt.PenStyle.SolidLine
                 return pg.mkPen(theme.qcolor(name, alpha), width=width, style=style)
 
             beside = self.thin_width
-            # (role, values, pen, z). What was wanted lies as a thin line on the wrong value, so
-            # that both colors are seen even where they are next to each other. A lane with several signals keeps their colors: what was
-            # wanted is dashed there, and the strip below says where a value is wrong.
-            styles = (('expected', self._differing(run.expected, MISMATCH), pen_of('wanted', beside, dash=not alone_in_lane), 7),
-                      ('baseline', self._differing(run.baseline, CHANGE), pen_of('baseline', beside, dash=not alone_in_lane), 7),
+            # (role, values, pen, z). What was wanted lies as a thin dashed line on the wrong value, so that both colors
+            # are seen even where they are next to each other. A lane with several signals keeps their colors, and the
+            # strip below says where a value is wrong.
+            styles = (('expected', self._differing(run.expected, MISMATCH), pen_of('wanted', beside, dash=True), 7),
+                      ('baseline', self._differing(run.baseline, CHANGE), pen_of('baseline', beside, dash=True), 7),
                       ('band', self._band(0), pen_of('wanted', 1, 150), 2), ('band', self._band(1), pen_of('wanted', 1, 150), 2),
                       ('low', self._limit(0), pen_of('wanted', 1, 200), 2), ('high', self._limit(1), pen_of('wanted', 1, 200), 2),
                       ('actual', run.series, pen_of('trace', self.line_width), 3),
@@ -1054,7 +1060,7 @@ class Scope(QWidget):
                 lane.scatters.append((column, logged, scatter))
         roles = {role for role, *_ in lane.curves}
         alone_in_lane = len(lane.columns) == 1
-        keys = [(role, name, f'{"thin" if alone_in_lane else "dashed"}: {name}')
+        keys = [(role, name, f'dashed: {name}')
                 for role, name in (('wanted', 'expected'), ('baseline', 'baseline')) if name in roles]
         if 'band' in roles:
             keys.append(('wanted', 'tolerance', 'thin pair: tolerance'))
@@ -1269,6 +1275,7 @@ class Scope(QWidget):
         run = self.run_data
         if run is None:
             return
+        self._place_time_label()
         low, high = self.x_range
         start = max(int(low // run.tick_ms) - 1, 0)
         stop = min(int(math.ceil(high / run.tick_ms)) + 1, run.ticks)
@@ -1346,10 +1353,26 @@ class Scope(QWidget):
                 return name
         return None
 
+    def _place_time_label(self):
+        run = self.run_data
+        time = run.time_ms(self.cursor) if run else None
+        shown = run is not None and self.x_range[0] <= time <= self.x_range[1]
+        self.time_label.setVisible(shown)
+        if not shown:
+            return
+        box = self.ruler.getPlotItem().getViewBox()
+        place = self.ruler.getPlotItem().mapFromScene(box.mapViewToScene(QPointF(time, 0)))
+        self.time_label.fill = pg.mkBrush(theme.color('cursor'))
+        self.time_label.setColor(theme.color('base'))
+        self.time_label.setText(f'{time} ms')
+        half = self.time_label.boundingRect().width() / 2
+        self.time_label.setPos(min(max(place.x(), half), self.ruler.width() - half), 8)
+
     def _update_cursors(self):
         run = self.run_data
         if run is None:
             self.readout.setText('')
+            self._place_time_label()
             return
         self._offer_changes()
         self._offer_tools()
@@ -1359,6 +1382,7 @@ class Scope(QWidget):
             lane.cursors[1].setVisible(self.second is not None)
             if self.second is not None:
                 lane.cursors[1].setPos(run.time_ms(self.second))
+        self._place_time_label()
         self._show_readout()
         self.trace_view.board.update()
 

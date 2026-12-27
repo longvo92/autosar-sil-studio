@@ -20,7 +20,8 @@ from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
 from studio.panels import AssumptionsPanel, OutputPanel
 from studio.runner import EngineProcess
-from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, SCOPE, SYSTEM_SHARE, WIDTHS, Scope
+from studio.scope import (CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, OVERVIEW, SCOPE, SYSTEM_SHARE, WIDTHS,
+                          Scope)
 from studio.session import (TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
                             debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
                             error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
@@ -1961,6 +1962,9 @@ class MainWindow(QMainWindow):
 
     def _bring(self, key, tick):
         """The signal in the scope and in the inspector, the cursor on the tick and the tick in the middle."""
+        # The overview shows no curve; the view of the user's choice does.
+        if self.scope.shown_view == OVERVIEW:
+            self.scope.show_view(self.view_choice())
         self.scope.show_preview(key)
         self.scope.set_cursor(tick)
         self.scope.center_on(tick)

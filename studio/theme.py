@@ -33,8 +33,8 @@ LIGHT = {
     'baseline': '#7a3ad1', 'checked': '#2f9150', 'cursor': '#161b22', 'cursor_b': '#0a7a3d', 'shade_step': '#1a9c86',
     'shade_bad': '#d3202c', 'shade_change': '#c2500c', 'shade_window': '#3c6ebe', 'shade_held': '#b98400',
     'shade_warmup': '#787873', 'shade_invalid': '#aa0096',
-    'lane0': '#0f6cb0', 'lane1': '#c4440f', 'lane2': '#7e2f8e', 'lane3': '#806000', 'lane4': '#17714f',
-    'lane5': '#a8195b', 'lane6': '#3a46b0', 'lane7': '#5b5b57',
+    'lane0': '#0f6cb0', 'lane1': '#00727a', 'lane2': '#8a2d7c', 'lane3': '#4f6d00', 'lane4': '#17714f',
+    'lane5': '#4d6480', 'lane6': '#3a46b0', 'lane7': '#5b5b57',
 }
 DARK = {
     'window': '#0e1116', 'base': '#171b22', 'field': '#0e1116', 'alternate': '#1b2028', 'button': '#232a35',
@@ -54,8 +54,8 @@ DARK = {
     'baseline': '#c79bff', 'checked': '#3f9d63', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'shade_step': '#45c9b0',
     'shade_bad': '#ff6b6b', 'shade_change': '#ff9f5a', 'shade_window': '#6a9cf0', 'shade_held': '#e0a82e',
     'shade_warmup': '#a0a09a', 'shade_invalid': '#f06ae0',
-    'lane0': '#6bb8e8', 'lane1': '#f59064', 'lane2': '#cf97dd', 'lane3': '#d3b14c', 'lane4': '#6cc9a2',
-    'lane5': '#f08ab8', 'lane6': '#a3abf5', 'lane7': '#b9b9b3',
+    'lane0': '#6bb8e8', 'lane1': '#4fd0d6', 'lane2': '#d695d0', 'lane3': '#b5cf5a', 'lane4': '#6cc9a2',
+    'lane5': '#a9bfdc', 'lane6': '#a3abf5', 'lane7': '#b9b9b3',
 }
 THEMES = {'light': LIGHT, 'dark': DARK}
 LANES = 8
