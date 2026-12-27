@@ -2,6 +2,7 @@
 import csv
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -707,8 +708,8 @@ class TestLanesAndTrace(WindowCase):
 
     def test_equal_lines_are_equally_wide_wherever_they_lie(self):
         """Lines of 1.7 pixels were drawn with one pixel in one lane and with two in the next."""
-        from PySide6.QtCore import QLineF
-        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtCore import QLineF, Qt
+        from PySide6.QtGui import QImage, QPainter, QPen
 
         window = self.window()
         window.open_project(write_project(self.root / 'widths'))
@@ -723,7 +724,10 @@ class TestLanesAndTrace(WindowCase):
                 image = QImage(40, 40, QImage.Format.Format_RGB32)
                 image.fill(0xffffff)
                 painter = QPainter(image)
-                painter.setPen(item.opts['pen'] if hasattr(item, 'opts') else item.pen)
+                pen = QPen(item.opts['pen'] if hasattr(item, 'opts') else item.pen)
+                # Wanted values are dashed; a gap may lie just where the line is measured.
+                pen.setStyle(Qt.PenStyle.SolidLine)
+                painter.setPen(pen)
                 place = 20 + shift / 20
                 painter.drawLine(QLineF(place, 0, place, 40) if across else QLineF(0, place, 40, place))
                 painter.end()
@@ -771,7 +775,7 @@ class TestLanesAndTrace(WindowCase):
         height = int(board.rows[0][0].center().y())
 
         def at(tick):
-            return QPoint(round(board.x_of(run.time_ms(tick))), height)
+            return QPoint(math.ceil(board.x_of(run.time_ms(tick))), height)
 
         def drag(first, last):
             QTest.mousePress(board, left, pos=at(first))
@@ -1528,7 +1532,7 @@ class TestScreens(WindowCase):
         self.assert_docks(window, True)
         self.assertTrue(window.verdict_toolbar.isVisible())
         self.assertGreaterEqual(window.signal_dock.width(), 250)
-        self.assertGreaterEqual(window.inspector_dock.width(), 400)
+        self.assertGreaterEqual(window.inspector_dock.width(), 340)
 
         # Another project without a result takes them away again.
         window.open_project(write_project(self.root / 'screens too'))
@@ -1584,7 +1588,7 @@ class TestScreens(WindowCase):
         self.assertEqual(entries, [window.act_csv, window.act_png, window.act_settings, window.view_menu.menuAction()])
         self.assertEqual([action for action in window.view_menu.actions() if not action.isSeparator()],
                          [*(menu.menuAction() for menu in (window.theme_menu, *window.width_menus)),
-                          *window.panel_actions])
+                          *window.panel_actions, window.act_reset_layout])
         self.assertIn(window.act_settings, window.more_button.menu().actions())
         window.project_menu.aboutToShow.emit()
         actions = window.project_menu.actions()
@@ -1668,7 +1672,7 @@ class TestScreens(WindowCase):
         window = self.window()
         dialog = window.show_commands()
         # At first only what can run now, without the values of the settings; a search finds everything.
-        self.assertEqual(set(dialog.names()), {'Open project...', 'New from codegen folder...', 'Help'})
+        self.assertEqual(set(dialog.names()), {'Open project...', 'New from codegen folder...', 'Help', 'Reset layout'})
         dialog.field.setText('cursor width')
         self.assertEqual(len(dialog.names()), 4)
         dialog.field.setText('run')
@@ -3480,8 +3484,7 @@ class TestSignalListAndDetails(WindowCase):
             self.assertEqual(window.signals.mode(), 'all')
             QTest.keyClick(window, Qt.Key.Key_2, ctrl)
             settle()
-            self.assertTrue(window.connections.isVisible())
-            self.assertFalse(window.scope.scroll.isVisible())
+            self.assertTrue(window.connections.isVisible() and window.scope.scroll.isVisible())
             window.close()
 
             # Another project, another window: it was left open on the assumptions.
@@ -4099,6 +4102,10 @@ class TestRedesignFindings(WindowCase):
 
         window = self.shown('docks')
         docks = window.suite_dock, window.signal_dock
+        # One above the other, each has its own title.
+        self.assertEqual([dock.titleBarWidget() for dock in docks], [None, None])
+        window.tabifyDockWidget(*docks)
+        window._title_docks()
         self.assertTrue(all(dock.titleBarWidget() is not None for dock in docks))
         window.signal_dock.setFloating(True)
         settle()

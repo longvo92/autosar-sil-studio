@@ -1356,7 +1356,7 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 differ. <b>System</b> draws the component that writes the selected signal with what feeds it and who reads it, above the
 curves; the border of a component and &Delta; show a difference at the cursor. A click follows a signal or a component, a
 double click opens the curve at the same time. <b>Scope</b> gives the curves the whole place. The divider between the
-two can be dragged; <b>View &gt; Reset layout</b> under <b>More</b> puts every part back.</p>
+two can be dragged; <b>Reset layout</b>, under <b>View</b> in <b>More</b>, puts every part back.</p>
 <h2>5. Compare a new release</h2>
 <p><b>Save as baseline</b> records the outputs. After a change of the code, choose it under <b>Compare with</b>.</p>
 <h2>Signals and scope</h2>
