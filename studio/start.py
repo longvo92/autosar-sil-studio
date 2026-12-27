@@ -349,7 +349,7 @@ class ReadyPage(QWidget):
         self.button.setToolTip(action.toolTip())
 
     def show_idle(self, scenario):
-        self._show(f'Press Run (F5) to build and replay {scenario.name}. The first build takes a while.' if scenario
+        self._show('The first build takes a while.' if scenario
                    else 'This project has no scenario yet. Drop a CSV or JSON scenario or a CAN log (BLF) here, '
                         'or choose one of these.')
         self.choices.setVisible(scenario is None)

@@ -397,8 +397,13 @@ class SignalList(QWidget):
             self.buttons[name].setChecked(True)
             self.apply_filter()
 
+    def _offer_filters(self):
+        """The signals that differ are the first ones of the list anyway; their filter shows while Ctrl+1 uses it."""
+        self.buttons[DIFFERENT].setVisible(self.mode() == DIFFERENT)
+
     def apply_filter(self):
         words, mode = self.search.text().lower().split(), self.mode()
+        self._offer_filters()
         narrowed = bool(words) or mode != ALL
         nodes = []
 

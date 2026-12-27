@@ -11,7 +11,7 @@ ROWS = 16
 LIST_WIDTH = 640
 # Behind this word the tooltip of an action says why it cannot run now.
 WHY = 'Not available: '
-WORDS_ROLE, ACTION_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
+WORDS_ROLE, ACTION_ROLE, SETTING_ROLE = (Qt.ItemDataRole.UserRole + number for number in range(3))
 
 
 class CommandBox(QWidget):
@@ -108,6 +108,8 @@ class Commands(QDialog):
                 item.setDisabled(not ready)
                 item.setData(0, WORDS_ROLE, f'{text} {tip}'.casefold())
                 item.setData(0, ACTION_ROLE, number)
+                # One of several values, such as a theme.
+                item.setData(0, SETTING_ROLE, action.actionGroup() is not None)
                 number += 1
                 self.groups[-1][1].append(item)
         self.field.textChanged.connect(lambda _: self.filter())
@@ -140,7 +142,9 @@ class Commands(QDialog):
     def filter(self):
         words = self.field.text().casefold().split()
         for item in self._items():
-            item.setHidden(not all(word in item.data(0, WORDS_ROLE) for word in words))
+            # Without a word only what can run now is listed; a search finds the others too, with the reason.
+            item.setHidden(not all(word in item.data(0, WORDS_ROLE) for word in words) if words else
+                           item.isDisabled() or item.data(0, SETTING_ROLE))
         for head, items in self.groups:
             head.setHidden(all(item.isHidden() for item in items))
         # A hit in the name counts more than one in the description.

@@ -51,7 +51,7 @@ LIST_WIDTH, SUITE_WIDTH = 300, 340
 # The width that the names of the project and of the scenario take at most in the toolbar.
 PROJECT_WIDTH, SCENARIO_WIDTH = 170, 230
 # The height of the bars at the upper and at the lower edge of the window.
-BAR_HEIGHT, DETAILS_HEIGHT = 50, 42
+BAR_HEIGHT = 50
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
 
@@ -112,7 +112,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(APP_NAME)
         self.setDockNestingEnabled(True)
-        self.setContentsMargins(theme.GAP, 0, theme.GAP, 0)
+        self.setContentsMargins(theme.GAP, 0, theme.GAP, theme.GAP)
         # Whether the result and its docks are on the screen, and the dock layout to show them with.
         self._result_shown, self._layout = False, None
         # The layout with the docks that a test case hides while it is edited.
@@ -311,29 +311,29 @@ class MainWindow(QMainWindow):
         self.scenario_label = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         self.scenario_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.scenario_label.setObjectName('toolbarScenario')
-        bar.addWidget(self.scenario_label)
+        self.scenario_action = bar.addWidget(self.scenario_label)
         self.command_box = CommandBox(self.act_commands.toolTip(), self.act_commands.trigger)
         # The style gives a toolbar the same margin on all sides; this one needs room above and below alone.
         self.command_box.setFixedHeight(BAR_HEIGHT)
         bar.addWidget(self.command_box)
         self.compare_button, self.compare_menu = self._menu_button('Compare with: nothing', 'compare', '')
         self.compare_menu.aboutToShow.connect(self._fill_compare_menu)
-        bar.addWidget(self.compare_button)
+        self.compare_action = bar.addWidget(self.compare_button)
         self.more_button, menu = self._menu_button('More', 'more', 'Edit the scenario, export and run settings')
-        menu.addAction(self.act_edit_log)
-        menu.addAction(self.act_convert)
-        menu.addAction(self.act_edit_test)
-        menu.addSeparator()
+        menu.aboutToShow.connect(self._fill_more_menu)
+        self._more_line = menu.addSeparator()
         menu.addAction(self.act_csv)
         menu.addAction(self.act_png)
         menu.addSeparator()
         menu.addAction(self.act_settings)
-        self.theme_menu = self._theme_menu(menu)
-        menu.addMenu(self.theme_menu)
+        self.view_menu = menu.addMenu('View')
+        self.theme_menu = self._theme_menu(self.view_menu)
+        self.view_menu.addMenu(self.theme_menu)
         self.width_actions = {}
-        self.width_menus = [self._width_menu('line', 'Line width', menu), self._width_menu('cursor', 'Cursor width', menu)]
+        self.width_menus = [self._width_menu('line', 'Line width', self.view_menu),
+                            self._width_menu('cursor', 'Cursor width', self.view_menu)]
         for widths in self.width_menus:
-            menu.addMenu(widths)
+            self.view_menu.addMenu(widths)
         bar.addWidget(self.more_button)
         bar.addAction(self.act_help)
         # One button for both; each action keeps its shortcut.
@@ -344,7 +344,7 @@ class MainWindow(QMainWindow):
         self.run_button.setMinimumWidth(84)
         # It turns into Stop at once, so the second click of a double click would end the run.
         self.run_button.installEventFilter(OneClick(self.run_button))
-        bar.addWidget(self.run_button)
+        self.run_action = bar.addWidget(self.run_button)
         self.addToolBar(bar)
 
         self.addToolBarBreak()
@@ -354,7 +354,6 @@ class MainWindow(QMainWindow):
         verdict_bar.toggleViewAction().setEnabled(False)
         self.verdict = VerdictBar()
         self.verdict.acted.connect(lambda: self._step and self._step())
-        self.verdict.show_assumptions.connect(lambda: self.open_details('assumptions'))
         frame = QWidget()
         inside = QVBoxLayout(frame)
         inside.setContentsMargins(0, 0, 0, theme.GAP)
@@ -447,7 +446,7 @@ class MainWindow(QMainWindow):
         self.bottom_dock = self._dock('Details', 'details', self.tabs, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.bottom_dock.setTitleBarWidget(QWidget())
         self.bottom_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
-        self._build_bottom_bar()
+        self._build_details()
         self._shortcut('Ctrl+F', self, self.focus_search)
         escape = self._shortcut('Escape', self.tabs, self.close_details)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -468,30 +467,16 @@ class MainWindow(QMainWindow):
         shortcut.activated.connect(slot)
         return shortcut
 
-    def _build_bottom_bar(self):
-        bar = QToolBar('Details')
-        bar.setObjectName('details-bar')
-        bar.setMovable(False)
-        bar.toggleViewAction().setEnabled(False)
-        self.detail_buttons = {}
+    def _build_details(self):
+        """The buttons of the verdict bar that open the area below, and the keys."""
+        self.detail_buttons = {'assumptions': self.verdict.assumptions_button, 'log': self.verdict.log_button}
         self._shortcut('Ctrl+1', self, self.show_differences)
         self._shortcut('Ctrl+2', self, self.show_connections)
         for name, title, number in DETAILS:
-            button = QToolButton()
-            button.setText(title)
-            button.setCheckable(True)
-            button.setAutoRaise(True)
-            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button = self.detail_buttons[name]
             button.setToolTip(f'{title} (Ctrl+{number}); Escape closes the area')
             button.clicked.connect(lambda _=False, chosen=name: self.toggle_details(chosen))
-            self.detail_buttons[name] = button
-            bar.addWidget(button)
             self._shortcut(f'Ctrl+{number}', self, lambda chosen=name: self.toggle_details(chosen))
-        space = QWidget()
-        space.setFixedSize(1, DETAILS_HEIGHT)
-        bar.addWidget(space)
-        self.addToolBar(Qt.ToolBarArea.BottomToolBarArea, bar)
-        self.details_bar = bar
         # The tab that was open last, or nothing: the area is closed until it is asked for.
         name = self.settings.value('studio/details', '')
         self._open_details = name if isinstance(name, str) and name in self.details else ''
@@ -515,19 +500,18 @@ class MainWindow(QMainWindow):
         show = result and not self._result_shown
         self._result_shown = result
         if not result:
-            for widget in (*docks, self.bottom_dock, self.details_bar):
+            for widget in (*docks, self.bottom_dock):
                 widget.hide()
         self.center.setCurrentWidget(page)
         if show and self.editing:
             # Beside the test case there is no room for the docks, which would be squeezed and stay so.
             self.verdict_toolbar.show()
-            self.details_bar.show()
             self._hide_docks(self._layout)
         elif show:
             self.verdict_toolbar.show()
             restored = self._layout is not None and self.restoreState(self._layout)
             self.bottom_dock.hide()
-            for widget in (*docks, self.details_bar):
+            for widget in docks:
                 widget.show()
             # A stored layout may know nothing of the list of tests.
             self.show_lists()
@@ -537,6 +521,10 @@ class MainWindow(QMainWindow):
                 # The first result of a project is about its signals, that of a folder about its tests.
                 (self.signal_dock if self.suite.folder is None else self.suite_dock).raise_()
         self._show_bar()
+        self._show_detail_buttons()
+        # The page before a result has this choice itself, and the first page has nothing to run or compare.
+        self.compare_action.setVisible(result)
+        self.run_action.setVisible(page is not self.start)
 
     # -- the bottom area --------------------------------------------------------------
 
@@ -583,12 +571,9 @@ class MainWindow(QMainWindow):
         self._show_detail_buttons()
 
     def _show_detail_buttons(self):
-        """How much is in the tabs and which one is open."""
-        texts = {name: title for name, title, _ in DETAILS}
-        if self.run_data is not None:
-            texts['assumptions'] += f' ({len(self.run_data.assumptions)})'
+        """Which of the tabs is open."""
+        self.verdict.log_button.setVisible(self._result_shown)
         for name, button in self.detail_buttons.items():
-            button.setText(texts[name])
             button.setChecked(not self.bottom_dock.isHidden() and self.tabs.currentWidget() is self.details[name])
 
     def focus_search(self):
@@ -1032,7 +1017,20 @@ class MainWindow(QMainWindow):
         action.setEnabled(reason is None)
         action.setToolTip(self._tips[action] if reason is None else f'{self._tips[action]}\nNot available: {reason}.')
 
+    def _fill_more_menu(self):
+        """Only what the scenario can do is offered at the top."""
+        menu = self.more_button.menu()
+        for action in (self.act_edit_log, self.act_convert, self.act_edit_test):
+            menu.removeAction(action)
+        for action in (self.act_edit_log, self.act_convert, self.act_edit_test):
+            if action.isEnabled():
+                menu.insertAction(self._more_line, action)
+
     def enable(self):
+        # The verdict, the list and the page before a run name the scenario; here it is only named when another one than
+        # that of the result is chosen.
+        self.scenario_action.setVisible(self._result_shown and self._scenario is not None
+                                        and self._scenario.name != self.verdict.scenario.full)
         running, project = self.engine.running, self.project is not None
         busy = BUSY if running else None
         closed = None if project else 'open a project first'

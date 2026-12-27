@@ -199,11 +199,8 @@ class LaneViewBox(pg.ViewBox):
             # The lane was replaced while the button was down.
             return
         if event.button() == Qt.MouseButton.LeftButton:
-            tick = self.scope.run_data.tick_at(self._time(event.scenePos()))
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                self.scope.set_second(tick)
-            else:
-                self.scope.set_cursor(tick)
+            second = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+            self.scope.drag_cursor('b' if second else 'a', self._time(event.scenePos()))
         elif event.button() == Qt.MouseButton.RightButton:
             self.scope.lane_menu(self.lane, event.screenPos().toPoint())
 
@@ -235,8 +232,13 @@ class LaneViewBox(pg.ViewBox):
         else:
             # Beyond the edge the cursor would leave the view, and with it the reach of the mouse.
             low, high = scope.x_range
-            tick = scope.run_data.tick_at(min(max(self._time(event.scenePos()), low), high))
-            (scope.set_cursor if self._drag == 'a' else scope.set_second)(tick)
+            scope.drag_cursor(self._drag, min(max(self._time(event.scenePos()), low), high))
+
+    def hoverEvent(self, event):
+        near = None if event.isExit() or self.lane is None else \
+            self.scope.cursor_near(self._time(event.scenePos()), self.viewPixelSize()[0] * GRAB)
+        # Only on the line of a cursor, which can be dragged.
+        self.setCursor(Qt.CursorShape.SizeHorCursor if near else Qt.CursorShape.ArrowCursor)
 
     def wheelEvent(self, event, axis=None):
         event.accept()
@@ -352,6 +354,7 @@ class Lane:
 
 
 class Scope(QWidget):
+    GRAB = GRAB
     cursor_changed = Signal()
     lanes_changed = Signal()
     column_picked = Signal(str)
@@ -412,8 +415,8 @@ class Scope(QWidget):
         menu.setToolTipsVisible(True)
         for text, tip, action in (('Fit time', 'Show the whole time and keep the value ranges (T)', self.fit_time),
                                   ('Fit values', 'Fit the values to the shown time (V)', self.fit_values),
-                                  ('Fit difference', 'Show where the selected signal differs, in time and in value (D)',
-                                   self.fit_difference)):
+                                  ('Zoom box', 'Drag a rectangle to zoom (Z); Shift+drag does the same',
+                                   lambda: self.zoom_box.toggle())):
             menu.addAction(text, action).setToolTip(tip)
         self.fit_button.setMenu(menu)
         self.fit_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
@@ -427,6 +430,8 @@ class Scope(QWidget):
         self.second_button = self._button('Cursor B', 'Second cursor for differences (B); Ctrl+click sets it', None,
                                           True)
         self.second_button.toggled.connect(self._toggle_second)
+        # They are there only while they have something to do.
+        self.zoom_box.toggled.connect(lambda _: self._offer_tools())
         self.units = QComboBox()
         self.units.addItems(['Physical', 'Raw'])
         self.units.setToolTip('Values in physical units or as the raw numbers of the code')
@@ -434,6 +439,8 @@ class Scope(QWidget):
         self.readout = QLabel()
         self.readout.setTextFormat(Qt.TextFormat.PlainText)
         self.readout.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        # Room for two lines, so that the second cursor moves nothing below.
+        self.readout.setMinimumHeight(2 * self.readout.fontMetrics().lineSpacing())
         self.readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.difference_button = self._button('Go to difference', 'Show where the selected signal differs, in time and in '
                                               'value (D)', self.fit_difference)
@@ -477,6 +484,8 @@ class Scope(QWidget):
         # The span of time that is shaded in every lane, or None.
         self.band = None
         self.line_width = self.cursor_width = DEFAULT_WIDTH
+        self.second = None
+        self._offer_tools()
         self.trace_view = TraceView(self)
         self.connections = Connections()
         for view in (self.trace_view, self.connections):
@@ -577,8 +586,12 @@ class Scope(QWidget):
         self.trace_view.setVisible(name == TRACE)
         self.connections.setVisible(name == CONNECTIONS)
         self.tools.setVisible(name != CONNECTIONS)
-        self.zoom_box.setEnabled(name == SCOPE)
+        self._offer_tools()
         self._show_trace()
+
+    def _offer_tools(self):
+        self.zoom_box.setVisible(self.zoom_box.isChecked() and self.shown_view == SCOPE)
+        self.fit_cursors_button.setVisible(self.second is not None)
 
     def show_trace(self, shown):
         """Show the way of the difference, or the curves again."""
@@ -1032,8 +1045,10 @@ class Scope(QWidget):
         lane.keys = [name for _, name, _ in keys]
         # Said once, in the first lane that has such a line.
         above = {key for other in self.lanes[:lane.axis.index] for key in other.keys}
+        # What every result has is in the help and not repeated in the picture.
+        known = above | {'compared'} | ({'expected', 'baseline'} if alone_in_lane else set())
         lane.notes = [f'<span style="color:{theme.color(role)}">{text}</span>' for role, name, text in keys
-                      if name not in above]
+                      if name not in known]
         if any(column.key == self.preview for column in lane.columns):
             # The word comes first, so that a long name cannot push it out of the lane.
             lane.notes.insert(0, f'<span style="color:{theme.color("change")};font-weight:600">preview</span>')
@@ -1297,6 +1312,10 @@ class Scope(QWidget):
     def step(self, ticks):
         self.set_cursor(self.cursor + ticks, follow=True)
 
+    def drag_cursor(self, name, time):
+        """Put cursor 'a' or 'b' at a time in ms."""
+        (self.set_cursor if name == 'a' else self.set_second)(self.run_data.tick_at(time))
+
     def cursor_near(self, time, distance):
         for name, tick in (('b', self.second), ('a', self.cursor)):
             if tick is not None and abs(self.run_data.time_ms(tick) - time) <= distance:
@@ -1309,6 +1328,7 @@ class Scope(QWidget):
             self.readout.setText('')
             return
         self._offer_changes()
+        self._offer_tools()
         for lane in self.lanes:
             self._show_values(lane)
             lane.cursors[0].setPos(run.time_ms(self.cursor))
@@ -1328,9 +1348,10 @@ class Scope(QWidget):
         if self.second is not None:
             second, difference = run.time_ms(self.second), f'B - A: {run.time_ms(self.second - self.cursor)} ms'
             texts = [f'{texts[0]}    B: {second} ms (tick {self.second})    {difference}',
-                     f'A: {first}    B: {second}    {difference}', difference]
+                     f'A: {first}    B: {second}    {difference}', f'A: {first}  B: {second}\n{difference}', difference]
         advance, width = self.readout.fontMetrics().horizontalAdvance, self.readout.width()
-        self.readout.setText(next((text for text in texts if advance(text) <= width), texts[-1]))
+        self.readout.setText(next((text for text in texts if max(map(advance, text.split('\n'))) <= width),
+                                  texts[-1]))
         self.readout.setToolTip(texts[0])
 
     def resizeEvent(self, event):

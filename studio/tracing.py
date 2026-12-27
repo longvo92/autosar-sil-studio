@@ -42,7 +42,7 @@ class Board(QWidget):
         self.scope, self.trace, self.is_flag = scope, None, None
         # [(rectangle, stage)] and [(rectangle, column)] of what is drawn.
         self.stages, self.rows = [], []
-        self._down = None
+        self._down = self._held = None
         # The name under the mouse, which a click would choose; None over the curves.
         self.pointed = None
         self.setMouseTracking(True)
@@ -140,10 +140,14 @@ class Board(QWidget):
             self._curve(painter, rectangle, column)
             painter.restore()
             self._name(painter, rectangle, column)
-        x = self.x_of(run.time_ms(self.scope.cursor))
-        if self.left <= x <= self.left + self.plot_width:
-            painter.setPen(self.pen('cursor', self.scope.cursor_width))
-            painter.drawLine(QPointF(x, HEAD - 4), QPointF(x, self.height()))
+        for tick, role in ((self.scope.cursor, 'cursor'), (self.scope.second, 'cursor_b')):
+            x = None if tick is None else self.x_of(run.time_ms(tick))
+            if x is not None and self.left <= x <= self.left + self.plot_width:
+                pen = self.pen(role, self.scope.cursor_width)
+                if role == 'cursor_b':
+                    pen.setStyle(Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawLine(QPointF(x, HEAD - 4), QPointF(x, self.height()))
 
     def _grid(self, painter, low, high, step, labels):
         """The labels of the time axis, or its lines, which the rows cover until they are drawn again."""
@@ -293,6 +297,13 @@ class Board(QWidget):
         # A line of the next stage lies on the edge.
         return next((rectangle.adjusted(0, 1, 0, -1) for rectangle, _ in self.stages if rectangle.contains(position)), None)
 
+    def cursor_at(self, position):
+        """The cursor ('a' or 'b') that a drag at a position takes hold of, or None."""
+        if self.trace is None or position.x() < self.left:
+            return None
+        low, high = self.scope.x_range
+        return self.scope.cursor_near(self.time_at(position.x()), self.scope.GRAB * (high - low) / self.plot_width)
+
     def _point(self, area):
         if area != self.pointed:
             self.pointed = area
@@ -304,16 +315,24 @@ class Board(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.trace is not None:
-            self._down = event.position(), self.scope.x_range, False
+            at = event.position()
+            # The cursor that a drag moves; None moves the shown time.
+            self._held = self.cursor_at(at)
+            self._down = at, self.scope.x_range, False
 
     def mouseMoveEvent(self, event):
         position = event.position()
         if self._down is None:
             self._point(self.target_at(position))
+            self.setCursor(Qt.CursorShape.SizeHorCursor if self.cursor_at(position) else Qt.CursorShape.ArrowCursor)
             return
         start, (low, high), moved = self._down
         if start.x() >= self.left and (moved or abs(position.x() - start.x()) > 4):
             self._down = start, (low, high), True
+            if self._held:
+                # Beyond the edge the cursor would leave the view, and with it the reach of the mouse.
+                self.scope.drag_cursor(self._held, min(max(self.time_at(position.x()), low), high))
+                return
             shift = (start.x() - position.x()) / self.plot_width * (high - low)
             self.scope.set_x_range(low + shift, high + shift)
 
@@ -324,7 +343,8 @@ class Board(QWidget):
         if moved:
             return
         if start.x() >= self.left:
-            self.scope.set_cursor(self.trace.run.tick_at(self.time_at(start.x())))
+            second = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+            self.scope.drag_cursor('b' if second else 'a', self.time_at(start.x()))
             return
         column = self.row_at(start)
         if column is not None:

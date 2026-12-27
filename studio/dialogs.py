@@ -1356,9 +1356,10 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 <h2>Signals and scope</h2>
 <p>The list shows the signals that differ first, then the others under the component that writes them, each with its
 value at the cursor. A click plots a signal in a preview lane that the next click replaces; its check box keeps it. A
-double click on one that differs goes to its first tick. <b>All</b>, <b>Different</b> and <b>In scope</b> narrow the
-list.</p>
-<p>In the <b>Scope</b> a click moves the cursor, a drag pans, the wheel zooms, and <b>Cursor B</b> measures differences.
+double click on one that differs goes to its first tick. <b>In scope</b> lists only the plotted ones, and Ctrl+1 only those
+that differ.</p>
+<p>In the <b>Scope</b> and the <b>Fault trace</b> a click moves the cursor, a drag of a cursor moves it too, another drag
+pans, the wheel zooms, and <b>Cursor B</b> (or Ctrl+click) measures differences.
 Rest the mouse on a curve to read its value. <b>Go to difference</b> zooms to where the selected signal differs, in time
 and in value. <b>Previous change</b> and <b>Next change</b> move the cursor to where the selected signal changes. In the
 menu of <b>Fit</b>, <b>Fit time</b> and <b>Fit values</b> leave the other axis alone; the menu of a lane (right click)
@@ -1380,8 +1381,8 @@ the shown time. <b>Connections</b> draws who writes the selected signal and who 
 <tr><td>Dark yellow line below</td><td>No input samples in the log</td></tr>
 <tr><td>Purple bar below</td><td>Not a number, or infinite</td></tr>
 </table>
-<p>A test case that is edited shades the time of its current step. At the lower edge of the window are
-<b>Assumptions</b> and <b>Log</b>.</p>
+<p>A test case that is edited shades the time of its current step. The buttons at the right of the verdict
+open the assumptions and the <b>Log</b> below the scope.</p>
 <h2>Shortcuts</h2>
 <table>
 <tr><td>Ctrl+K</td><td>Find a command by its name, as the box in the middle of the toolbar</td></tr>

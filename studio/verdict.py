@@ -54,7 +54,6 @@ NAME_WIDTH = 420
 class VerdictBar(QFrame):
     # The button that offers the next step was clicked.
     acted = Signal()
-    show_assumptions = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -76,7 +75,10 @@ class VerdictBar(QFrame):
         self.action_button = QPushButton()
         self.action_button.clicked.connect(self.acted.emit)
         self.assumptions_button = QPushButton()
-        self.assumptions_button.clicked.connect(self.show_assumptions.emit)
+        self.log_button = QPushButton('Log')
+        for button in (self.assumptions_button, self.log_button):
+            button.setCheckable(True)
+            button.setAutoDefault(False)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
         layout.setSpacing(12)
@@ -93,6 +95,7 @@ class VerdictBar(QFrame):
         layout.addLayout(texts, 1)
         layout.addWidget(self.action_button)
         layout.addWidget(self.assumptions_button)
+        layout.addWidget(self.log_button)
         self.state = 'NO PROJECT'
         self.show_state('NO PROJECT')
 

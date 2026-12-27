@@ -153,7 +153,6 @@ class Inspector(QWidget):
         self.back, self.forward = (self._travel_button(text, arrow, delta, tip) for text, arrow, delta, tip in (
             ('Back', 'left', -1, 'Back to what was shown before'),
             ('Forward', 'right', 1, 'Forward again')))
-        self.time = QLabel()
         self.name = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         self.name.setFont(theme.code_font(theme.HEADING + 1, strong=True))
         self.actual, self.wanted, self.before = self.cards = (
@@ -215,17 +214,15 @@ class Inspector(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
         layout.setSpacing(6)
-        top = QHBoxLayout()
-        top.addWidget(self.back)
-        top.addWidget(self.forward)
-        top.addStretch(1)
-        top.addWidget(self.time)
-        layout.addLayout(top)
         row = QHBoxLayout()
         row.addWidget(self.name, 1)
         row.addWidget(self.mark)
         layout.addLayout(row)
-        layout.addWidget(self.writer)
+        row = QHBoxLayout()
+        row.addWidget(self.writer, 1)
+        row.addWidget(self.back)
+        row.addWidget(self.forward)
+        layout.addLayout(row)
         row = QHBoxLayout()
         row.setSpacing(theme.GAP)
         for card in self.cards:
@@ -377,8 +374,6 @@ class Inspector(QWidget):
 
     def _show_head(self):
         run, tick = self.run_data, self.scope.cursor
-        self.time.setText(f'{run.time_ms(tick)} ms')
-        self.time.setToolTip(f'Tick {tick}')
         column = self.column
         for widget in (*self.cards, self.details):
             widget.setVisible(column is not None)
@@ -410,7 +405,9 @@ class Inspector(QWidget):
         self._show_wanted(column, sample)
         kinds = [kind for kind in (MISMATCH, CHANGE) if tick in run.marked_ticks(column, kind)]
         self.actual.set_tone(MARKS[kinds[0]][1] if kinds else 'text')
-        self.mark.setVisible(bool(kinds))
+        # One card beside the value says the same; two leave open from which of them it differs.
+        beside = [kind for kind, card in ((MISMATCH, self.wanted), (CHANGE, self.before)) if not card.isHidden()]
+        self.mark.setVisible(bool(kinds) and kinds != beside)
         if kinds:
             # The text comes after the style, because the label measures its room when the text changes.
             self.mark.clear()
@@ -465,10 +462,10 @@ class Inspector(QWidget):
             note = f'Not available: {self.blocked}.'
         elif name is not None:
             call = column.kind == 'call'
-            note = f'Stops where this {"call is made" if call else "value is written"}.'
-            if self._held(column):
-                note += (' There is none in this tick, so it stops at an earlier one.' if call else
-                         ' It has not changed since the tick before, so it may stop at an earlier tick.')
+            # What it does otherwise is in the tooltip of the button.
+            note = '' if not self._held(column) else \
+                'There is no call in this tick, so it stops at an earlier one.' if call else \
+                'The value has not changed since the tick before, so it may stop at an earlier tick.'
         elif column is not None and column.kind == 'logged':
             note = 'No component computes it, so there is nothing to stop at.'
         elif (column.writer if column is not None else self.target[1]) is None:
