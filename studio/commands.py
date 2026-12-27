@@ -1,14 +1,58 @@
 """Every action of the window by its name, for a person who does not know in which menu it is (Ctrl+K)."""
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QBrush, QKeySequence
-from PySide6.QtWidgets import QDialog, QHeaderView, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import (QDialog, QHeaderView, QLineEdit, QPushButton, QSizePolicy, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from studio import theme
+from studio.icons import set_icon
 
 ROWS = 16
+LIST_WIDTH = 640
 # Behind this word the tooltip of an action says why it cannot run now.
 WHY = 'Not available: '
 WORDS_ROLE, ACTION_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
+
+
+class CommandBox(QWidget):
+    """The free part of the toolbar, with a box in the middle of the window from which the list of commands opens."""
+
+    # As wide as the field of the list, which opens exactly over it.
+    MOST = LIST_WIDTH - 2 * theme.SPACE
+    # Narrower than this the box leaves the middle of the window rather than shrink further.
+    LEAST = 220
+
+    def __init__(self, tip, pressed):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(105)
+        self.button = QPushButton(self)
+        self.button.setProperty('commandbox', True)
+        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.button.setToolTip(tip)
+        self.button.setAccessibleName('Commands')
+        set_icon(self.button, 'search')
+        self.button.clicked.connect(lambda: pressed())
+
+    def place(self):
+        """Put the box in the middle of the window, as far as the buttons beside it leave room."""
+        room, middle = self.width(), self.mapFrom(self.window(), self.window().rect().center()).x()
+        width = 2 * min(middle, room - middle)
+        if width < self.LEAST:
+            width = min(self.LEAST, room)
+        width = min(width, self.MOST)
+        left = min(max(middle - width // 2, 0), room - width)
+        height = self.button.sizeHint().height()
+        self.button.setText('Find a command   Ctrl+K' if width >= self.LEAST else 'Commands')
+        self.button.setGeometry(left, (self.height() - height) // 2, width, height)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.place()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.place()
 
 
 class Commands(QDialog):
@@ -71,7 +115,19 @@ class Commands(QDialog):
         self.field.installEventFilter(self)
         self.list.itemClicked.connect(lambda item, _: self.run(item))
         self.filter()
-        self.resize(640, 72 + ROWS * max(self.list.sizeHintForRow(0), 18))
+        self.resize(LIST_WIDTH, 72 + ROWS * max(self.list.sizeHintForRow(0), 18))
+
+    def open_over(self, box):
+        """Show the list with its field where the box is, inside the screen."""
+        self.layout().activate()
+        corner = box.mapToGlobal(box.rect().topLeft())
+        x = corner.x() + (box.width() - self.width()) // 2
+        y = corner.y() + (box.height() - self.field.height()) // 2 - self.field.y()
+        area = box.screen().availableGeometry()
+        self.setGeometry(max(min(x, area.right() + 1 - self.width()), area.left()),
+                         max(min(y, area.bottom() + 1 - self.height()), area.top()), self.width(), self.height())
+        self.show()
+        self.field.setFocus()
 
     def _items(self):
         """The lines of the commands, without the titles between them."""

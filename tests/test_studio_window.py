@@ -1478,6 +1478,54 @@ class TestScreens(WindowCase):
         self.assertIsNotNone(dialog.list.currentItem())
         dialog.close()
 
+    def test_the_commands_open_from_a_box_in_the_middle_of_the_window(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QToolBar
+
+        window = self.window()
+        box, bar = window.command_box, window.findChild(QToolBar, 'toolbar')
+        project = write_project(self.root / 'a_project_with_a_long_name')
+
+        def middle(widget):
+            return widget.mapToGlobal(QPoint(widget.width() // 2, 0)).x()
+
+        for opened in (False, True):
+            if opened:
+                window.open_project(project)
+            for width in (1920, 1440, 1280):
+                with self.subTest(width=width, opened=opened):
+                    window.resize(width, 800)
+                    settle()
+                    self.assertAlmostEqual(middle(box.button), middle(window), delta=2)
+                    self.assertGreaterEqual(box.button.width(), box.LEAST)
+        # In a narrow window it gives way, and no button of the toolbar is lost.
+        window.resize(1000, 800)
+        settle()
+        self.assertTrue(box.rect().contains(box.button.geometry()))
+        self.assertTrue(bar.rect().contains(window.run_button.geometry()))
+
+        window.resize(1440, 800)
+        settle()
+        shown = []
+        with patch.object(window, 'show_commands', lambda: shown.append(True)):
+            QTest.mouseClick(box.button, Qt.MouseButton.LeftButton)
+        self.assertEqual(shown, [True])
+        # The field of the list takes the place of the box.
+        window.move(0, 0)
+        window.resize(1440, 800)
+        settle()
+        dialog = window.show_commands()
+        settle()
+        field, button = (widget.mapToGlobal(widget.rect().center()) for widget in (dialog.field, box.button))
+        area = box.screen().availableGeometry()
+        if area.width() >= 1440:
+            self.assertAlmostEqual(field.x(), button.x(), delta=2)
+        self.assertAlmostEqual(field.y(), button.y(), delta=2)
+        self.assertGreaterEqual(dialog.geometry().left(), area.left())
+        self.assertLessEqual(dialog.geometry().right(), area.right())
+        dialog.close()
+
     def test_commands_stand_in_groups_and_say_why_one_cannot_run(self):
         window = self.window()
         dialog = window.show_commands()

@@ -1384,7 +1384,7 @@ the shown time. <b>Connections</b> draws who writes the selected signal and who 
 <b>Assumptions</b> and <b>Log</b>.</p>
 <h2>Shortcuts</h2>
 <table>
-<tr><td>Ctrl+K</td><td>Find a command by its name</td></tr>
+<tr><td>Ctrl+K</td><td>Find a command by its name, as the box in the middle of the toolbar</td></tr>
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
 <tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFile
 
 from studio import APP_NAME, theme
 from studio.app import apply_style, system_theme
-from studio.commands import Commands
+from studio.commands import CommandBox, Commands
 from studio.icons import renew_icons, set_icon
 from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
@@ -312,12 +312,10 @@ class MainWindow(QMainWindow):
         self.scenario_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.scenario_label.setObjectName('toolbarScenario')
         bar.addWidget(self.scenario_label)
-        space = QWidget()
-        space.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.command_box = CommandBox(self.act_commands.toolTip(), self.act_commands.trigger)
         # The style gives a toolbar the same margin on all sides; this one needs room above and below alone.
-        space.setFixedHeight(BAR_HEIGHT)
-        bar.addWidget(space)
-        bar.addAction(self.act_commands)
+        self.command_box.setFixedHeight(BAR_HEIGHT)
+        bar.addWidget(self.command_box)
         self.compare_button, self.compare_menu = self._menu_button('Compare with: nothing', 'compare', '')
         self.compare_menu.aboutToShow.connect(self._fill_compare_menu)
         bar.addWidget(self.compare_button)
@@ -2175,10 +2173,7 @@ class MainWindow(QMainWindow):
     def show_commands(self):
         dialog = Commands(self.command_groups(), self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        corner = self.mapToGlobal(self.rect().topLeft())
-        dialog.move(corner.x() + (self.width() - dialog.width()) // 2, corner.y() + 90)
-        dialog.show()
-        dialog.field.setFocus()
+        dialog.open_over(self.command_box.button)
         return dialog
 
     def show_help(self):

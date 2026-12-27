@@ -175,6 +175,8 @@ QToolButton::menu-button {{ border: 0; border-left: 1px solid {c['line']}; width
 QToolButton::menu-arrow {{ image: url("{image('down', 'soft')}"); width: 12px; height: 12px; }}
 QToolButton[popupMode="1"] {{ padding-right: 24px; }}
 QToolButton::menu-indicator {{ image: none; }}
+QPushButton[commandbox="true"] {{ background: {c['field']}; color: {c['soft']}; border-color: {c['frame']}; }}
+QPushButton[commandbox="true"]:hover {{ color: {c['text']}; border-color: {c['soft']}; }}
 QPushButton[primary="true"], QToolButton[primary="true"], QPushButton:default {{ background: {c['accent']};
     color: {c['accent_text']}; font-weight: 600; }}
 QPushButton[primary="true"]:hover, QToolButton[primary="true"]:hover, QPushButton:default:hover {{
