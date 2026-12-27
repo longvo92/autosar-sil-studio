@@ -4,6 +4,7 @@ What it shows is what Debug here stops at. It names the writing component only: 
 runnable wrote a value. The values of a tick are those at its end; where the schedule shows that a component read a
 signal before it was written, a note says so.
 """
+import numpy as np
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout,
                                QWidget)
@@ -266,8 +267,13 @@ class Inspector(QWidget):
         return button
 
     def _difference_ticks(self, column):
-        run = self.run_data
-        return sorted({int(tick) for kind in (MISMATCH, CHANGE) for tick in run.marked_ticks(column, kind)})
+        """Every differing tick of a column, sorted; kept, because each move of the cursor asks."""
+        found = self._differing.get(column.index)
+        if found is None:
+            run = self.run_data
+            found = self._differing[column.index] = np.union1d(run.marked_ticks(column, MISMATCH),
+                                                               run.marked_ticks(column, CHANGE))
+        return found
 
     def go_to_difference(self, way):
         """Move the cursor to the differing tick of the shown signal before (-1) or after (1) it."""
@@ -275,20 +281,21 @@ class Inspector(QWidget):
         if column is None:
             return
         cursor = self.scope.cursor
-        found = [tick for tick in self._difference_ticks(column) if (tick - cursor) * way > 0]
-        if found:
-            self.scope.set_cursor(min(found) if way > 0 else max(found), follow=True)
+        ticks = self._difference_ticks(column)
+        position = int(np.searchsorted(ticks, cursor, side='right' if way > 0 else 'left')) - (way < 0)
+        if 0 <= position < len(ticks):
+            self.scope.set_cursor(int(ticks[position]), follow=True)
 
     def _show_differences(self, column):
         ticks = self._difference_ticks(column) if column is not None else []
-        self.differs.setVisible(bool(ticks))
-        if not ticks:
+        self.differs.setVisible(len(ticks) > 0)
+        if not len(ticks):
             return
         count = f'{len(ticks)} tick{"" if len(ticks) == 1 else "s"}'
-        self.difference.setText(f'Differs from {self.run_data.time_ms(ticks[0])} ms  \u00b7  {count}')
+        self.difference.setText(f'Differs from {self.run_data.time_ms(int(ticks[0]))} ms  \u00b7  {count}')
         theme.set_tone(self.difference, 'bad' if self.run_data.marks(column)[0] == MISMATCH else 'change')
-        self.earlier.setEnabled(ticks[0] < self.scope.cursor)
-        self.later.setEnabled(ticks[-1] > self.scope.cursor)
+        self.earlier.setEnabled(bool(ticks[0] < self.scope.cursor))
+        self.later.setEnabled(bool(ticks[-1] > self.scope.cursor))
 
     def _travel_button(self, text, arrow, delta, tip):
         button = QToolButton()
@@ -309,7 +316,7 @@ class Inspector(QWidget):
         self.refresh()
 
     def set_run(self, run):
-        self.run_data = run
+        self.run_data, self._differing = run, {}
         self.target, self.history, self.position = None, [], -1
         self._structure, self._rows, self._had_second = None, [], False
         self.values.clear()

@@ -18,6 +18,7 @@ from studio.commands import CommandBox, Commands
 from studio.icons import renew_icons, set_icon
 from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
+from studio.overview import compared_with
 from studio.panels import AssumptionsPanel, OutputPanel
 from studio.runner import EngineProcess
 from studio.scope import (CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, OVERVIEW, SCOPE, SYSTEM_SHARE, WIDTHS,
@@ -692,9 +693,10 @@ class MainWindow(QMainWindow):
         overview = self.scope.overview
         if not overview.isVisible() or self.run_data is None:
             return
-        context = self.run_context or {}
-        files = ('Changed since the run: ' + ', '.join(self.outdated)) if self.outdated else 'Unchanged since the run'
-        facts = {'Compared with': self._comparison_text() if context else '', 'Files': files}
+        changed = [path.name for path in self.watch.changed()] if self.watch else []
+        files = f'Changed since the run: {", ".join(changed)}' if changed else 'Unchanged since the run'
+        folder = (self.run_context or {}).get('baseline')
+        facts = {'Compared with': compared_with(self.run_data, folder and self._folder_name(folder)), 'Files': files}
         if self.suite.folder is not None:
             facts['Test folder'] = self.suite.panel.summary.full or str(self.suite.folder.name)
         overview.show_result(self.run_data, self.verdict.state, facts)
@@ -1026,10 +1028,11 @@ class MainWindow(QMainWindow):
         self.settings.remove('studio/system_split')
         if self.project is not None:
             self.settings.remove(self._key('result_layout_3'))
-        self._layout = None
+        # Also the one that a test case would bring back when it is closed.
+        self._layout, self._bench_layout = None, None
         self._keep_hidden(set())
         self._restore_split()
-        if self._result_shown and not self.editing:
+        if self._result_shown:
             left, right = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
             for dock, area in ((self.suite_dock, left), (self.signal_dock, left), (self.inspector_dock, right)):
                 dock.setFloating(False)
@@ -1037,8 +1040,9 @@ class MainWindow(QMainWindow):
                 dock.show()
             self.splitDockWidget(self.suite_dock, self.signal_dock, Qt.Orientation.Vertical)
             self._show_panels()
-            self.layout().activate()
-            self._size_docks()
+            if not self.editing:
+                self.layout().activate()
+                self._size_docks()
         self.settings.sync()
 
     def resizeEvent(self, event):
@@ -1215,7 +1219,8 @@ class MainWindow(QMainWindow):
         self.run_button.style().polish(self.run_button)
 
     def _show_status(self):
-        state = 'Running' if self.engine.running else 'Ready' if self.verdict.state in ('NO PROJECT', 'NOT RUN') \
+        state = 'Running' if self.engine.running else \
+            'Cannot run here' if self.project is not None and legacy(self.data) else 'Ready' if self.verdict.state in ('NO PROJECT', 'NOT RUN') \
             else self.verdict.state
         self.status.show_status(state, self.run_data, self.scope.cursor)
         self._show_overview()
@@ -1244,7 +1249,7 @@ class MainWindow(QMainWindow):
         self._available(self.act_suite_run, no_suite or unsupported)
         bad = len(self.suite.not_good())
         self.act_suite_bad.setText(f'Run not good ({bad})' if bad else 'Run not good')
-        self._available(self.act_suite_bad, no_suite or (None if bad else 'all tests are good'))
+        self._available(self.act_suite_bad, no_suite or unsupported or (None if bad else 'all tests are good'))
         self._available(self.act_suite_next, no_suite or (
             None if any(test.result and not test.good for test in self.suite.tests.values()) else 'nothing to look at'))
         self._available(self.act_suite_close, no_suite)
@@ -1306,7 +1311,8 @@ class MainWindow(QMainWindow):
         baseline = Path(self.baseline_folder, below) if self.comparing and not save_baseline else None
         arguments = run_arguments(self.project, scenario, result, self.run_settings, baseline=baseline,
                                   save_baseline=save_baseline and Path(save_baseline, below))
-        pending = {'scenario': scenario, 'result': result, 'settings': self.settings_key()}
+        pending = {'scenario': scenario, 'result': result, 'settings': self.settings_key(),
+                   'baseline': baseline and str(baseline)}
         if save_baseline:
             pending['save'], pending['save_folder'] = self._baseline_file(save_baseline, scenario), Path(save_baseline)
         self.start_engine(arguments, pending)

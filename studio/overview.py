@@ -19,6 +19,25 @@ FACTS = ('Scenario', 'Run at', 'Compared with', 'Files', 'Components', 'Signals'
 DASH = '\u2014'
 
 
+def compared_with(run, folder=None):
+    """What the shown result itself was judged by, whatever is chosen for the next run."""
+    parts = ['expected values'] if run.judged_columns() else []
+    if run.baseline_info:
+        parts.append(f'baseline {run.baseline_info["name"]}' + (f' in {folder}' if folder else ''))
+    return ' and '.join(parts) or 'nothing'
+
+
+def summary(run, count):
+    """The line above the differences. An empty list alone would read as a success."""
+    if count:
+        return f'{count} signal{" differs" if count == 1 else "s differ"}; choose one to see it'
+    if run is not None and run.verdict in ('PASS', 'UNCHANGED'):
+        return 'No signal differs from what it was compared with'
+    if run is None or run.verdict == 'NOT CHECKED':
+        return 'Nothing was compared'
+    return 'No differing tick is recorded; the verdict bar says why'
+
+
 def local_time(text):
     """The time of a result file as the user's clock shows it."""
     try:
@@ -88,9 +107,7 @@ class Overview(QScrollArea):
                      'Assumptions': str(len(run.assumptions)), **facts}
         for name, label in self.facts.items():
             label.setText(facts.get(name) or DASH)
-        self.heading.setText(f'{len(self._rows)} signal{"" if len(self._rows) == 1 else "s"} differ'
-                             f'{"s" if len(self._rows) == 1 else ""}; choose one to see it' if self._rows
-                             else 'No signal differs from what it was compared with')
+        self.heading.setText(summary(run, len(self._rows)))
         self.differences.setVisible(bool(self._rows))
         self.differences.setRowCount(len(self._rows))
         for row, (key, kind, tick) in enumerate(self._rows):

@@ -18,7 +18,7 @@ from sil_suite import GOOD, ORDER, RESULTS_FILE, find_tests
 from studio import theme
 from studio.icons import icon, set_icon
 from studio.model import CHANGE, Run, column_key
-from studio.session import (InputWatch, baseline_file, project_folder, replace_file, suite_arguments)
+from studio.session import (InputWatch, baseline_file, legacy, project_folder, replace_file, suite_arguments)
 from studio.verdict import STYLES, ElidedLabel
 
 
@@ -489,7 +489,7 @@ class SuiteController(QObject):
     def run(self, names=None):
         """Run these tests, or all of them for None; return whether the run started."""
         window = self.window
-        if window.engine.running or self.folder is None or not window._close_editor():
+        if window.engine.running or self.folder is None or legacy(window.data) or not window._close_editor():
             return False
         self.rescan()
         if names is None or len(names) >= len(self.tests) or sum(map(len, names)) + 9 * len(names) > NAMES_LIMIT:

@@ -3,7 +3,7 @@ import unittest
 
 # The module, not its classes: a class in this namespace would run its tests a second time.
 import test_studio_window as base
-from test_studio_window import HAVE_QT, settle, write_project
+from test_studio_window import HAVE_QT, settle, wait_until, write_project
 
 
 @unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
@@ -272,6 +272,85 @@ class TestCurves(base.WindowCase):
         window.act_next.trigger()
         settle()
         self.assertEqual((window.scope.shown_view, window.scope.cursor), ('connections', 25))
+
+
+@unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
+class TestWhatIsClaimed(base.WindowCase):
+    """Findings of the review of the redesign."""
+
+    def opened(self, name, scenario):
+        window = self.window()
+        window.open_project(write_project(self.root / name))
+        self.run_scenario(window, scenario)
+        window.scope.view_buttons['overview'].click()
+        settle()
+        return window, window.scope.overview
+
+    def test_a_run_without_comparison_does_not_claim_that_nothing_differs(self):
+        window, overview = self.opened('unchecked', 'open.csv')
+        self.assert_state(window, 'NOT CHECKED')
+        self.assertEqual(overview.heading.text(), 'Nothing was compared')
+        self.assertEqual(overview.facts['Compared with'].text(), 'nothing')
+
+    def test_the_overview_names_what_the_shown_result_was_judged_by(self):
+        window, overview = self.opened('judged', 'wrong.csv')
+        self.assertEqual(overview.facts['Compared with'].text(), 'expected values')
+        # Another selected scenario is not a changed file.
+        window.choose_scenario(window.project.parent / 'good.csv')
+        window.scenario_chosen()
+        settle()
+        self.assertEqual(overview.facts['Files'].text(), 'Unchanged since the run')
+
+    def test_a_baseline_stays_named_after_comparing_is_switched_off(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'kept'))
+        folder = window.project.parent / 'baselines'
+        self.run_scenario(window, 'open.csv', save_baseline=folder)
+        window.compare_with(folder)
+        wait_until(lambda: not window.engine.running)
+        self.assert_state(window, 'UNCHANGED')
+        window.compare_with(None)
+        wait_until(lambda: not window.engine.running)
+        window.scope.view_buttons['overview'].click()
+        settle()
+        # Comparing with nothing is the choice for the next run; the shown result still comes from the baseline.
+        self.assert_state(window, 'UNCHANGED')
+        self.assertIn('baseline open', window.scope.overview.facts['Compared with'].text())
+
+    def test_no_run_of_a_folder_starts_for_a_legacy_project(self):
+        window = self.window()
+        window.open_project(base.ROOT / 'examples' / 'demo' / 'project.json')
+        window.suite.open(window.project.parent)
+        window.enable()
+        self.assertFalse(window.act_suite_run.isEnabled() or window.act_suite_bad.isEnabled())
+        self.assertFalse(window.suite.run(window.suite.not_good()))
+        self.assertEqual(window.status.state.text(), 'Cannot run here')
+
+    def test_signals_of_one_lane_never_share_a_color(self):
+        from unittest.mock import patch
+
+        from studio import theme
+
+        window, _ = self.opened('colors', 'wrong.csv')
+        scope = window.scope
+        keys = [column.key for column in window.run_data.columns][:3]
+        with patch.object(theme, 'LANES', 2):
+            scope._rebuild([[window.run_data.by_key[key] for key in keys[:2]]])
+        self.assertEqual(len(set(scope.lanes[0].colors.values())), 2)
+
+    def test_the_zoom_stays_while_the_result_is_looked_at(self):
+        window, _ = self.opened('zoomed', 'wrong.csv')
+        window.scope.view_buttons['connections'].click()
+        window.follow('signal:Out_Value')
+        window.connections.zoom(2)
+        window.follow('signal:Out_Twice')
+        self.assertAlmostEqual(window.connections.view.transform().m11(), 2.0)
+
+    def test_reset_layout_holds_while_a_test_case_is_edited(self):
+        window, _ = self.opened('editing', 'wrong.csv')
+        window._bench_layout = window.saveState()
+        window.reset_layout()
+        self.assertIsNone(window._bench_layout)
 
 
 if __name__ == '__main__':

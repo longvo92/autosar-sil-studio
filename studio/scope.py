@@ -1003,7 +1003,11 @@ class Scope(QWidget):
             alone_in_lane = len(lane.columns) == 1
             # The color of a signal is that of its place in the run, so that it keeps it in every lane and after every
             # rearrangement. Red and orange are not among these colors; they stand for differences alone.
-            role_of = theme.lane_color(run.columns.index(column))
+            # Two signals of one lane whose places are a whole round of colors apart still differ.
+            index, taken = run.columns.index(column), set(lane.colors.values())
+            while theme.lane_color(index) in taken and len(taken) < theme.LANES:
+                index += 1
+            role_of = theme.lane_color(index)
             lane.colors[column.key] = role_of
             column_color = theme.qcolor(role_of)
 

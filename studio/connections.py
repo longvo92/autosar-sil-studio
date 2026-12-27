@@ -215,6 +215,8 @@ class Connections(QWidget):
     def set_run(self, run):
         self.run_data = run
         self.current = None
+        # The zoom is kept while the same result is looked at.
+        self.view.resetTransform()
         self.set_travel(False, False)
         self._draw()
 
@@ -324,7 +326,6 @@ class Connections(QWidget):
 
     def _draw(self):
         self.scene.clear()
-        self.view.resetTransform()
         self.boxes, self.links, self.texts = {}, {}, []
         # Component -> the columns that it writes and that are drawn, whose difference marks its box.
         self.written, self.delta = {}, None
