@@ -229,6 +229,19 @@ class Inspector(QWidget):
             row.addWidget(card, 1)
         layout.addLayout(row)
         layout.addWidget(self.details)
+        # Where the value differs over the whole run, apart from the values at the cursor.
+        self.differs = QWidget()
+        row = QHBoxLayout(self.differs)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.difference = QLabel()
+        self.difference.setWordWrap(True)
+        self.earlier, self.later = (self._step_button(arrow, way, tip) for arrow, way, tip in (
+            ('left', -1, 'Go to the difference of this signal before the cursor'),
+            ('right', 1, 'Go to the difference of this signal after the cursor')))
+        row.addWidget(self.difference, 1)
+        row.addWidget(self.earlier)
+        row.addWidget(self.later)
+        layout.addWidget(self.differs)
         row = QHBoxLayout()
         row.setSpacing(theme.SPACE)
         row.addWidget(self.debug_button)
@@ -243,6 +256,39 @@ class Inspector(QWidget):
         self.layout_parts = layout
         # Room for an open section. Without a fixed number a table that is just being filled makes the window higher.
         self.setMinimumHeight(LEAST_HEIGHT)
+
+    def _step_button(self, arrow, way, tip):
+        button = set_icon(QToolButton(), arrow, 'text')
+        button.setAutoRaise(True)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        button.clicked.connect(lambda: self.go_to_difference(way))
+        return button
+
+    def _difference_ticks(self, column):
+        run = self.run_data
+        return sorted({int(tick) for kind in (MISMATCH, CHANGE) for tick in run.marked_ticks(column, kind)})
+
+    def go_to_difference(self, way):
+        """Move the cursor to the differing tick of the shown signal before (-1) or after (1) it."""
+        column = self.column
+        if column is None:
+            return
+        cursor = self.scope.cursor
+        found = [tick for tick in self._difference_ticks(column) if (tick - cursor) * way > 0]
+        if found:
+            self.scope.set_cursor(min(found) if way > 0 else max(found), follow=True)
+
+    def _show_differences(self, column):
+        ticks = self._difference_ticks(column) if column is not None else []
+        self.differs.setVisible(bool(ticks))
+        if not ticks:
+            return
+        count = f'{len(ticks)} tick{"" if len(ticks) == 1 else "s"}'
+        self.difference.setText(f'Differs from {self.run_data.time_ms(ticks[0])} ms  \u00b7  {count}')
+        theme.set_tone(self.difference, 'bad' if self.run_data.marks(column)[0] == MISMATCH else 'change')
+        self.earlier.setEnabled(ticks[0] < self.scope.cursor)
+        self.later.setEnabled(ticks[-1] > self.scope.cursor)
 
     def _travel_button(self, text, arrow, delta, tip):
         button = QToolButton()
@@ -377,6 +423,7 @@ class Inspector(QWidget):
         column = self.column
         for widget in (*self.cards, self.details):
             widget.setVisible(column is not None)
+        self._show_differences(column)
         if column is None:
             self.mark.hide()
             if self.target is None:

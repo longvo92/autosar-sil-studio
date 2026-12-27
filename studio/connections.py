@@ -7,11 +7,15 @@ from PySide6.QtWidgets import (QGraphicsPathItem, QGraphicsRectItem, QGraphicsSc
 
 from studio import theme
 from studio.icons import set_icon
-from studio.model import CHANGE, IRVS, MISMATCH, UNREAD
-from studio.values import enum_text
+from studio.model import CHANGE, IRVS, MISMATCH, UNREAD, column_key, number_text
+from studio.values import converted, enum_text
 
 
 ROW, HEADER, FOOT = 26, 34, 6
+# The radius of the corners of a line.
+CORNER = 8
+# How far the zoom goes, and what one step of it does.
+LEAST_SCALE, MOST_SCALE, SCALE_STEP = 0.25, 3.0, 1.25
 # The space that a line takes between a neighbor and the center.
 # The widest space for the links; a narrow view has less of it.
 GAP = 64
@@ -25,7 +29,7 @@ class Box(QGraphicsRectItem):
 
     def __init__(self, rect, title, subtitle, click, selected=False):
         super().__init__(rect)
-        self.click = click
+        self.click, self.selected = click, selected
         self.setPen(QPen(theme.qcolor('box_mark' if selected else 'line'), 2 if selected else 1))
         self.setBrush(QBrush(theme.qcolor('box_center' if selected else 'box')))
         if click:
@@ -42,6 +46,11 @@ class Box(QGraphicsRectItem):
             label.setPos(rect.left() + 12, rect.top() + offset)
         self.setToolTip(title + (f'\nClick to make {title} the center' if click else ''))
 
+    def show_state(self, tone):
+        """tone is that of a difference in a signal that this component writes, or None."""
+        self.setPen(QPen(theme.qcolor(tone or ('box_mark' if self.selected else 'line')),
+                         2 if tone or self.selected else 1))
+
     def paint(self, painter, *_):
         painter.setPen(self.pen())
         painter.setBrush(self.brush())
@@ -55,22 +64,44 @@ class Box(QGraphicsRectItem):
             event.ignore()
 
 
+def route(start, end):
+    """A line from left to right that only goes across and down, with round corners; it turns half way."""
+    path = QPainterPath(start)
+    middle = (start.x() + end.x()) / 2
+    down = end.y() - start.y()
+    bend = min(CORNER, abs(down) / 2, abs(end.x() - start.x()) / 2)
+    if bend >= 1:
+        way = bend if down > 0 else -bend
+        path.lineTo(middle - bend, start.y())
+        path.quadTo(middle, start.y(), middle, start.y() + way)
+        path.lineTo(middle, end.y() - way)
+        path.quadTo(middle, end.y(), middle + bend, end.y())
+    path.lineTo(end)
+    return path
+
+
 class Link(QGraphicsPathItem):
     """The line of one signal; a click on it or on its text adds the signal to the scope."""
 
     def __init__(self, start, end, click, selected):
-        path = QPainterPath(start)
-        middle = QPointF((end.x() - start.x()) / 2, 0)
-        path.cubicTo(start + middle, end - middle, end)
-        super().__init__(path)
+        super().__init__(route(start, end))
+        # Points where the signal arrives, so that its direction is seen.
+        self.head = QGraphicsPathItem(self)
+        arrow = QPainterPath(end)
+        arrow.lineTo(end + QPointF(-7, -4))
+        arrow.lineTo(end + QPointF(-7, 4))
+        arrow.closeSubpath()
+        self.head.setPath(arrow)
+        self.head.setPen(QPen(Qt.PenStyle.NoPen))
         self.click, self.selected = click, selected
         self.show_state(None)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def show_state(self, tone):
         """tone is that of a difference at the shown time, or None."""
-        self.setPen(QPen(theme.qcolor(tone or ('accent' if self.selected else 'box_line')),
-                         3 if tone else 2.4 if self.selected else 1.3))
+        color = theme.qcolor(tone or ('accent' if self.selected else 'box_line'))
+        self.setPen(QPen(color, 3 if tone else 2.4 if self.selected else 1.3))
+        self.head.setBrush(QBrush(color))
 
     def shape(self):
         stroker = QPainterPathStroker()
@@ -164,6 +195,16 @@ class Connections(QWidget):
         bar.addWidget(self.back)
         bar.addWidget(self.forward)
         bar.addWidget(self.title, 1)
+        for text, tip, slot in (('\u2212', 'Zoom out', lambda: self.zoom(1 / SCALE_STEP)),
+                                ('+', 'Zoom in', lambda: self.zoom(SCALE_STEP)),
+                                ('Fit', 'Show the whole drawing', self.fit)):
+            button = QToolButton()
+            button.setText(text)
+            button.setToolTip(tip)
+            button.setAccessibleName(tip)
+            button.setAutoRaise(True)
+            button.clicked.connect(lambda _=False, chosen=slot: chosen())
+            bar.addWidget(button)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, theme.GAP)
         layout.setSpacing(theme.TIGHT)
@@ -247,6 +288,24 @@ class Connections(QWidget):
 
     # -- drawing ----------------------------------------------------------------------
 
+    def zoom(self, factor):
+        scale = self.view.transform().m11()
+        wanted = min(max(scale * factor, LEAST_SCALE), MOST_SCALE)
+        self.view.scale(wanted / scale, wanted / scale)
+
+    def fit(self):
+        """The whole drawing; a small one is not blown up."""
+        self.view.resetTransform()
+        area = self.scene.sceneRect()
+        if area.width() > self.view.viewport().width() or area.height() > self.view.viewport().height():
+            self.view.fitInView(area, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def hidden_neighbors(self, instance, shown):
+        """How many other components are connected to one and are not in the drawing."""
+        run = self.run_data
+        connected = {*run.feeders(instance), *run.consumers(instance)} & set(run.composition['components'])
+        return len(connected - shown - {instance})
+
     def neighborhood(self):
         """Return (center title, subtitle, {source title: columns}, {reader title: columns}, selected signal)."""
         run = self.run_data
@@ -265,7 +324,10 @@ class Connections(QWidget):
 
     def _draw(self):
         self.scene.clear()
+        self.view.resetTransform()
         self.boxes, self.links, self.texts = {}, {}, []
+        # Component -> the columns that it writes and that are drawn, whose difference marks its box.
+        self.written, self.delta = {}, None
         self.center_title = ''
         if self.run_data is None or self.current is None:
             self.title.setText('Select a signal to see who writes and who reads it.')
@@ -296,6 +358,15 @@ class Connections(QWidget):
         center = QRectF(-center_width / 2, (height - CENTER_HEIGHT) / 2, center_width, CENTER_HEIGHT)
         self.boxes[title] = Box(center, title, subtitle, None, selected=True)
         self.scene.addItem(self.boxes[title])
+        self.delta = QGraphicsSimpleTextItem()
+        self.delta.setFont(theme.code_font(strong=True))
+        self.delta.setPos(center.left() + 12, center.bottom() + 4)
+        self.scene.addItem(self.delta)
+        shown = {title, *left, *right}
+        if left:
+            self._port(QPointF(center.left(), center.center().y()))
+        if right:
+            self._port(QPointF(center.right(), center.center().y()))
         for groups, side in ((left, -1), (right, 1)):
             top = 0
             inner = side * (center_width / 2 + gap)
@@ -303,7 +374,11 @@ class Connections(QWidget):
             # The box that holds the selected signal comes first.
             for source, columns in sorted(groups.items(), key=lambda item: all(c.signal != selected for c in item[1])):
                 box_height = HEADER + len(columns) * ROW + FOOT
-                self._neighbor(source, side, QRectF(x, top, side_width, box_height))
+                box = self._neighbor(source, side, QRectF(x, top, side_width, box_height))
+                if source in self.run_data.composition['components']:
+                    self._more(box, self.hidden_neighbors(source, shown))
+                if side < 0:
+                    self.written[box] = columns
                 for row, column in enumerate(columns):
                     y = top + HEADER + row * ROW + ROW / 2
                     middle = center.center().y()
@@ -311,6 +386,9 @@ class Connections(QWidget):
                     end = QPointF(-center_width / 2, middle) if side < 0 else QPointF(inner, y)
                     self._link(column, start, end, QRectF(x + 12, y - 9, side_width - 24, 18),
                                column.signal == selected)
+                    self._port(QPointF(inner, y))
+                    if side > 0:
+                        self.written.setdefault(self.boxes[title], []).append(column)
                 top += box_height + BOX_SPACE
         self.refresh(self.tick, self.physical)
         self.scene.setSceneRect(self.scene.itemsBoundingRect().adjusted(-4, -4, 4, 4))
@@ -344,6 +422,22 @@ class Connections(QWidget):
         key = title if title not in self.boxes else f'{title} (reader)'
         self.boxes[key] = Box(rect, title, '', click)
         self.scene.addItem(self.boxes[key])
+        return self.boxes[key]
+
+    def _port(self, place):
+        port = self.scene.addEllipse(place.x() - 3, place.y() - 3, 6, 6, QPen(theme.qcolor('box_line')),
+                                     QBrush(theme.qcolor('base')))
+        port.setZValue(1)
+
+    def _more(self, box, count):
+        """Said in the title row of a neighbor; a click on the box shows them."""
+        if not count:
+            return
+        label = QGraphicsSimpleTextItem(f'+{count} more', box)
+        label.setBrush(QBrush(theme.qcolor('soft')))
+        rect = box.rect()
+        label.setPos(rect.right() - label.boundingRect().width() - 10, rect.top() + 9)
+        box.setToolTip(f'{box.toolTip()}\n{count} more connected component{"" if count == 1 else "s"}')
 
     def _link(self, column, start, end, place, selected):
         click = lambda key=column.key: self._click_signal(key)  # noqa: E731
@@ -368,9 +462,37 @@ class Connections(QWidget):
             shown = 'no value' if value is None else enum_text(column, value)
             if column.unit and physical and value is not None:
                 shown += f' {column.unit}'
-            tone = 'bad' if tick in run.marked_ticks(column, MISMATCH) else \
-                'change' if tick in run.marked_ticks(column, CHANGE) else None
+            tone = self._tone(column, tick)
             text.show(column.label, shown, place)
             for item in (text, link):
                 item.show_state(tone)
-            text.setToolTip(f'{column.name} = {shown}\nClick to add it to the scope')
+            text.setToolTip(f'{column.name} = {shown}\nClick to add it to the scope, double click to open it there')
+        self._mark_boxes(min(tick, run.ticks - 1) if self.texts else min(self.tick, run.ticks - 1))
+
+    def _tone(self, column, tick):
+        run = self.run_data
+        return 'bad' if tick in run.marked_ticks(column, MISMATCH) else \
+            'change' if tick in run.marked_ticks(column, CHANGE) else None
+
+    def _mark_boxes(self, tick):
+        """A component whose drawn output differs at this tick has a border of that color, and the selected signal says
+        by how much."""
+        for box, columns in self.written.items():
+            tones = [self._tone(column, tick) for column in columns]
+            box.show_state('bad' if 'bad' in tones else 'change' if 'change' in tones else None)
+        if self.delta is None:
+            return
+        kind, name = self.current
+        column = self.run_data.by_key.get(column_key('signal', name)) if kind == 'signal' else None
+        tone = column and self._tone(column, tick)
+        text = ''
+        if tone:
+            sample = self.run_data.sample(column, tick)
+            other = sample.expected if tone == 'bad' else sample.baseline
+            value = sample.physical if self.physical else sample.raw
+            other = converted(column, other, self.physical)
+            if value is not None and other is not None and not column.enum:
+                unit = f' {column.unit}' if column.unit and self.physical else ''
+                text = f'\u0394 {"+" if value > other else ""}{number_text(value - other, 6)}{unit}'
+        self.delta.setText(text)
+        self.delta.setBrush(QBrush(theme.qcolor(tone or 'soft')))

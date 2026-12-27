@@ -184,5 +184,59 @@ class TestOverviewAndExplorer(base.WindowCase):
         self.assertFalse(window.run())  # run() itself has to refuse as well
 
 
+
+
+@unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
+class TestCards(base.WindowCase):
+    def result(self, name, scenario='wrong.csv'):
+        window = self.window()
+        window.open_project(write_project(self.root / name))
+        self.run_scenario(window, scenario)
+        return window
+
+    def test_the_writer_of_a_wrong_value_is_marked_at_that_tick_only(self):
+        from studio import theme
+
+        window = self.result('marked')
+        window.follow('signal:Out_Value')
+        view = window.connections
+        window.scope.set_cursor(25)
+        box = view.boxes['ctrl']
+        self.assertEqual(box.pen().color().name(), theme.color('bad'))
+        self.assertEqual(view.delta.text(), '\u0394 -97.3')
+        window.scope.set_cursor(24)
+        self.assertEqual(box.pen().color().name(), theme.color('box_mark'))
+        self.assertEqual(view.delta.text(), '')
+
+    def test_no_difference_without_a_comparison(self):
+        window = self.result('open', 'open.csv')
+        window.follow('signal:Out_Value')
+        self.assertEqual(window.connections.delta.text(), '')
+        self.assertFalse(window.inspector.differs.isVisible())
+
+    def test_the_inspector_steps_through_the_differing_ticks(self):
+        window = self.result('steps')
+        window.follow('signal:Out_Value')
+        inspector = window.inspector
+        self.assertEqual(inspector.difference.text(), 'Differs from 250 ms  \u00b7  1 tick')
+        window.scope.set_cursor(0)
+        self.assertFalse(inspector.earlier.isEnabled())
+        inspector.later.click()
+        self.assertEqual(window.scope.cursor, 25)
+        window.scope.set_cursor(30)
+        inspector.earlier.click()
+        self.assertEqual(window.scope.cursor, 25)
+
+    def test_zoom_fit_and_the_count_of_hidden_neighbors(self):
+        window = self.result('zoom')
+        view = window.connections
+        window.follow('signal:Out_Value')
+        view.zoom(10)
+        self.assertAlmostEqual(view.view.transform().m11(), 3.0)
+        view.fit()
+        self.assertLessEqual(view.view.transform().m11(), 1.0)
+        self.assertEqual((view.hidden_neighbors('ctrl', set()), view.hidden_neighbors('ctrl', {'sink'})), (1, 0))
+
+
 if __name__ == '__main__':
     unittest.main()
