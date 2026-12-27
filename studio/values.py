@@ -13,7 +13,7 @@ from studio.names import shorten
 HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A', 'Min', 'Max')
 RAW, PHYSICAL, TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA, MIN, MAX = range(len(HEADERS))
 MISMATCH_COLOR, CHANGE_COLOR = 'bad_back', 'change_back'
-ROW_HEIGHT = 25
+ROW_HEIGHT = 22
 # The space on each side of the text of a cell.
 PAD = 6
 

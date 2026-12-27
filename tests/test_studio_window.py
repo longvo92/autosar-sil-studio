@@ -3415,7 +3415,8 @@ class TestSignalListAndDetails(WindowCase):
         self.assertGreater(bar.maximum(), 0)
         bar.setValue(0)
         settle()
-        low = max((item for item in items.values() if tree.visualItemRect(item).top() < tree.viewport().height()),
+        # At least three pixels of it, or the click below would meet the row above.
+        low = max((item for item in items.values() if tree.visualItemRect(item).top() < tree.viewport().height() - 2),
                   key=lambda item: tree.visualItemRect(item).top())
         key = next(key for key, item in items.items() if item is low)
         other = 'signal:R_Ratio_DE_SupplyVoltageRatio'

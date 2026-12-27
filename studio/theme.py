@@ -55,10 +55,10 @@ DARK = {
 THEMES = {'light': LIGHT, 'dark': DARK}
 LANES = 8
 # The sizes of text in points, and the distances between and inside things in pixels. Nothing uses another one.
-TEXT, HEADING, TITLE, CARD, HERO = 10, 11, 14, 17, 19
-# What stands for itself, such as the name of a signal, its value and the log, is written as in a terminal, a size smaller
+TEXT, HEADING, TITLE, CARD, HERO = 9, 10, 12, 14, 17
+# What stands for itself, such as the name of a signal, its value and the log, is written as in a terminal, a bit smaller
 # because its letters are wider. Only fonts that the system has; the last one is the name of any such font.
-CODE, CODE_FONTS = 9, ('Cascadia Mono', 'Consolas', 'monospace')
+CODE, CODE_FONTS = 8.5, ('Cascadia Mono', 'Consolas', 'monospace')
 CODE_FAMILIES = ', '.join(f"'{name}'" for name in CODE_FONTS)
 STRONG = QFont.Weight.DemiBold
 TIGHT, GAP, SPACE, WIDE = 4, 8, 12, 24
@@ -98,7 +98,7 @@ class using:
 def code_font(size=CODE, strong=False):
     font = QFont(CODE_FONTS)
     font.setStyleHint(QFont.StyleHint.Monospace)
-    font.setPointSize(size)
+    font.setPointSizeF(size)
     font.setWeight(STRONG if strong else QFont.Weight.Normal)
     return font
 
@@ -245,7 +245,7 @@ QAbstractItemView {{ background: {c['base']}; border: 0; outline: 0; gridline-co
     alternate-background-color: {c['alternate']}; selection-background-color: {c['selected']};
     selection-color: {c['selected_text']}; }}
 QTableView {{ border: 1px solid {c['line']}; border-radius: 6px; }}
-QTreeView::item, QListView::item {{ min-height: 26px; border: 0; }}
+QTreeView::item, QListView::item {{ min-height: 22px; border: 0; }}
 QTreeView::item:hover:!selected, QListView::item:hover:!selected {{ background: {c['button']}; }}
 QTreeView::item:selected, QListView::item:selected {{ background: {c['selected']}; color: {c['selected_text']}; }}
 QTreeView::branch {{ background: {c['base']}; }}

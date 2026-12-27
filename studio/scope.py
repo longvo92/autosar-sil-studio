@@ -387,7 +387,7 @@ class Scope(QWidget):
         self.empty.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         theme.set_tone(self.empty, 'soft')
         font = self.empty.font()
-        font.setPointSize(11)
+        font.setPointSize(theme.HEADING)
         self.empty.setFont(font)
         self.empty.hide()
 
