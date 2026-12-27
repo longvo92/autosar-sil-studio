@@ -11,7 +11,7 @@
 | Feature | What you get |
 |---|---|
 | Verdict | PASS, FAIL, UNCHANGED, CHANGED or NOT CHECKED, always with the assumptions behind it |
-| Scope | Every RTE signal, with expected, baseline and logged values; one click to the first wrong tick or the next change |
+| System and scope | The component that wrote the selected signal above the curves of every RTE signal, with expected, baseline and logged values; one click to the first wrong tick or the next change |
 | Inspector | Which component wrote a signal, what it read now and one tick before, and who reads it |
 | Debug here | VS Code stops in the C code where the selected signal is written, at the tick of the cursor |
 | Projects | Created from Embedded Coder folders, with a proposed schedule |
@@ -35,6 +35,8 @@ For a PC without Python, `python scripts/build_studio.py` builds `dist/AswSilStu
 3. **Run** (F5). After a FAIL the first wrong signal is selected, with the component that wrote it and what that component read.
 4. **Fault trace** (G) shows the components from the start of the difference to the selected signal on one time axis. Or click a wrong input to follow it to its writer.
 5. **Debug here** (F9), then F5 in VS Code: the program stops at the statement that writes the signal. Needs VS Code with the Microsoft C/C++ extension.
+
+The **Overview** of a result says what it was judged by, whether its files changed since and which signals differ. **System** shows the connections above the curves; a double click on a signal opens its curve at the same time. A legacy manifest such as `examples/demo` runs on the command line only.
 
 **Save as baseline** and **Compare with** show what a new release changes. The box in the middle of the toolbar (Ctrl+K) finds every command by its name; **More > Theme** has a dark look, and **Line width** and **Cursor width** beside it set the lines of the scope. A right click on a bar or a title hides parts of the window. F1 explains the verdicts and shortcuts.
 

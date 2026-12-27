@@ -1351,6 +1351,12 @@ over, on one time axis. <i>Starts here</i> means that everything other component
 there; <i>First seen here</i> means that something was not compared, which the line above names.</p>
 <p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value
 is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
+<h2>The workbench</h2>
+<p><b>Overview</b> says what was run, what it was compared with, whether its files changed since and which signals
+differ. <b>System</b> draws the component that writes the selected signal with what feeds it and who reads it, above the
+curves; the border of a component and &Delta; show a difference at the cursor. A click follows a signal or a component, a
+double click opens the curve at the same time. <b>Scope</b> gives the curves the whole place. The divider between the
+two can be dragged; <b>View &gt; Reset layout</b> under <b>More</b> puts every part back.</p>
 <h2>5. Compare a new release</h2>
 <p><b>Save as baseline</b> records the outputs. After a change of the code, choose it under <b>Compare with</b>.</p>
 <h2>Signals and scope</h2>
@@ -1364,18 +1370,18 @@ Rest the mouse on a curve to read its value. <b>Go to difference</b> zooms to wh
 and in value. <b>Previous change</b> and <b>Next change</b> move the cursor to where the selected signal changes. In the
 menu of <b>Fit</b>, <b>Fit time</b> and <b>Fit values</b> leave the other axis alone; the menu of a lane (right click)
 fixes its value range. <b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in
-the shown time. <b>Connections</b> draws who writes the selected signal and who reads it.</p>
+the shown time. The time of the cursor stands below the curves.</p>
 <h2>Colors of the curves</h2>
 <table>
-<tr><td>Blue curve</td><td>The value of the run</td></tr>
-<tr><td>Red curve</td><td>The value is wrong; the thin line on it is what was expected</td></tr>
-<tr><td>Orange curve</td><td>The value changed; the thin line on it is the baseline</td></tr>
+<tr><td>Curve</td><td>The value of the run; a signal keeps its color wherever it is shown</td></tr>
+<tr><td>Red curve</td><td>The value is wrong; the dashed line on it is what was expected</td></tr>
+<tr><td>Orange curve</td><td>The value changed; the dashed line on it is the baseline</td></tr>
 <tr><td>Green line below</td><td>The value was compared here and is right</td></tr>
 <tr><td>No line below</td><td>Nothing was compared here, so the curve says nothing about right or wrong</td></tr>
 <tr><td>Thin pair</td><td>The tolerance around the expected value</td></tr>
 <tr><td>Line with triangles</td><td>The limits of a test case</td></tr>
 <tr><td>Blue area</td><td>The time in which an expected value may come</td></tr>
-<tr><td>Dashed</td><td>Expected or baseline in a lane with several signals, where it differs</td></tr>
+<tr><td>Dashed</td><td>Expected or baseline, where it differs</td></tr>
 <tr><td>Points</td><td>Logged values</td></tr>
 <tr><td>Hatched</td><td>The warm-up, which is not judged</td></tr>
 <tr><td>Dark yellow line below</td><td>No input samples in the log</td></tr>
@@ -1397,7 +1403,7 @@ open the assumptions and the <b>Log</b> below the scope.</p>
 <tr><td>F8</td><td>Next test that is not good</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
 <tr><td>Ctrl+F</td><td>Search the signals; in a test case, choose its signals</td></tr>
-<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Signals that differ / Connections / Assumptions / Log</td></tr>
+<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Signals that differ / System / Assumptions / Log</td></tr>
 <tr><td>Escape</td><td>Close the area below the scope</td></tr>
 <tr><td>G</td><td>Fault trace</td></tr>
 <tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>

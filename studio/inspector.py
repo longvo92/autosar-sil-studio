@@ -35,7 +35,7 @@ NOTE_SERVED = 'order not known: reader or writer also ran as a server'
 NAMED_READERS = 6
 # How the list of inputs and an open section share the height.
 LIST_SHARE, OPEN_SHARE = 1000, 2000
-LEAST_HEIGHT = 540
+LEAST_HEIGHT = 515
 
 
 def once(groups):

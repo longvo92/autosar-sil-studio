@@ -54,7 +54,7 @@ LIST_WIDTH, SUITE_WIDTH = 300, 340
 # The width that the names of the project and of the scenario take at most in the toolbar.
 PROJECT_WIDTH, SCENARIO_WIDTH = 170, 230
 # The height of the bars at the upper and at the lower edge of the window.
-BAR_HEIGHT = 50
+BAR_HEIGHT = 34
 # From this width of the window on the header says what the product is.
 WIDE_HEADER = 1360
 # The parts of the window that the user can hide, with the words of their menu.
@@ -380,6 +380,9 @@ class MainWindow(QMainWindow):
     def _build_toolbar(self):
         bar = QToolBar('Toolbar')
         bar.setObjectName('toolbar')
+        # The style sheet names the bar, and Qt has already asked for its margins without that name.
+        bar.style().unpolish(bar)
+        bar.style().polish(bar)
         bar.setMovable(False)
         bar.setIconSize(QSize(18, 18))
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
