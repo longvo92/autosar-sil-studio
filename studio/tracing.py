@@ -43,6 +43,8 @@ class Board(QWidget):
         # [(rectangle, stage)] and [(rectangle, column)] of what is drawn.
         self.stages, self.rows = [], []
         self._down = None
+        # The name under the mouse, which a click would choose; None over the curves.
+        self.pointed = None
         self.setMouseTracking(True)
 
     def set_trace(self, trace, is_flag):
@@ -51,7 +53,7 @@ class Board(QWidget):
 
     def arrange(self):
         """Give every stage and row its place; free height goes to the rows."""
-        self.stages, self.rows = [], []
+        self.stages, self.rows, self.pointed = [], [], None
         stages = self.trace.stages if self.trace else []
         heights = [[FLAG_ROW if self.is_flag(column) else ROW for column in stage.columns] for stage in stages]
         needed = HEAD + sum(max(sum(rows), 74) + 2 * PAD for rows in heights)
@@ -118,6 +120,8 @@ class Board(QWidget):
         painter.setPen(theme.qcolor('soft'))
         painter.drawText(QRectF(RAIL + 24, 0, 100, HEAD), Qt.AlignmentFlag.AlignVCenter, 'time, ms')
         self._grid(painter, low, high, step, labels=True)
+        if self.pointed is not None:
+            painter.fillRect(self.pointed, theme.qcolor('hover'))
         selected = self.scope.current
         for rectangle, stage in self.stages:
             self._stage(painter, rectangle, stage)
@@ -274,6 +278,25 @@ class Board(QWidget):
     def row_at(self, position):
         return next((column for rectangle, column in self.rows if rectangle.contains(position)), None)
 
+    def target_at(self, position):
+        """The area of the signal or component that a click at a position chooses, or None."""
+        if position.x() >= self.left:
+            return None
+        for rectangle, _ in self.rows:
+            if rectangle.contains(position):
+                return QRectF(rectangle.left(), rectangle.top(), self.name_width, rectangle.height())
+        # A line of the next stage lies on the edge.
+        return next((rectangle.adjusted(0, 1, 0, -1) for rectangle, _ in self.stages if rectangle.contains(position)), None)
+
+    def _point(self, area):
+        if area != self.pointed:
+            self.pointed = area
+            self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._point(None)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.trace is not None:
             self._down = event.position(), self.scope.x_range, False
@@ -281,8 +304,7 @@ class Board(QWidget):
     def mouseMoveEvent(self, event):
         position = event.position()
         if self._down is None:
-            self.setCursor(Qt.CursorShape.PointingHandCursor if position.x() < self.left else
-                           Qt.CursorShape.CrossCursor)
+            self._point(self.target_at(position))
             return
         start, (low, high), moved = self._down
         if start.x() >= self.left and (moved or abs(position.x() - start.x()) > 4):

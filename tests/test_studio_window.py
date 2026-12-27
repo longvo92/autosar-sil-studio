@@ -751,6 +751,38 @@ class TestLanesAndTrace(WindowCase):
                 self.assertEqual({role for role, _ in drawn}, {'trace', 'wrong', 'wanted', 'cursor'})
                 self.assertTrue(board.pen('trace', line).isCosmetic())
 
+    def test_the_fault_trace_keeps_the_arrow_and_marks_what_a_click_chooses(self):
+        """A cross over the curves and a hand over the names made it hard to aim."""
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+
+        window = self.window()
+        window.open_project(write_project(self.root / 'arrow'))
+        self.run_scenario(window, 'wrong.csv')
+        window.scope.show_trace(True)
+        settle()
+        board = window.scope.trace_view.board
+        row, column = board.rows[-1]
+        stage, _ = board.stages[-1]
+        name, component, curve = (QPoint(int(x), int(y)) for x, y in (
+            (row.left() + 10, row.center().y()), (stage.left() + 30, stage.center().y()),
+            (board.left + 40, row.center().y())))
+        for place in (name, component, curve):
+            QTest.mouseMove(board, place)
+            settle()
+            self.assertEqual(board.cursor().shape(), Qt.CursorShape.ArrowCursor)
+            if place is curve:
+                self.assertIsNone(board.pointed)
+            else:
+                self.assertTrue(board.pointed.contains(place))
+                self.assertLessEqual(board.pointed.right(), board.left)
+        QTest.mouseMove(board, name)
+        settle()
+        chosen = []
+        board.picked.connect(chosen.append)
+        QTest.mouseClick(board, Qt.MouseButton.LeftButton, pos=name)
+        self.assertEqual(chosen, [column.key])
+
     def test_names_values_and_the_log_are_written_as_in_a_terminal(self):
         from PySide6.QtGui import QFontInfo
         from PySide6.QtWidgets import QLabel
