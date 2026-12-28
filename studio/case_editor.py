@@ -4,22 +4,23 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QFormLayout, QHBoxLayout,
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QStyledItemDelegate, QTableView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from sil_build import load_generation, replay_fields
 from sil_testcase import Names, find_problems
-from studio.dialogs import Dialog, digits_only, quiet_button
+from studio import theme
+from studio.dialogs import Dialog, digits_only, form_layout, quiet_button
 from studio.runner import EngineProcess
 from studio.session import InputWatch, error_summary, free_name, generate_arguments, replace_file, testcase_folder
 from studio.testcase import EXPECT, SET, SYNTAX, CaseDocument, format_cell, number_of, parse_cell, with_value
+from studio.verdict import ElidedLabel
 
 
 TIME, COMMENT = 'time', 'comment'
-HELD, PROBLEM, FAILED = QColor('#9a9a94'), QColor('#ffd9d4'), QColor('#f3a79d')
-TINT = {SET: QColor('#f3f8fc'), EXPECT: QColor('#fbf8ee')}
+TINT = {SET: 'cell_set', EXPECT: 'cell_expect'}
 # More columns than these are not shown at once when a file is opened.
 SHOWN_COLUMNS = 60
 
@@ -138,10 +139,11 @@ class StepTable(QAbstractTableModel):
             return (Qt.AlignmentFlag.AlignLeft if part == COMMENT else Qt.AlignmentFlag.AlignRight) \
                 | Qt.AlignmentFlag.AlignVCenter
         if role == roles.ForegroundRole and part == SET and self.document.value(row, part, name) is None:
-            return HELD
+            return theme.qcolor('held')
         key = self.document.steps[row].uid, 'time_ms' if part == TIME else part, name
         if role == roles.BackgroundRole:
-            return PROBLEM if key in self.problems else FAILED if key in self.failures else TINT.get(part)
+            tint = 'cell_problem' if key in self.problems else 'cell_failed' if key in self.failures else TINT.get(part)
+            return tint and theme.qcolor(tint)
         if role == roles.ToolTipRole:
             found = self.problems.get(key) or self.failures.get(key)
             if found:
@@ -162,9 +164,12 @@ class StepTable(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if part in (TIME, COMMENT):
                 return 'Time, ms' if part == TIME else 'Comment'
-            return f'{"Set" if part == SET else "Expect"}\n{name}\n{self._unit(part, name)}'
+            text = f'{"Set" if part == SET else "Expect"}\n{name}'
+            # Without any unit the line for them would only take room from the steps.
+            units = any(self._unit(*column) for column in self.columns if column[0] in (SET, EXPECT))
+            return f'{text}\n{self._unit(part, name)}' if units else text
         if role == Qt.ItemDataRole.ForegroundRole:
-            return {SET: QColor('#00518a'), EXPECT: QColor('#7a4a00')}.get(part)
+            return {SET: theme.qcolor('set'), EXPECT: theme.qcolor('expect')}.get(part)
         if role == Qt.ItemDataRole.ToolTipRole:
             return f'{name}\n{SYNTAX}' if part == EXPECT else name or None
         return None
@@ -294,13 +299,12 @@ class SignalPicker(Dialog):
             item.setText(3, table.units.get((found['kind'], found['name']), '') if found else '')
             self.items[name] = item
         self.tree.addTopLevelItems(list(self.items.values()))
-        note = QLabel('A signal without a check mark has no column. What the steps say about it stays in the file.')
-        note.setWordWrap(True)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        for widget in (self.search, self.tree, note, buttons):
+        layout = self.body('Signals of the table', 'A signal without a check mark has no column. What the steps say about it '
+                           'stays in the file.')
+        for widget in (self.search, self.tree, buttons):
             layout.addWidget(widget)
 
     def _filter(self, text):
@@ -328,18 +332,14 @@ class ToleranceDialog(Dialog):
         self.time = QLineEdit(str(entry.get('time_ms', '')))
         self.time.setPlaceholderText('none')
         digits_only(self.time)
-        form = QFormLayout()
-        form.addRow('Signal', QLabel(name))
+        form = form_layout()
         form.addRow('Value \u00b1', self.value)
         form.addRow('Time \u00b1, ms', self.time)
-        note = QLabel('Holds for every check of the signal in this test case that gives none itself.')
-        note.setWordWrap(True)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
+        layout = self.body(name, 'The tolerance of every check of this signal in the test case that gives none itself.')
         layout.addLayout(form)
-        layout.addWidget(note)
         layout.addWidget(buttons)
 
     def _accept(self):
@@ -375,18 +375,25 @@ class StepView(QTableView):
 
 
 class CaseEditor(Dialog):
-    """Write one test case file. It stays open beside the main window, which runs the file and hands back the result."""
+    """Write one test case file. It stands above the drawing in the main window, which runs the file and hands back the
+    result. F5 and Ctrl+F mean something in the whole window, which passes them on."""
 
     saved = Signal(object)
     run_requested = Signal(object)
     # The project was read, or could not be; and the document was checked.
     loaded = Signal()
     checked = Signal()
+    # The document differs from its file, or no longer does.
+    dirty_changed = Signal(bool)
+    # The user went to another step; see place.
+    step_chosen = Signal()
+    closed = Signal()
 
     def __init__(self, project, path=None, parent=None, cflags=()):
         """path None starts a new test case. ValueError if the file cannot be shown in a table."""
         super().__init__(parent)
-        self.setWindowFlags(Qt.WindowType.Window)
+        # A part of the main window, although a dialog is a window by nature.
+        self.setWindowFlags(Qt.WindowType.Widget)
         self.project, self.path, self._original = Path(project), None, None
         if path is None:
             document = CaseDocument()
@@ -403,7 +410,9 @@ class CaseEditor(Dialog):
         self.watch, self.outdated = None, []
         # The step that was moved to another time while the table still shows the old order.
         self.moved = 0
-        self.general, self.catalog_error = [], ''
+        self.general, self.catalog_error, self._dirty = [], '', False
+        # The time in ms of every failure of the table.
+        self.failed_ms = {}
         self.table = StepTable(document, self)
         self.table.refused.connect(self.message)
         self.table.edited.connect(self._cell_edited)
@@ -414,7 +423,6 @@ class CaseEditor(Dialog):
         self.timer.timeout.connect(self.check)
         self._show_head()
         self._show_state()
-        self.resize(1100, 680)
         self.engine = EngineProcess(self)
         self.engine.finished.connect(self._catalog_ready)
         self.work = testcase_folder(self.project)
@@ -435,15 +443,26 @@ class CaseEditor(Dialog):
             if key.endswith('_ms'):
                 digits_only(edit)
             edit.editingFinished.connect(lambda key=key: self._head_edited(key))
+        self.title = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
+        font = self.title.font()
+        font.setWeight(theme.STRONG)
+        font.setPointSize(theme.TITLE)
+        self.title.setFont(font)
         head = QHBoxLayout()
         for label, edit, stretch in (('Description', self.description, 5), ('Requirement', self.requirement, 2),
                                      ('Duration, ms', self.duration, 2), ('Time tolerance, ms', self.slack, 1)):
-            head.addWidget(QLabel(label))
-            head.addWidget(edit, stretch)
+            field = QVBoxLayout()
+            field.setSpacing(2)
+            caption = QLabel(label)
+            caption.setBuddy(edit)
+            theme.set_tone(caption, 'soft')
+            field.addWidget(caption)
+            field.addWidget(edit)
+            head.addLayout(field, stretch)
         self.draft = QCheckBox('Draft')
         self.draft.setToolTip('Nobody has approved yet what this test case expects. A run and the report of a suite say so.')
         self.draft.clicked.connect(self._draft_clicked)
-        head.addWidget(self.draft)
+        head.addWidget(self.draft, 0, Qt.AlignmentFlag.AlignBottom)
 
         self.view = StepView(self)
 
@@ -475,20 +494,27 @@ class CaseEditor(Dialog):
                                     self.view)
         self.undo_button = button('Undo', 'Take the last change back', self.undo, 'Ctrl+Z')
         self.redo_button = button('Redo', 'Repeat the change that was taken back', self.redo, 'Ctrl+Y')
-        self.signals_button = button('Signals...', 'Choose the signals that have a column', self.pick_signals, 'Ctrl+F')
+        self.signals_button = button('Signals...', 'Choose the signals that have a column (Ctrl+F)', self.pick_signals)
         self.tolerance_button = button('Tolerance...', 'Tolerance of the signal of the current Expect column',
                                        self.edit_tolerance)
         self.take_button = button('Take over outputs', '', self.take_outputs)
-        self.filter_box = QCheckBox('Only steps of the selected columns')
+        self.filter_box = QCheckBox('Only steps of selection')
         self.filter_box.setToolTip('Show the steps in which a signal of the selected cells is set or checked')
         self.filter_box.toggled.connect(self._filter)
         tools = QHBoxLayout()
         for widget in (self.add_button, self.copy_button, self.delete_button, self.undo_button, self.redo_button,
                        self.signals_button, self.tolerance_button, self.take_button):
+            # The style makes short texts as wide as long ones, and the row has to fit beside the list of tests.
+            widget.setProperty('compact', True)
+            widget.setFixedWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 24)
             tools.addWidget(widget)
         tools.addStretch(1)
         tools.addWidget(self.filter_box)
 
+        self.view.setFont(theme.code_font())
+        # The names above the columns decide how many of them fit; in the wider font the last one was out of view.
+        for header in (self.view.horizontalHeader(), self.view.verticalHeader()):
+            header.setFont(self.font())
         self.view.setModel(self.table)
         self.view.setItemDelegate(CellDelegate(self.view))
         self.view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -496,13 +522,13 @@ class CaseEditor(Dialog):
         self.view.setWordWrap(False)
         rows = self.view.verticalHeader()
         rows.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        rows.setDefaultSectionSize(self.fontMetrics().height() + 8)
+        rows.setDefaultSectionSize(self.fontMetrics().height() + 9)
         header = self.view.horizontalHeader()
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self._header_menu)
         header.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.view.horizontalScrollBar().valueChanged.connect(self._scrolled)
-        self.view.selectionModel().selectionChanged.connect(lambda *_: self._enable())
+        self.view.selectionModel().selectionChanged.connect(lambda *_: self._chosen())
         self._size_columns()
 
         self.status = QLabel()
@@ -513,21 +539,28 @@ class CaseEditor(Dialog):
         state.addWidget(self.status, 1)
         state.addWidget(self.problem_button)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.close)
-        self.run_button = button('Save and run', 'Save the file and run it in the main window', self.save_and_run, 'F5')
+        self.run_button = button('Save and run', 'Save the file and run it (F5)', self.save_and_run)
         self.save_button = button('Save', 'Write the file', self.save, 'Ctrl+S')
         self.new_button = button('Save as new...', 'Write another file; this one stays as it is', self.save_as,
                                  'Ctrl+Shift+S')
-        for item in (self.run_button, self.save_button, self.new_button):
-            buttons.addButton(item, QDialogButtonBox.ButtonRole.ActionRole)
-        buttons.button(QDialogButtonBox.StandardButton.Close).setAutoDefault(False)
+        self.close_button = quiet_button('Close')
+        self.close_button.setToolTip('Back to the signals and the inspector; asks before anything is lost')
+        self.close_button.clicked.connect(self.close)
+        top = QHBoxLayout()
+        top.addWidget(self.title, 1)
+        for item in (self.run_button, self.save_button, self.new_button, self.close_button):
+            top.addWidget(item)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
+        layout.setSpacing(theme.GAP)
+        # A part of the window, and not a dialog over it.
+        self.setProperty('panel', True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        layout.addLayout(top)
         layout.addLayout(head)
         layout.addLayout(tools)
         layout.addWidget(self.view, 1)
         layout.addLayout(state)
-        layout.addWidget(buttons)
 
     def _size_columns(self):
         metrics = self.fontMetrics()
@@ -643,6 +676,7 @@ class CaseEditor(Dialog):
     def _show_head(self):
         for key, edit in self._heads.items():
             edit.setText(str(self.document.head.get(key, '')))
+            edit.setCursorPosition(0)
         self.draft.setChecked(self.document.head.get('draft') is True)
 
     def _draft_clicked(self, checked):
@@ -827,6 +861,12 @@ class CaseEditor(Dialog):
                                                   **({name: entry} if entry else {})})
             self._changed()
 
+    def renew(self):
+        """Take the colors of the theme."""
+        self.table.repaint_cells()
+        self.table.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self.table.columns) - 1)
+        self._show_state()
+
     # -- state --------------------------------------------------------------------------
 
     def _hidden(self):
@@ -835,31 +875,37 @@ class CaseEditor(Dialog):
 
     def _show_state(self):
         name = self.path.name if self.path else 'New test case'
-        self.setWindowTitle(f'{name}{"*" if self.document.dirty else ""} - Test case')
-        count, color = len(self.table.problems) + len(self.general), '#191919'
+        dirty = self.document.dirty
+        self.setWindowTitle(f'{name}{"*" if dirty else ""} - Test case')
+        self.title.set_text(f'{name}{" (not saved)" if dirty or self.path is None else ""}')
+        count, tone = len(self.table.problems) + len(self.general), 'text'
         hidden, failed = len(self._hidden()), len(self.table.failures)
         if self.catalog_error:
-            text, color = f'The project cannot be read, so nothing is checked here: {self.catalog_error}', '#a3201a'
+            text, tone = f'The project cannot be read, so nothing is checked here: {self.catalog_error}', 'bad'
         elif self.table.names is None:
             text = 'Reading the project...'
         elif count:
             first = (self.general or list(self.table.problems.values()))[0]
-            text, color = f'{count} problem{"s" * (count > 1)}: {first}', '#a3201a'
+            text, tone = f'{count} problem{"s" * (count > 1)}: {first}', 'bad'
         elif not any(self.table.shown.values()):
             text = 'Choose the signals to set and to check with Signals...'
         elif failed:
-            text, color = f'{failed} check{"s" * (failed > 1)} failed in the last run; rest the mouse on a red cell', \
-                '#a3201a'
+            here = self.table.failures.get(self._current_cell())
+            text, tone = here or (f'{failed} check{"s" * (failed > 1)} failed in the last run; Go to failed check shows '
+                                  'them one by one'), 'bad'
         else:
             text = 'Nothing is wrong with the format.' + ('' if self.document.names(EXPECT) else
                                                           ' Nothing is expected yet, so a run would be NOT CHECKED.')
         if hidden:
             text += f'  {hidden} used signal{"s have" if hidden > 1 else " has"} no column; see Signals...'
         self.status.setText(text)
-        self.status.setStyleSheet(f'color: {color};')
+        theme.set_tone(self.status, tone)
         self.problem_button.setVisible(bool(self.table.problems or self.table.failures))
         self.problem_button.setText('Go to problem' if self.table.problems else 'Go to failed check')
         self._enable()
+        if dirty != self._dirty:
+            self._dirty = dirty
+            self.dirty_changed.emit(dirty)
 
     def _enable(self):
         self.undo_button.setEnabled(self.document.can_undo)
@@ -876,6 +922,38 @@ class CaseEditor(Dialog):
         self.take_button.setToolTip('Write what the last run gave into the selected Expect cells. Check every value: '
                                     'a fault of the code becomes an expected value too.' if reason is None
                                     else f'Not available: {reason}')
+
+    def _current_cell(self):
+        """(uid, part, signal) of the current cell, as in the problems and failures."""
+        index = self.view.currentIndex()
+        if not index.isValid() or index.row() >= len(self.table.rows):
+            return None
+        return self.document_step(index).uid, *self.table.columns[index.column()]
+
+    def _chosen(self):
+        self._enable()
+        if self.table.failures:
+            self._show_state()
+        self.step_chosen.emit()
+
+    def place(self):
+        """(start, end, time to look at) in ms of the current step; the end is None for the last one, and the time that
+        of the failure if the current cell has one. None without a step."""
+        cell = self._current_cell()
+        if cell is None:
+            return None
+        steps = self.document.steps
+        row = self.document.row_of(cell[0])
+        start = steps[row].time
+        later = next((step.time for step in steps[row + 1:] if step.time > start), None)
+        return start, later, self.failed_ms.get(cell, start)
+
+    def show_time(self, ms):
+        """Go to the step that holds at a time, in the same column."""
+        steps, current = self.document.steps, self.view.currentIndex()
+        row = max((row for row in self.table.rows if steps[row].time <= ms), default=None)
+        if row is not None and (not current.isValid() or self.table.rows[current.row()] != row):
+            self.view.setCurrentIndex(self.table.index(list(self.table.rows).index(row), max(current.column(), 0)))
 
     def next_problem(self):
         """Go to the next marked cell after the current one, also if its column is not shown."""
@@ -930,7 +1008,7 @@ class CaseEditor(Dialog):
         return super().event(event)
 
     def _show_result(self):
-        self.table.failures = {}
+        self.table.failures, self.failed_ms = {}, {}
         run, steps = self.result[0] if self.result else None, self.document.steps
         for entry in run.metadata['expected'] if run is not None and self.table.names is not None else ():
             column = run.columns[entry['column']]
@@ -941,7 +1019,9 @@ class CaseEditor(Dialog):
                 name = entry['field'].removeprefix('expect.')
                 quantity = self.table.quantity(EXPECT, name)
                 shown = 'has no value' if raw is None or quantity is None else f'is {quantity.show(raw)}'
-                self.table.failures[steps[item['step'] - 1].uid, EXPECT, name] = \
+                cell = steps[item['step'] - 1].uid, EXPECT, name
+                self.failed_ms[cell] = run.time_ms(item['failed'])
+                self.table.failures[cell] = \
                     f'Failed in the last run: at {run.time_ms(item["failed"])} ms {name} {shown}'
         self.table.repaint_cells()
         self._show_state()
@@ -1055,7 +1135,8 @@ class CaseEditor(Dialog):
         if path.exists():
             self.message(f'{path.name} exists already; choose another name.')
             return False
-        return self._write(path)
+        # As the list of scenarios names it, so that both mean the same file.
+        return self._write(path.resolve())
 
     def _write(self, path):
         data = self.document.dumps().encode('utf-8')
@@ -1071,14 +1152,18 @@ class CaseEditor(Dialog):
         return True
 
     def save_and_run(self):
+        if self.ready_to_run():
+            self.run_requested.emit(self.path)
+
+    def ready_to_run(self):
+        """Save the test case if it has changes; whether the file is what is shown and can run."""
         self._commit()
         self.check()
         if self.table.problems or self.general:
             self.next_problem()
             self.message('This test case cannot run yet. ' + self.status.text())
-            return
-        if self.save():
-            self.run_requested.emit(self.path)
+            return False
+        return self.save()
 
     def ask_to_save(self):
         """'save', 'discard' or 'cancel'."""
@@ -1108,6 +1193,7 @@ class CaseEditor(Dialog):
             self.engine.stop()
             self.engine.process and self.engine.process.waitForFinished(10000)
         event.accept()
+        self.closed.emit()
 
     def reject(self):
         """Escape ends typing in a cell; it does not close a window with a table full of work."""

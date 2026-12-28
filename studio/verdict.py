@@ -1,25 +1,26 @@
 """The verdict bar: always a word and an icon, never a color alone."""
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
 from sil_scenarios import group_assumptions, inputs_without_data
+from studio import theme
 from studio.icons import pixmap
 
 
-# state: (background, foreground, icon)
+# state: (tone, icon); the theme has a color and one with _back for the surface of every tone.
 STYLES = {
-    'PASS': ('#e2f0da', '#2a620f', 'ok'),
-    'UNCHANGED': ('#e2f0da', '#2a620f', 'ok'),
-    'FAIL': ('#fbe0dc', '#a3201a', 'bad'),
-    'CHANGED': ('#fbe0dc', '#a3201a', 'bad'),
-    'ERROR': ('#fbe0dc', '#a3201a', 'bad'),
-    'NOT CHECKED': ('#fdefc3', '#6e4a00', 'unchecked'),
-    'OUTDATED': ('#dededb', '#484845', 'outdated'),
-    'STOPPED': ('#dededb', '#484845', 'stop'),
-    'RUNNING': ('#dcebf6', '#00497a', 'running'),
-    'NOT RUN': ('#ececea', '#484845', 'idle'),
-    'NO PROJECT': ('#ececea', '#484845', 'idle'),
+    'PASS': ('ok', 'ok'),
+    'UNCHANGED': ('ok', 'ok'),
+    'FAIL': ('bad', 'bad'),
+    'CHANGED': ('bad', 'bad'),
+    'ERROR': ('bad', 'bad'),
+    'NOT CHECKED': ('warn', 'unchecked'),
+    'OUTDATED': ('old', 'outdated'),
+    'STOPPED': ('old', 'stop'),
+    'RUNNING': ('busy', 'running'),
+    'NOT RUN': ('idle', 'idle'),
+    'NO PROJECT': ('idle', 'idle'),
 }
 
 
@@ -47,13 +48,12 @@ class ElidedLabel(QLabel):
 
 
 # The width that a long name of a scenario or of a folder takes at most.
-NAME_WIDTH = 240
+NAME_WIDTH = 420
 
 
 class VerdictBar(QFrame):
     # The button that offers the next step was clicked.
     acted = Signal()
-    show_assumptions = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -62,29 +62,40 @@ class VerdictBar(QFrame):
         self.icon = QLabel()
         self.word = QLabel()
         font = self.word.font()
-        font.setPointSize(13)
-        font.setBold(True)
+        font.setPointSize(theme.TITLE)
+        font.setWeight(theme.STRONG)
         self.word.setFont(font)
         self.scenario = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         # As wide as its name; with the policy of an elided label the layout would give it no room at all.
         self.scenario.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         bold = self.scenario.font()
-        bold.setBold(True)
+        bold.setWeight(theme.STRONG)
         self.scenario.setFont(bold)
         self.sentence = ElidedLabel()
         self.action_button = QPushButton()
         self.action_button.clicked.connect(self.acted.emit)
         self.assumptions_button = QPushButton()
-        self.assumptions_button.clicked.connect(self.show_assumptions.emit)
+        self.log_button = QPushButton('Log')
+        for button in (self.assumptions_button, self.log_button):
+            button.setCheckable(True)
+            button.setAutoDefault(False)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 4, 8, 4)
-        layout.setSpacing(10)
+        layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
+        layout.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        head.addWidget(self.word)
+        head.addWidget(self.scenario)
+        head.addStretch(1)
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addLayout(head)
+        texts.addWidget(self.sentence)
         layout.addWidget(self.icon)
-        layout.addWidget(self.word)
-        layout.addWidget(self.scenario)
-        layout.addWidget(self.sentence, 1)
+        layout.addLayout(texts, 1)
         layout.addWidget(self.action_button)
         layout.addWidget(self.assumptions_button)
+        layout.addWidget(self.log_button)
         self.state = 'NO PROJECT'
         self.show_state('NO PROJECT')
 
@@ -92,10 +103,7 @@ class VerdictBar(QFrame):
         """action is (text, tooltip) of the button for the next step, assumptions their lines and tip what the
         tooltip of the sentence holds beyond the sentence."""
         self.state = state
-        background, foreground, name = STYLES[state]
-        self.setStyleSheet(f'#verdictBar {{ background: {background}; border-bottom: 1px solid #c4c4c0; }} '
-                           f'#verdictBar QLabel {{ color: {foreground}; }}')
-        self.icon.setPixmap(pixmap(name, foreground, 24))
+        self.renew()
         self.word.setText(state)
         self.scenario.set_text(scenario)
         self.scenario.setFixedWidth(min(self.scenario.fontMetrics().horizontalAdvance(scenario) + 2, NAME_WIDTH))
@@ -115,6 +123,14 @@ class VerdictBar(QFrame):
             self.assumptions_button.setToolTip('\n'.join([
                 'What this verdict assumes and the scenario did not set',
                 *(f'{len(lines)}  {title}' for _, title, lines in groups)]))
+
+    def renew(self):
+        """Take the colors of the state from the theme."""
+        tone, name = STYLES[self.state]
+        self.setStyleSheet(f'#verdictBar {{ background: {theme.color("base")}; border-radius: 10px; '
+                           f'border-left: 5px solid {theme.color(tone)}; }}')
+        theme.set_tone(self.word, tone)
+        self.icon.setPixmap(pixmap(name, tone, 28))
 
     def set_action(self, action):
         self.action_button.setVisible(action is not None)

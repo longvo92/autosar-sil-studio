@@ -8,13 +8,14 @@ import tempfile
 from uuid import uuid4
 
 from PySide6.QtCore import QRegularExpression, QStandardPaths, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QRegularExpressionValidator
+from PySide6.QtGui import QBrush, QIcon, QRegularExpressionValidator
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
                                QProgressBar, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QToolButton,
                                QVBoxLayout, QWidget)
 
-from studio.icons import icon
+from studio import theme
+from studio.icons import icon, set_icon
 from studio.runner import EngineProcess
 from studio.session import (DOCUMENTS_VARIABLE, PROJECTS_FOLDER, RunSettings, error_locations, error_summary,
                             check_arguments, find_file, inside, log_inputs, propose_project, propose_scenario_name, replace_file)
@@ -77,6 +78,28 @@ def digits_only(edit):
     edit.setValidator(QRegularExpressionValidator(QRegularExpression('[0-9]{0,9}'), edit))
 
 
+def form_layout():
+    form = QFormLayout()
+    form.setHorizontalSpacing(theme.SPACE + theme.TIGHT)
+    form.setVerticalSpacing(theme.GAP)
+    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    return form
+
+
+def text_line(text, tone='', size=None, bold=False):
+    """A line of a dialog that explains something, or that stands above a part of it."""
+    label = QLabel(text)
+    label.setWordWrap(True)
+    if size:
+        font = label.font()
+        font.setPointSize(size)
+        font.setWeight(theme.STRONG)
+        label.setFont(font)
+    if tone or bold:
+        theme.set_tone(label, tone, bold=bold)
+    return label
+
+
 class Dialog(QDialog):
     # The size that fit gave last, or None.
     _fitted = None
@@ -91,6 +114,19 @@ class Dialog(QDialog):
         else:
             self.resize(width, height)
             self._fitted = self.size()
+
+    def body(self, title, what=''):
+        """The layout of the dialog below its title and one sentence that says what it is for."""
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, theme.SPACE + theme.TIGHT, 20, theme.SPACE + theme.TIGHT)
+        layout.setSpacing(theme.SPACE)
+        head = QVBoxLayout()
+        head.setSpacing(2)
+        head.addWidget(text_line(title, size=theme.TITLE))
+        if what:
+            head.addWidget(text_line(what, 'soft'))
+        layout.addLayout(head)
+        return layout
 
     def ask_folder(self, title, start):
         return QFileDialog.getExistingDirectory(self, title, start)
@@ -107,6 +143,7 @@ class Dialog(QDialog):
 
     def path_row(self, edit, browse):
         row = QHBoxLayout()
+        row.setSpacing(theme.GAP)
         row.addWidget(edit, 1)
         button = QPushButton('Browse...')
         button.setAutoDefault(False)
@@ -171,7 +208,7 @@ class NewProjectDialog(Dialog):
         self.action.setDefault(True)
         self.cancel.clicked.connect(self.reject)
         self.cancel.setAutoDefault(False)
-        layout = QVBoxLayout(self)
+        layout = self.body('New project', 'Test the generated code of a composition on this PC.')
         layout.addWidget(self.pages, 1)
         layout.addWidget(self.buttons)
         self._show_page(0)
@@ -191,6 +228,7 @@ class NewProjectDialog(Dialog):
         self.change_button = quiet_button('Change...')
         self.change_button.clicked.connect(self.choose_place)
         place = QHBoxLayout()
+        place.setSpacing(theme.GAP)
         place.addWidget(self.place_line, 1)
         place.addWidget(self.change_button)
         self.status = QLabel()
@@ -212,7 +250,7 @@ class NewProjectDialog(Dialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        form = QFormLayout()
+        form = form_layout()
         form.addRow('Codegen root', self.path_row(self.root, self._browse_root))
         form.addRow('Composition', self.compositions)
         form.addRow('Project file', place)
@@ -224,8 +262,7 @@ class NewProjectDialog(Dialog):
         row.addWidget(self.open_button)
         row.addStretch(1)
         layout.addLayout(row)
-        note = QLabel('Nothing is written into the codegen folders, and an existing file is never replaced.')
-        note.setWordWrap(True)
+        note = text_line('Nothing is written into the codegen folders, and an existing file is never replaced.', 'soft')
         layout.addWidget(note)
         return page
 
@@ -239,7 +276,7 @@ class NewProjectDialog(Dialog):
         self.count_label = QLabel()
         self.count_label.setWordWrap(True)
         font = self.count_label.font()
-        font.setBold(True)
+        font.setWeight(theme.STRONG)
         self.count_label.setFont(font)
         layout.addWidget(self.count_label)
         self.schedule = table(('Order', 'Component', 'Event', 'ms', 'Why'), stretch=1, kind=OrderTable)
@@ -261,7 +298,7 @@ class NewProjectDialog(Dialog):
         for button in (self.up, self.down):
             row.addWidget(button)
         self.warning = QLabel()
-        self.warning.setStyleSheet('color: #a3201a;')
+        theme.set_tone(self.warning, 'bad')
         self.warning.setWordWrap(True)
         row.addWidget(self.warning, 1)
         order_layout.addLayout(row)
@@ -687,13 +724,13 @@ class NewProjectDialog(Dialog):
         for row, entry in enumerate(self.entries):
             proposal = entry['reason'].startswith('proposal')
             proposals += proposal
-            color = QColor('#fdefc3') if proposal else None
+            color = 'warn_back' if proposal else None
             period = 'init' if entry['period_ms'] is None else str(entry['period_ms'])
             why = f'Proposal{entry["reason"].removeprefix("proposal")}' if proposal else entry['reason']
             for column, text in enumerate((str(row), entry['instance'], entry['event'], period, why)):
                 item = fill(self.schedule, row, column, text, color=color)
                 if column == 4:
-                    item.setIcon(icon('unchecked', '#6e4a00') if proposal else QIcon())
+                    item.setIcon(icon('unchecked', 'warn') if proposal else QIcon())
         if selected is not None:
             self.schedule.selectRow(selected)
         else:
@@ -763,7 +800,7 @@ class NewProjectDialog(Dialog):
 
 
 # How --check-log names what sets an input: (state, shown word, background), what needs a look first.
-CHECK_STATES = (('problem', 'Problem', '#fbe0dc'), ('empty', 'No data', '#fdefc3'), ('unset', 'Not set', '#fdefc3'),
+CHECK_STATES = (('problem', 'Problem', 'bad_back'), ('empty', 'No data', 'warn_back'), ('unset', 'Not set', 'warn_back'),
                 ('remark', 'Note', None), ('constant', 'Constant', None), ('ok', 'OK', None))
 
 
@@ -837,13 +874,15 @@ class LogScenarioDialog(Dialog):
         self.change_button = quiet_button('Change...')
         self.change_button.clicked.connect(self._change)
         summary = QHBoxLayout()
+        summary.setSpacing(theme.GAP)
         summary.addWidget(self.summary, 1)
         summary.addWidget(self.change_button)
         self.missing = QLabel()
         self.missing.setWordWrap(True)
-        self.missing.setStyleSheet('color: #a3201a; font-weight: 600;')
+        theme.set_tone(self.missing, 'bad', bold=True)
         self.dbc = QTableWidget(0, 2)
         self.dbc.setHorizontalHeaderLabels(['DBC file', 'Channel (empty: all)'])
+        self.dbc.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.dbc.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.dbc.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.dbc.verticalHeader().setVisible(False)
@@ -858,8 +897,10 @@ class LogScenarioDialog(Dialog):
         self.add_button.clicked.connect(self._browse_dbc)
         self.remove_button.clicked.connect(self._remove_dbc)
         dbc_box = QVBoxLayout()
+        dbc_box.setSpacing(theme.GAP)
         dbc_box.addWidget(self.dbc)
         row = QHBoxLayout()
+        row.setSpacing(theme.GAP)
         row.addWidget(self.add_button)
         row.addWidget(self.remove_button)
         row.addStretch(1)
@@ -873,11 +914,11 @@ class LogScenarioDialog(Dialog):
         self.more_button.setText('More: start and duration')
         self.more_button.setCheckable(True)
         self.more_button.setAutoRaise(True)
-        self.more_button.setArrowType(Qt.ArrowType.RightArrow)
+        set_icon(self.more_button, 'right', 'soft')
         self.more_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.more_button.toggled.connect(self._show_more)
 
-        self.form = form = QFormLayout()
+        self.form = form = form_layout()
         form.addRow('CAN log (BLF)', self.path_row(self.log, lambda: self._browse(
             self.log, 'CAN log', 'BLF logs (*.blf)')))
         rows = {}
@@ -898,9 +939,8 @@ class LogScenarioDialog(Dialog):
         add('start', 'Start, ms', self.start)
         add('duration', 'Duration, ms', self.duration)
         self.rows = rows
-        note = QLabel('The scenario file is written next to the project. Logged ECU outputs are shown, never judged: '
-                      'without a baseline the run ends as NOT CHECKED.')
-        note.setWordWrap(True)
+        note = text_line('The scenario file is written next to the project. Logged ECU outputs are shown, never judged: '
+                         'without a baseline the run ends as NOT CHECKED.', 'soft')
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.create_button = buttons.addButton('Create scenario', QDialogButtonBox.ButtonRole.AcceptRole)
         self.create_button.setDefault(True)
@@ -921,7 +961,7 @@ class LogScenarioDialog(Dialog):
         self.check_table.setTabKeyNavigation(False)
         self.check_table.setMinimumHeight(200)
         self.check_table.hide()
-        layout = QVBoxLayout(self)
+        layout = self.body(self.windowTitle(), 'Replay the inputs of a CAN log into the generated code.')
         layout.addLayout(form)
         layout.addLayout(check_row)
         layout.addWidget(self.check_table, 1)
@@ -938,7 +978,7 @@ class LogScenarioDialog(Dialog):
         self._check_missing()
 
     def _show_more(self, shown):
-        self.more_button.setArrowType(Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow)
+        set_icon(self.more_button, 'down' if shown else 'right', 'soft')
         for row in ('start', 'duration'):
             self.form.setRowVisible(self.rows[row], shown)
         self._fit()
@@ -1014,7 +1054,7 @@ class LogScenarioDialog(Dialog):
             _, word, color = CHECK_STATES[order.index(entry['state'])]
             frames = '' if entry['frames'] is None else str(entry['frames'])
             for column, text in enumerate((word, entry['name'], entry['source'], frames, entry['text'])):
-                fill(self.check_table, row, column, text, color=QColor(color) if color and column == 0 else None,
+                fill(self.check_table, row, column, text, color=color if color and column == 0 else None,
                      align_right=column == 3)
         header = self.check_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -1067,7 +1107,7 @@ class LogScenarioDialog(Dialog):
         self.dbc.insertRow(row)
         file = QTableWidgetItem(str(path))
         item = QTableWidgetItem(channel)
-        item.setForeground(QBrush(QColor('#191919')))
+        item.setForeground(QBrush(theme.qcolor('text')))
         self.dbc.setItem(row, 0, file)
         self.dbc.setItem(row, 1, item)
         self._check_missing()
@@ -1097,7 +1137,7 @@ class LogScenarioDialog(Dialog):
             item = self.dbc.item(row, 0)
             if item is not None:
                 gone = item.text().strip() in missing
-                item.setIcon(icon('unchecked', '#a3201a') if gone else QIcon())
+                item.setIcon(icon('unchecked', 'bad') if gone else QIcon())
                 item.setToolTip(f'Missing: {item.text()}' if gone else item.text())
         self.dbc.blockSignals(False)
         if missing:
@@ -1202,8 +1242,7 @@ class LogScenarioDialog(Dialog):
 class RunSettingsDialog(Dialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
-        self.setWindowTitle('Settings of a run')
-        self.resize(560, 460)
+        self.setWindowTitle('Run settings')
         self.warmup = QLineEdit(settings.warmup_ms)
         digits_only(self.warmup)
         self.warmup.setPlaceholderText('none')
@@ -1216,22 +1255,37 @@ class RunSettingsDialog(Dialog):
         self.time_tolerance = QLineEdit(settings.time_tolerance_ms)
         digits_only(self.time_tolerance)
         self.time_tolerance.setPlaceholderText('none')
-        form = QFormLayout()
-        form.addRow('Warm-up of CSV scenarios, ms', self.warmup)
-        form.addRow('Comparison policy file', self.path_row(self.policy, self._browse_policy))
-        form.addRow('Extra compiler arguments', self.cflags)
-        form.addRow('Tolerances of test cases', self.tolerances)
-        form.addRow('Time tolerance of test cases, ms', self.time_tolerance)
-        note = QLabel('A log scenario takes its warm-up from its own file. The tolerances are physical and hold where a '
-                      'test case gives none.')
-        note.setWordWrap(True)
+        for edit in (self.cflags, self.tolerances):
+            edit.setProperty('entry', True)
+            edit.setTabChangesFocus(True)
+            edit.setFixedHeight(76)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.addLayout(form)
-        layout.addWidget(note)
+        layout = self.body('Run settings', 'They hold for every run of this project.')
+        for title, note, rows in (
+                ('Build and comparison', 'A log scenario takes its warm-up from its own file.',
+                 (('Warm-up of CSV scenarios, ms', self.warmup),
+                  ('Comparison policy file', self.path_row(self.policy, self._browse_policy)),
+                  ('Extra compiler arguments', self.cflags))),
+                ('Test cases', 'The tolerances are physical and hold where a test case gives none.',
+                 (('Tolerances', self.tolerances), ('Time tolerance, ms', self.time_tolerance)))):
+            head = QVBoxLayout()
+            head.setSpacing(0)
+            head.addWidget(text_line(title, bold=True))
+            head.addWidget(text_line(note, 'soft'))
+            layout.addSpacing(theme.TIGHT)
+            layout.addLayout(head)
+            form = form_layout()
+            for label, content in rows:
+                label = QLabel(label)
+                # The fields of both parts begin at the same place.
+                label.setMinimumWidth(190)
+                form.addRow(label, content)
+            layout.addLayout(form)
+        layout.addStretch(1)
         layout.addWidget(buttons)
+        self.fit(620)
 
     def _accept(self):
         from sil_testcase import parse_tolerances
@@ -1261,16 +1315,18 @@ HELP = """
 <p><b>Open project...</b> or <b>New from codegen folder...</b>, or drop either on the window. For a new project check
 the lines marked as a proposal, then <b>Use this order</b>.</p>
 <h2>2. Run</h2>
-<p>Choose or drop a scenario; <b>New from CAN log...</b> makes one from a BLF log, and
+<p>Choose a scenario in the list on the left, or drop one; a result stays in the list and is a click away.
+<b>Add</b> above the list makes new ones: <b>New from CAN log...</b> makes one from a BLF log, and
 <b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
 where every input gets its values, before anything is built. <b>Log to test case...</b> writes the inputs of a log
-as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b> open a table with one row per step: under
+as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b>
+open a table above the result, with one row per step; the scope shades the time of the current step. Under
 Set an input keeps its value until a later step changes it (grey), under Expect stands what an output must be, such as
-80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. <b>Signals...</b> chooses the columns, <b>Save and run</b>
+80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. <b>Signals...</b> chooses the columns, <b>Save and run</b> (F5)
 marks the checks that failed, and <b>Take over outputs</b> writes what the last run gave into the selected cells;
 check those values, because a fault of the code would become an expected value. Then <b>Run</b>.</p>
 <h2>3. Read the verdict</h2>
-<table cellpadding="2">
+<table>
 <tr><td>PASS</td><td>All expected values match.</td></tr>
 <tr><td>UNCHANGED</td><td>Same outputs as the baseline, which may hold the same fault.</td></tr>
 <tr><td>FAIL</td><td>An expected value differs.</td></tr>
@@ -1286,43 +1342,74 @@ about timing, the target compiler or the hardware.</p>
 <p>After FAIL or CHANGED the first difference is selected; <b>Next difference</b> walks through the others. The
 inspector on the right shows who writes the signal, and what that component reads, at the end of the tick and of the
 tick before. Elements that are connected but that its code never reads are left out and only counted.
-Where the component ran before an input was written, a note below that input says which value it used; it also says so
-where the order does not tell.
+A dot marks a value that changed in this tick. Where the component ran before its inputs were written, a note below the
+list says which value it used; it also says so where the order does not tell.
 Click a wrong input to follow it; <b>Back</b> returns. If the values the component used are right and its output is
 wrong, look for the fault in that component.</p>
+<p><b>Fault trace</b> shows this way at once: the components from the start of the difference to those that took it
+over, on one time axis. <i>Starts here</i> means that everything other components gave it was compared and matches up to
+there; <i>First seen here</i> means that something was not compared, which the line above names.</p>
 <p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value
 is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
+<h2>The workbench</h2>
+<p><b>Overview</b> says what was run, what it was compared with, whether its files changed since and which signals
+differ. <b>System</b> draws the component that writes the selected signal with what feeds it and who reads it, above the
+curves; the border of a component and &Delta; show a difference at the cursor. A click follows a signal or a component, a
+double click opens the curve at the same time. <b>Scope</b> gives the curves the whole place. The divider between the
+two can be dragged; <b>Reset layout</b>, under <b>View</b> in <b>More</b>, puts every part back.</p>
 <h2>5. Compare a new release</h2>
 <p><b>Save as baseline</b> records the outputs. After a change of the code, choose it under <b>Compare with</b>.</p>
 <h2>Signals and scope</h2>
-<p>A click plots a signal in a preview lane that the next click replaces; its check box keeps it. The list shows
-<b>All</b>, <b>Different</b> or <b>In scope</b>. In the scope a click moves the cursor, a drag pans, the wheel zooms,
-<b>Cursor B</b> measures differences. Rest the mouse on a curve to read its value. <b>Previous change</b> and
-<b>Next change</b> move the cursor to where the selected signal changes. <b>Fit time</b> and <b>Fit values</b>, in
-the menu of <b>Fit</b>, leave the other axis alone; the menu of a lane (right click) fixes its value range.
-<b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in the shown time.
-Thick line: expected; thin lines beside it: tolerance; blue: time in which the value may come; triangles: limits of a
-test case; dashed: baseline; points: logged. Red: mismatch; orange:
-changed; hatched: warm-up; yellow strip: no input samples; purple strip: NaN or infinite. Below:
-<b>Differences</b>, <b>Connections</b>, <b>Assumptions</b>, <b>Log</b>.</p>
+<p>The list shows the signals that differ first, then the others under the component that writes them, each with its
+value at the cursor. A click plots a signal in a preview lane that the next click replaces; its check box keeps it. A
+double click on one that differs goes to its first tick. <b>In scope</b> lists only the plotted ones, and Ctrl+1 only those
+that differ.</p>
+<p>In the <b>Scope</b> and the <b>Fault trace</b> a click moves the cursor, a drag of a cursor moves it too, another drag
+pans, the wheel zooms, and <b>Cursor B</b> (or Ctrl+click) measures differences.
+Rest the mouse on a curve to read its value. <b>Go to difference</b> zooms to where the selected signal differs, in time
+and in value. <b>Previous change</b> and <b>Next change</b> move the cursor to where the selected signal changes. In the
+menu of <b>Fit</b>, <b>Fit time</b> and <b>Fit values</b> leave the other axis alone; the menu of a lane (right click)
+fixes its value range. <b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in
+the shown time. The time of the cursor stands below the curves.</p>
+<h2>Colors of the curves</h2>
+<table>
+<tr><td>Curve</td><td>The value of the run; a signal keeps its color wherever it is shown</td></tr>
+<tr><td>Red curve</td><td>The value is wrong; the dashed line on it is what was expected</td></tr>
+<tr><td>Orange curve</td><td>The value changed; the dashed line on it is the baseline</td></tr>
+<tr><td>Green line below</td><td>The value was compared here and is right</td></tr>
+<tr><td>No line below</td><td>Nothing was compared here, so the curve says nothing about right or wrong</td></tr>
+<tr><td>Thin pair</td><td>The tolerance around the expected value</td></tr>
+<tr><td>Line with triangles</td><td>The limits of a test case</td></tr>
+<tr><td>Blue area</td><td>The time in which an expected value may come</td></tr>
+<tr><td>Dashed</td><td>Expected or baseline, where it differs</td></tr>
+<tr><td>Points</td><td>Logged values</td></tr>
+<tr><td>Hatched</td><td>The warm-up, which is not judged</td></tr>
+<tr><td>Dark yellow line below</td><td>No input samples in the log</td></tr>
+<tr><td>Purple bar below</td><td>Not a number, or infinite</td></tr>
+</table>
+<p>A test case that is edited shades the time of its current step. A right click on a bar or a title, or <b>View</b> under
+<b>More</b>, hides parts of the window. The buttons at the right of the verdict
+open the assumptions and the <b>Log</b> below the scope.</p>
 <h2>Shortcuts</h2>
-<table cellpadding="2">
+<table>
+<tr><td>Ctrl+K</td><td>Find a command by its name, as the box in the middle of the toolbar</td></tr>
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
 <tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>
-<tr><td>F5 / Shift+F5</td><td>Run / stop</td></tr>
+<tr><td>F5 / Shift+F5</td><td>Run, or save and run the test case that is edited / stop</td></tr>
 <tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
 <tr><td>Ctrl+Shift+O</td><td>Choose a folder of tests</td></tr>
 <tr><td>Ctrl+F5 / Ctrl+Shift+F5</td><td>Run all tests of the folder / those that are not good</td></tr>
 <tr><td>F8</td><td>Next test that is not good</td></tr>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
-<tr><td>Ctrl+F</td><td>Search the signals</td></tr>
-<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Differences / Connections / Assumptions / Log</td></tr>
+<tr><td>Ctrl+F</td><td>Search the signals; in a test case, choose its signals</td></tr>
+<tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Signals that differ / System / Assumptions / Log</td></tr>
 <tr><td>Escape</td><td>Close the area below the scope</td></tr>
+<tr><td>G</td><td>Fault trace</td></tr>
 <tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>
 <tr><td>Ctrl+Left / Ctrl+Right</td><td>Previous / next change of the selected signal</td></tr>
 <tr><td>F / C / Z / B</td><td>Fit the run / fit the cursors / zoom box / cursor B</td></tr>
-<tr><td>T / V</td><td>Fit time / fit values</td></tr>
+<tr><td>T / V / D</td><td>Fit time / fit values / fit the difference</td></tr>
 <tr><td>Ctrl+E / Ctrl+Shift+E</td><td>Export CSV / picture</td></tr>
 <tr><td>Ctrl+, / F1</td><td>Run settings / this help</td></tr>
 </table>
@@ -1337,16 +1424,16 @@ class ValueRangeDialog(Dialog):
         self.setWindowTitle('Fixed value range')
         self.low, self.high = QLineEdit(f'{low:.6g}'), QLineEdit(f'{high:.6g}')
         self.problem = QLabel()
-        self.problem.setStyleSheet('color: #a3180e;')
+        theme.set_tone(self.problem, 'bad')
         self.values = None
-        form = QFormLayout()
+        form = form_layout()
         suffix = f' [{unit}]' if unit else ''
         form.addRow(f'Smallest value{suffix}', self.low)
         form.addRow(f'Largest value{suffix}', self.high)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
+        layout = self.body('Fixed value range', 'Neither Fit nor the zoom box changes the range of this lane then.')
         layout.addLayout(form)
         layout.addWidget(self.problem)
         layout.addWidget(buttons)
@@ -1366,14 +1453,39 @@ class ValueRangeDialog(Dialog):
 
 
 class HelpDialog(Dialog):
+    """One page per part of the help, with their titles on the left."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Help')
-        self.resize(760, 640)
-        text = QTextBrowser()
-        text.setHtml(HELP)
+        self.resize(940, 640)
+        self.pages = [part.split('</h2>', 1) for part in HELP.split('<h2>')[1:]]
+        self.titles = QListWidget()
+        # Before it measures its lines, whose height comes from the style.
+        self.titles.ensurePolished()
+        self.titles.addItems([title for title, _ in self.pages])
+        self.titles.setFixedWidth(210)
+        self.text = QTextBrowser()
+        self.text.setProperty('plain', True)
+        self.titles.currentRowChanged.connect(self._show)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
-        layout = QVBoxLayout(self)
-        layout.addWidget(text)
+        layout = self.body('Help')
+        row = QHBoxLayout()
+        row.setSpacing(theme.WIDE)
+        row.addWidget(self.titles)
+        row.addWidget(self.text, 1)
+        layout.addLayout(row, 1)
         layout.addWidget(buttons)
+        self.titles.setCurrentRow(0)
+
+    def _show(self, row):
+        title, content = self.pages[row]
+        # The colors are taken now, because the theme may have changed while the dialog was closed.
+        self.text.document().setDefaultStyleSheet(
+            f'td {{ padding: 5px 24px 5px 0; }} p {{ line-height: 135%; }} b {{ color: {theme.color("accent")}; }}')
+        self.text.setHtml(f'<h2>{title}</h2>{content}')
+
+    def showEvent(self, event):
+        self._show(max(self.titles.currentRow(), 0))
+        super().showEvent(event)

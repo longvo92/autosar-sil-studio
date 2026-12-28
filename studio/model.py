@@ -14,6 +14,8 @@ DTYPES = {'uint8': '<u1', 'boolean': '<u1', 'sint8': '<i1', 'uint16': '<u2', 'si
           'sint32': '<i4', 'float32': '<f4', 'float64': '<f8'}
 BOOLEAN_TEXTS = {0: 'FALSE', 1: 'TRUE'}
 MISMATCH, CHANGE = 'mismatch', 'change'
+# When a component read a value, seen from the one that wrote it in the same tick.
+AFTER, BEFORE, MIXED, UNKNOWN = 'after', 'before', 'mixed', 'unknown'
 # What has readers by its connection, but none whose code reads it.
 UNREAD = 'Not read'
 # The groups of the signal list: what the scenario sets, and below a component its variables and calls.
@@ -148,6 +150,19 @@ def decimate(values, start, stop, bins):
     for offset, part in enumerate((first, low, high, last, last)):
         result[offset::5] = part
     return ticks, result
+
+
+def read_order(order, served, writer, reader):
+    """Whether reader ran AFTER writer in a tick and so used the value of that tick, BEFORE it, or MIXED; UNKNOWN if
+    one of them also ran as a server. order names the component of every scheduled runnable that ran, in the order in
+    which they ran; served the components whose server functions were called, at times that order does not show."""
+    reads = [position for position, instance in enumerate(order) if instance == reader]
+    writes = [position for position, instance in enumerate(order) if instance == writer]
+    if (reads or reader in served) and (writes or writer in served) and served & {reader, writer}:
+        return UNKNOWN
+    if not reads or not writes or min(reads) > max(writes):
+        return AFTER
+    return BEFORE if max(reads) < min(writes) else MIXED
 
 
 def spans(ticks):
@@ -383,6 +398,22 @@ class Run:
             self._cache[key] = None if np.isnan(low).all() and np.isnan(high).all() else (low, high)
         return self._cache[key]
 
+    def compared_until(self, column, kind, tick):
+        """Whether a column was compared in every tick up to this one, a warm-up left out."""
+        if kind == CHANGE:
+            return column.index in self._baseline
+        if 'judged' not in self._expected.get(column.index, {'judged': None}):
+            # The expected values of a CSV file or a log fill every tick.
+            return True
+        expected = self.expected(column)
+        if expected is None:
+            return False
+        first = min(-(-self.metadata['warmup_ms'] // self.tick_ms), tick)
+        judged = ~np.isnan(expected[first:tick + 1])
+        for side in self.limits(column) or ():
+            judged = judged | ~np.isnan(side[first:tick + 1])
+        return bool(judged.all())
+
     def limit_text(self, column, tick, physical=True):
         """The limits of one tick in words, or an empty text."""
         found = self.limits(column, physical)
@@ -406,6 +437,16 @@ class Run:
                     np.maximum(part, amount, out=part)
             self._cache[key] = result
         return self._cache[key]
+
+    def wanted_text(self, column, tick, equal, physical=True, unit='', tolerance=True):
+        """Everything that is expected in a tick: the value, given as the text equal, and the limits. A step can have
+        both, and either of them can be what the run missed."""
+        parts = []
+        for text, limits in ((equal, False), (self.limit_text(column, tick, physical), True)):
+            if text:
+                parts.append(self.with_tolerance(column, tick, text, physical, unit, limits) if tolerance
+                             else text + unit)
+        return ' and '.join(parts)
 
     def with_tolerance(self, column, tick, text, physical=True, unit='', limits=False):
         """Add to an expected value, or to limits, in words how far and how long the actual one may differ from it."""

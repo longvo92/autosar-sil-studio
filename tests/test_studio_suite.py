@@ -41,7 +41,7 @@ class TestSuiteWindow(WindowCase):
 
     def test_run_look_repair_and_run_again(self):
         window = self.open('repair')
-        self.assertTrue(window.suite_dock.isHidden())
+        self.assertEqual(window.suite.panel.folders, {})
         self.assertFalse(window.act_suite_run.isEnabled())
         test_case(self.tests / 'silent.json', None)
         (self.tests / 'broken.json').write_text('{"steps": [', encoding='utf-8')
@@ -146,7 +146,7 @@ class TestSuiteWindow(WindowCase):
         self.assertEqual(set(self.verdicts(window).values()), {'NOT RUN'})
         self.run_suite(window)
         panel = window.suite.panel
-        hidden = lambda: [name for name, item in panel.items.items() if item.isHidden()]  # noqa: E731
+        hidden = lambda: [name for name in window.suite.tests if panel.items[name].isHidden()]  # noqa: E731
         panel.only_bad.setChecked(True)
         self.assertEqual(hidden(), ['good.json'])
         panel.only_bad.setChecked(False)
@@ -168,7 +168,7 @@ class TestSuiteWindow(WindowCase):
         self.assertFalse(other.suite_dock.isHidden())
         # A folder that is gone is no reason for a message with every start.
         other.act_suite_close.trigger()
-        self.assertTrue(other.suite_dock.isHidden())
+        self.assertEqual((other.suite.tests, other.scenario() in other.scenario_paths), ({}, True))
         self.assertEqual(self.messages, [])
 
     def test_baselines_of_subfolders(self):

@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -160,6 +161,8 @@ class TestSil(unittest.TestCase):
         real_run = subprocess.run
         # Resolve before patching subprocess.run, which the Visual Studio lookup also uses.
         cmake, ctest = find_cmake(), find_ctest()
+        # The same for the name of the system, which Python asks a command for when Windows does not answer; it is kept.
+        platform.uname()
 
         def capture(command, **kwargs):
             commands.append(command)

@@ -1,16 +1,17 @@
-"""The signal list: every signal once, under the component that writes it, with search, filters and check boxes that
-pin a signal to the scope."""
+"""The signal list: first the signals that differ, then every other one under the component that writes it, each with
+its value at the cursor; with search, filters and check boxes that pin a signal to the scope."""
 from functools import lru_cache
 import json
 
 from PySide6.QtCore import QMimeData, Qt, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QHBoxLayout, QLineEdit, QStyle,
-                               QStyledItemDelegate, QStyleOptionViewItem, QToolButton,
+from PySide6.QtGui import QBrush
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QHBoxLayout, QLineEdit, QLabel, QStyle,
+                               QStyledItemDelegate, QToolButton,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from studio import theme
 from studio.icons import icon
-from studio.model import CHANGE, MISMATCH
+from studio.model import CHANGE, MISMATCH, number_text
 from studio.names import shorten
 from studio.scope import KEYS_MIME
 
@@ -21,8 +22,61 @@ NAME_ROLE = Qt.ItemDataRole.UserRole + 2
 ALL, DIFFERENT, IN_SCOPE = 'all', 'different', 'scope'
 # With more signals than this the groups start closed, except those with a difference.
 LONG_LIST = 60
-# The frame of a check box.
-FRAME = '#7a7a76'
+# The width at the end of a line that belongs to the value at the cursor.
+VALUE_WIDTH = 76
+
+
+def difference_text(run, column, kind):
+    """What a signal that differs has at its first tick, and what was wanted there."""
+    ticks = run.marked_ticks(column, kind)
+    tick = int(ticks[0])
+    sample = run.sample(column, tick)
+    other = sample.expected if kind == MISMATCH else sample.baseline
+    actual = 'no value' if sample.physical is None else number_text(sample.physical)
+    wanted = '' if other is None else number_text(other)
+    if sample.text:
+        actual += f' {sample.text}'
+    if other is not None and column.enum and int(other) in column.enum:
+        wanted += f' {column.enum[int(other)]}'
+    unit = f'  [{column.unit}]' if column.unit else ''
+    wanted = run.wanted_text(column, tick, wanted, unit=unit) if kind == MISMATCH else wanted and wanted + unit
+    wanted = wanted or f'no value{unit}'
+    what = 'differs from its expected value' if kind == MISMATCH else 'differs from the baseline'
+    return (f'{what} in {len(ticks)} tick{"" if len(ticks) == 1 else "s"}, first at {run.time_ms(tick)} ms: '
+            f'now {actual}, {"expected" if kind == MISMATCH else "baseline"} {wanted}')
+
+
+def comparison_notes(run):
+    """What a comparison with a baseline could not compare."""
+    result = (run.baseline_info or {}).get('result', {}) if run is not None else {}
+    notes = [f'Cannot compare with the baseline: {result["reason"]}'] if result.get('reason') else []
+    return notes + [f'{label}: {", ".join(result[key])}' for key, label in (
+        ('only_in_baseline', 'Only in the baseline'), ('only_in_this_run', 'Only in this run'),
+        ('retyped', 'Changed type')) if result.get(key)]
+
+
+class Values(QStyledItemDelegate):
+    """Draws the value of a signal at the end of its line. Asked for the lines in view only, so that the cursor moves as
+    fast in a project with many signals."""
+
+    def __init__(self, tree):
+        super().__init__(tree)
+        # (text, name of a color) of a column key, or None while there is no result.
+        self.value_of = None
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        key = index.data(KEY_ROLE)
+        if not key or self.value_of is None:
+            return
+        text, role = self.value_of(key)
+        painter.save()
+        painter.setFont(option.font)
+        painter.setPen(theme.qcolor(role))
+        area = option.rect.adjusted(option.rect.width() - VALUE_WIDTH, 0, -6, 0)
+        painter.drawText(area, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                         option.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, area.width()))
+        painter.restore()
 
 
 class Search(QLineEdit):
@@ -39,20 +93,6 @@ class Search(QLineEdit):
             super().keyPressEvent(event)
 
 
-class Boxes(QStyledItemDelegate):
-    """Draws a clear frame around the check boxes; that of the style can hardly be seen on white."""
-
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        option = QStyleOptionViewItem(option)
-        self.initStyleOption(option, index)
-        if option.features & QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator:
-            box = option.widget.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option,
-                                                       option.widget)
-            painter.setPen(QColor(FRAME))
-            painter.drawRect(box.adjusted(0, 0, -1, -1))
-
-
 class Tree(QTreeWidget):
     """A click on a check box pins or unpins and does nothing else: the selection, and with it what is shown, stays."""
 
@@ -61,7 +101,9 @@ class Tree(QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._boxed, self._pressed = False, False
-        self.setItemDelegate(Boxes(self))
+        self.values = Values(self)
+        self.setFont(theme.code_font())
+        self.setItemDelegate(self.values)
 
     def box_at(self, position):
         """The item whose check box is at a position, or None."""
@@ -138,6 +180,8 @@ class SignalList(QWidget):
     # A check box of a signal was changed: (column key, checked).
     toggled = Signal(str, bool)
     selected = Signal(str)
+    # A double click or Enter on a signal that differs: its column key.
+    opened = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -171,13 +215,17 @@ class SignalList(QWidget):
         # Always there, so that filtering does not change the width and with it every shortened name.
         self.tree.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, theme.GAP)
+        layout.setSpacing(theme.GAP)
         layout.addWidget(self.search)
         layout.addLayout(row)
+        self.notes = QLabel()
+        self.notes.setWordWrap(True)
+        theme.set_tone(self.notes, 'warn')
+        layout.addWidget(self.notes)
         layout.addWidget(self.tree, 1)
-        # Column key to its item.
-        self.items = {}
+        # Column key to its item, and the keys of those that differ.
+        self.items, self.different = {}, set()
         # The width of a name does not change; a rerun measures none of them again.
         self._width_of = lru_cache(maxsize=None)(self.tree.fontMetrics().horizontalAdvance)
         self._pinned, self._preview = set(), None
@@ -191,6 +239,8 @@ class SignalList(QWidget):
         self.tree.currentItemChanged.connect(self._current)
         # A click on the current signal selects it again after something else was selected in another view.
         self.tree.itemClicked.connect(self._current)
+        self.tree.itemActivated.connect(lambda item, _: item.data(0, KEY_ROLE) in self.different
+                                        and self.opened.emit(item.data(0, KEY_ROLE)))
         self.set_run(None)
 
     # -- content ----------------------------------------------------------------------
@@ -202,22 +252,33 @@ class SignalList(QWidget):
         self.tree.clear()
         self.items, self._open, self._labelled = {}, None, None
         self._pinned, self._preview = set(), None
-        different, tree = 0, run.tree() if run else []
+        self.show_values(None)
+        notes = comparison_notes(run)
+        self.notes.setText('\n'.join(notes))
+        self.notes.setVisible(bool(notes))
+        tree = run.tree() if run else []
+        differences = [column for _, column, _ in run.differences()] if run else []
+        self.different = {column.key for column in differences}
+        different = len(differences)
         opened = sum(len(columns) for _, groups in tree for _, columns in groups) <= LONG_LIST
+        if differences:
+            top = self._top(f'{different} different')
+            top.setForeground(0, QBrush(theme.qcolor('bad' if run.marked_columns(MISMATCH) else 'change')))
+            top.setToolTip(0, 'The signals that differ, the earliest first. Double click one to go to its first tick.')
+            for column in differences:
+                self._add(run, column.writer or '', top, column)
+            top.setExpanded(True)
         for title, groups in tree:
-            before = different
-            top = QTreeWidgetItem(self.tree, [title])
-            font = top.font(0)
-            font.setBold(True)
-            top.setFont(0, font)
-            top.setToolTip(0, title)
+            groups = [(group, [column for column in columns if column.key not in self.different])
+                      for group, columns in groups]
+            if not any(columns for _, columns in groups):
+                continue
+            top = self._top(title)
             for group, columns in groups:
-                parent = top
-                if group:
-                    parent = QTreeWidgetItem(top, [group])
+                parent = QTreeWidgetItem(top, [group]) if group and columns else top
                 for column in columns:
-                    different += self._add(run, title, parent, column)
-            top.setExpanded(expanded.get(title, opened) or different > before)
+                    self._add(run, title, parent, column)
+            top.setExpanded(expanded.get(title, opened))
         self.tree.blockSignals(False)
         button = self.buttons[DIFFERENT]
         button.setText(f'Different ({different})' if different else 'Different')
@@ -229,8 +290,16 @@ class SignalList(QWidget):
         self.apply_filter()
         self._label()
 
+    def _top(self, title):
+        top = QTreeWidgetItem(self.tree, [title])
+        font = top.font(0)
+        font.setWeight(theme.STRONG)
+        top.setFont(0, font)
+        top.setToolTip(0, title)
+        return top
+
     def _add(self, run, title, parent, column):
-        """Add one signal; return whether it differs."""
+        """Add one signal."""
         marks = run.marks(column)
         item = QTreeWidgetItem(parent, [column.label])
         item.setData(0, KEY_ROLE, column.key)
@@ -247,20 +316,14 @@ class SignalList(QWidget):
         if column.unit:
             lines.append(f'unit {column.unit}')
         if MISMATCH in marks:
-            item.setIcon(0, icon('mismatch', '#b3261e'))
-            lines.append('mismatch: differs from its expected value')
+            item.setIcon(0, icon('mismatch', 'bad'))
+            lines.append(difference_text(run, column, MISMATCH))
         if CHANGE in marks:
             if MISMATCH not in marks:
-                item.setIcon(0, icon('change', '#b86b00'))
-            lines.append('changed: differs from the baseline')
+                item.setIcon(0, icon('change', 'change'))
+            lines.append(difference_text(run, column, CHANGE))
         item.setData(0, Qt.ItemDataRole.ToolTipRole, '\n'.join(lines))
         self.items[column.key] = item
-        if marks:
-            node = parent
-            while node is not None:
-                node.setExpanded(True)
-                node = node.parent()
-        return bool(marks)
 
     def _label(self):
         """Shorten the names of each group for the width of the list, so that they can still be told apart."""
@@ -277,12 +340,17 @@ class SignalList(QWidget):
             while node is not None:
                 depth, node = depth + 1, node.parent()
             mark = 20 if any(not item.icon(0).isNull() for item in items) else 0
-            width = self.tree.viewport().width() - depth * self.tree.indentation() - check - mark - 8
+            width = self.tree.viewport().width() - depth * self.tree.indentation() - check - mark - VALUE_WIDTH - 8
             names = [item.data(0, NAME_ROLE) for item in items]
             for item, text in zip(items, shorten(names, width, self._width_of)):
                 if item.text(0) != text:
                     item.setText(0, text)
         self.tree.blockSignals(False)
+
+    def show_values(self, value_of):
+        """value_of gives (text, name of a color) of a column key at the cursor."""
+        self.tree.values.value_of = value_of
+        self.tree.viewport().update()
 
     # -- the scope and the selection ----------------------------------------------------
 
@@ -329,8 +397,13 @@ class SignalList(QWidget):
             self.buttons[name].setChecked(True)
             self.apply_filter()
 
+    def _offer_filters(self):
+        """The signals that differ are the first ones of the list anyway; their filter shows while Ctrl+1 uses it."""
+        self.buttons[DIFFERENT].setVisible(self.mode() == DIFFERENT)
+
     def apply_filter(self):
         words, mode = self.search.text().lower().split(), self.mode()
+        self._offer_filters()
         narrowed = bool(words) or mode != ALL
         nodes = []
 

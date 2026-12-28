@@ -4,27 +4,29 @@ What it shows is what Debug here stops at. It names the writing component only: 
 runnable wrote a value. The values of a tick are those at its end; where the schedule shows that a component read a
 signal before it was written, a note says so.
 """
+import numpy as np
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QVBoxLayout,
                                QWidget)
 
-from studio.icons import icon
-from studio.model import CHANGE, IRVS, MISMATCH, number_text
-from studio.values import (CHANGE_COLOR, AllValues, FitTable, TickTables, converted, enum_text, fill, keep_low,
-                           line)
+from studio import theme
+from studio.icons import set_icon
+from studio.model import AFTER, BEFORE, CHANGE, IRVS, MISMATCH, MIXED, UNKNOWN, number_text, read_order
+from studio.values import AllValues, FitTable, TickTables, converted, enum_text, fill, keep_low, line
 from studio.verdict import ElidedLabel
 
 
 # The names of the sections, as they are stored.
 VALUES, TICK = 'values', 'tick'
-MARKS = {MISMATCH: ('Differs from expected', '#fbdcd7', '#a3201a'),
-         CHANGE: ('Differs from baseline', '#fdeccb', '#8a5200')}
-TITLE_COLOR = QColor('#ececea')
-NOTE_COLOR = '#8a5200'
-END_OF_TICK = ('The value at the end of this tick. A note below a row says when the component cannot have read this '
+MARKS = {MISMATCH: ('Differs from expected', 'bad'),
+         CHANGE: ('Differs from baseline', 'change')}
+TITLE_COLOR = 'title'
+CHANGED = '\u2022'
+END_OF_TICK = ('The value at the end of this tick. A note below the list says when the component cannot have read this '
                'one.')
+CHANGED_TIP = 'A dot marks a value that changed in this tick'
 TICK_BEFORE = 'The value at the end of the tick before'
+# What follows the name of the component whose values it is about.
 NOTE_BEFORE = 'read before it was written: used the tick before'
 NOTE_FIRST = 'read before it was written: used the initial value'
 NOTE_MIXED = 'mixed order: the value used depends on the runnable'
@@ -33,6 +35,7 @@ NOTE_SERVED = 'order not known: reader or writer also ran as a server'
 NAMED_READERS = 6
 # How the list of inputs and an open section share the height.
 LIST_SHARE, OPEN_SHARE = 1000, 2000
+LEAST_HEIGHT = 515
 
 
 def once(groups):
@@ -51,10 +54,39 @@ def same(first, second):
     return first == second or (first != first and second != second)
 
 
+class Card(QFrame):
+    """One value with what it is above it."""
+
+    def __init__(self, caption, tone):
+        super().__init__()
+        self.setProperty('card', True)
+        self.caption, self.value = QLabel(caption), QLabel()
+        theme.set_tone(self.caption, 'soft')
+        self.set_tone(tone)
+        self.value.setWordWrap(True)
+        self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.value.setFont(theme.code_font(theme.TITLE, strong=True))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
+        layout.setSpacing(0)
+        layout.addWidget(self.caption)
+        layout.addWidget(self.value)
+
+    def set_tone(self, tone):
+        theme.set_tone(self.value, tone, bold=True)
+
+    def show_text(self, text):
+        """A break may follow every underscore, so that a long literal of an enumeration is never cut."""
+        self.setVisible(bool(text))
+        self.value.setText(text.replace('_', '_\u200b'))
+
+
 class Section(QWidget):
     """A closed part of the inspector with a title that opens it."""
 
     toggled = Signal(bool)
+    # It is about to open, while its content is not there yet.
+    opening = Signal()
     # The user opened or closed it, so the choice is worth keeping.
     chosen = Signal()
 
@@ -64,7 +96,7 @@ class Section(QWidget):
         self.button.setText(title)
         self.button.setCheckable(True)
         self.button.setAutoRaise(True)
-        self.button.setArrowType(Qt.ArrowType.RightArrow)
+        set_icon(self.button, 'right', 'soft')
         self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.button.toggled.connect(self._apply)
@@ -86,7 +118,9 @@ class Section(QWidget):
         self.button.setChecked(value)
 
     def _apply(self, value):
-        self.button.setArrowType(Qt.ArrowType.DownArrow if value else Qt.ArrowType.RightArrow)
+        set_icon(self.button, 'down' if value else 'right', 'soft')
+        if value:
+            self.opening.emit()
         self.content.setVisible(value)
         self.toggled.emit(value)
 
@@ -118,43 +152,46 @@ class Inspector(QWidget):
 
     def _build(self):
         self.back, self.forward = (self._travel_button(text, arrow, delta, tip) for text, arrow, delta, tip in (
-            ('Back', Qt.ArrowType.LeftArrow, -1, 'Back to what was shown before'),
-            ('Forward', Qt.ArrowType.RightArrow, 1, 'Forward again')))
-        self.time = QLabel()
+            ('Back', 'left', -1, 'Back to what was shown before'),
+            ('Forward', 'right', 1, 'Forward again')))
         self.name = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
-        self._font(self.name, 11)
-        self.value = QLabel()
-        self.value.setWordWrap(True)
-        self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._font(self.value, 15)
+        self.name.setFont(theme.code_font(theme.HEADING + 1, strong=True))
+        self.actual, self.wanted, self.before = self.cards = (
+            Card('Actual', 'text'), Card('Expected', 'wanted'), Card('Baseline', 'baseline'))
+        self.value = self.actual.value
         self.mark = QLabel()
+        self.mark.setContentsMargins(8, 3, 8, 3)
         self.details = QLabel()
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.writer = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
-        self._font(self.writer, 10)
-        self.debug_button = QPushButton(icon('debug'), 'Debug here')
-        self.debug_button.setIconSize(QSize(20, 20))
-        self.debug_button.setMinimumHeight(32)
+        theme.set_tone(self.writer, 'soft')
+        self.debug_button = set_icon(QPushButton('Debug here'), 'debug', 'accent_text')
+        self.debug_button.setProperty('primary', True)
+        self.debug_button.setIconSize(QSize(18, 18))
+        self.debug_button.setMinimumHeight(34)
         self.debug_button.setAutoDefault(False)
         self.debug_button.clicked.connect(self._debug)
         self.note = QLabel()
         self.note.setWordWrap(True)
         # Room for two lines, so that the lists below do not move with the cursor.
         self.note.setMinimumHeight(2 * self.note.fontMetrics().lineSpacing() + 2)
-        rule = QFrame()
-        rule.setFrameShape(QFrame.Shape.HLine)
-        rule.setStyleSheet('color: #c4c4c0;')
+        theme.set_tone(self.note, 'soft')
 
-        self.list = FitTable(('Signal', 'end of tick', 'tick before', ''), flexible=(0,), least=130, preferred=6,
-                             lowest=5)
-        for position, tip in ((1, END_OF_TICK), (2, TICK_BEFORE)):
+        self.list = FitTable(('Signal', 'End of tick', 'Tick before', ''), flexible=(0,), least=130, preferred=6,
+                             lowest=3)
+        for position, tip in ((1, END_OF_TICK), (2, TICK_BEFORE), (3, CHANGED_TIP)):
             self.list.horizontalHeaderItem(position).setToolTip(tip)
+        self.list.horizontalHeaderItem(0).setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.list.setShowGrid(False)
         self.list.setTabKeyNavigation(False)
         self.list.cellClicked.connect(lambda row, _: self._follow(row))
         self.list.entered.connect(self._follow)
+        self.order_note = line(QLabel())
+        self.order_note.setWordWrap(True)
+        theme.set_tone(self.order_note, 'warn')
         self.read_by = line(QLabel())
+        theme.set_tone(self.read_by, 'soft')
         self.read_by.setWordWrap(True)
 
         self.values = AllValues()
@@ -169,52 +206,101 @@ class Inspector(QWidget):
         self.ticks.debug.connect(self.debug.emit)
         self.values_section = Section('Values of all shown signals', self.values)
         self.tick_section = Section('Runnables and calls of this tick', self.ticks)
-        for section in (self.values_section, self.tick_section):
+        for section, other in ((self.values_section, self.tick_section), (self.tick_section, self.values_section)):
+            # Two open sections leave each table only a few lines, and both at once would make the window higher.
+            section.opening.connect(lambda other=other: other.set_open(False))
             section.toggled.connect(lambda _, part=section: self._opened(part))
             section.chosen.connect(lambda: self.sections_chosen.emit(self.open_sections()))
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(4)
-        top = QHBoxLayout()
-        top.addWidget(self.back)
-        top.addWidget(self.forward)
-        top.addStretch(1)
-        top.addWidget(self.time)
-        layout.addLayout(top)
-        layout.addWidget(self.name)
+        layout.setContentsMargins(theme.SPACE, theme.GAP, theme.SPACE, theme.GAP)
+        layout.setSpacing(6)
         row = QHBoxLayout()
-        row.setSpacing(10)
-        row.addWidget(self.value)
+        row.addWidget(self.name, 1)
         row.addWidget(self.mark)
-        row.addStretch(1)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(self.writer, 1)
+        row.addWidget(self.back)
+        row.addWidget(self.forward)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(theme.GAP)
+        for card in self.cards:
+            row.addWidget(card, 1)
         layout.addLayout(row)
         layout.addWidget(self.details)
-        layout.addWidget(self.writer)
+        # Where the value differs over the whole run, apart from the values at the cursor.
+        self.differs = QWidget()
+        row = QHBoxLayout(self.differs)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.difference = QLabel()
+        self.difference.setWordWrap(True)
+        self.earlier, self.later = (self._step_button(arrow, way, tip) for arrow, way, tip in (
+            ('left', -1, 'Go to the difference of this signal before the cursor'),
+            ('right', 1, 'Go to the difference of this signal after the cursor')))
+        row.addWidget(self.difference, 1)
+        row.addWidget(self.earlier)
+        row.addWidget(self.later)
+        layout.addWidget(self.differs)
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(theme.SPACE)
         row.addWidget(self.debug_button)
         row.addWidget(self.note, 1)
         layout.addLayout(row)
-        layout.addWidget(rule)
         layout.addWidget(self.list, LIST_SHARE)
+        layout.addWidget(self.order_note)
         layout.addWidget(self.read_by)
         layout.addWidget(self.values_section)
         layout.addWidget(self.tick_section)
         layout.addStretch(0)
         self.layout_parts = layout
+        # Room for an open section. Without a fixed number a table that is just being filled makes the window higher.
+        self.setMinimumHeight(LEAST_HEIGHT)
 
-    def _font(self, label, size):
-        font = label.font()
-        font.setPointSize(size)
-        font.setBold(True)
-        label.setFont(font)
+    def _step_button(self, arrow, way, tip):
+        button = set_icon(QToolButton(), arrow, 'text')
+        button.setAutoRaise(True)
+        button.setToolTip(tip)
+        button.setAccessibleName(tip)
+        button.clicked.connect(lambda: self.go_to_difference(way))
+        return button
+
+    def _difference_ticks(self, column):
+        """Every differing tick of a column, sorted; kept, because each move of the cursor asks."""
+        found = self._differing.get(column.index)
+        if found is None:
+            run = self.run_data
+            found = self._differing[column.index] = np.union1d(run.marked_ticks(column, MISMATCH),
+                                                               run.marked_ticks(column, CHANGE))
+        return found
+
+    def go_to_difference(self, way):
+        """Move the cursor to the differing tick of the shown signal before (-1) or after (1) it."""
+        column = self.column
+        if column is None:
+            return
+        cursor = self.scope.cursor
+        ticks = self._difference_ticks(column)
+        position = int(np.searchsorted(ticks, cursor, side='right' if way > 0 else 'left')) - (way < 0)
+        if 0 <= position < len(ticks):
+            self.scope.set_cursor(int(ticks[position]), follow=True)
+
+    def _show_differences(self, column):
+        ticks = self._difference_ticks(column) if column is not None else []
+        self.differs.setVisible(len(ticks) > 0)
+        if not len(ticks):
+            return
+        count = f'{len(ticks)} tick{"" if len(ticks) == 1 else "s"}'
+        self.difference.setText(f'Differs from {self.run_data.time_ms(int(ticks[0]))} ms  \u00b7  {count}')
+        theme.set_tone(self.difference, 'bad' if self.run_data.marks(column)[0] == MISMATCH else 'change')
+        self.earlier.setEnabled(bool(ticks[0] < self.scope.cursor))
+        self.later.setEnabled(bool(ticks[-1] > self.scope.cursor))
 
     def _travel_button(self, text, arrow, delta, tip):
         button = QToolButton()
         button.setText(text)
-        button.setArrowType(arrow)
-        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        set_icon(button, arrow, 'text')
         button.setAutoRaise(True)
         button.setToolTip(tip)
         button.clicked.connect(lambda: self.travel(delta))
@@ -222,8 +308,15 @@ class Inspector(QWidget):
 
     # -- what is shown ----------------------------------------------------------------
 
+    def renew(self):
+        """Fill the lists again in the colors of the theme."""
+        self._structure = None
+        self.values.clear()
+        self.ticks.clear()
+        self.refresh()
+
     def set_run(self, run):
-        self.run_data = run
+        self.run_data, self._differing = run, {}
         self.target, self.history, self.position = None, [], -1
         self._structure, self._rows, self._had_second = None, [], False
         self.values.clear()
@@ -297,9 +390,6 @@ class Inspector(QWidget):
         self.tick_section.set_open(first == TICK)
 
     def _opened(self, section):
-        if section.open:
-            # Two open sections leave each table only a few lines.
-            (self.tick_section if section is self.values_section else self.values_section).set_open(False)
         self.layout_parts.setStretchFactor(section, OPEN_SHARE if section.open else 0)
         self._refresh_section(section)
 
@@ -337,11 +427,10 @@ class Inspector(QWidget):
 
     def _show_head(self):
         run, tick = self.run_data, self.scope.cursor
-        self.time.setText(f'{run.time_ms(tick)} ms')
-        self.time.setToolTip(f'Tick {tick}')
         column = self.column
-        for widget in (self.value, self.details):
+        for widget in (*self.cards, self.details):
             widget.setVisible(column is not None)
+        self._show_differences(column)
         if column is None:
             self.mark.hide()
             if self.target is None:
@@ -366,15 +455,20 @@ class Inspector(QWidget):
             text = sample.text if column.type == 'boolean' else f'{sample.text} ({number_text(value)}){unit}'
         else:
             text = number_text(value, 9 if column.is_float else 10) + unit
-        # A break may follow every underscore, so that a long literal of an enumeration is never cut.
-        self.value.setText(text.replace('_', '_\u200b'))
+        self.actual.show_text(text)
+        self._show_wanted(column, sample)
         kinds = [kind for kind in (MISMATCH, CHANGE) if tick in run.marked_ticks(column, kind)]
-        self.mark.setVisible(bool(kinds))
+        self.actual.set_tone(MARKS[kinds[0]][1] if kinds else 'text')
+        # One card beside the value says the same; two leave open from which of them it differs.
+        beside = [kind for kind, card in ((MISMATCH, self.wanted), (CHANGE, self.before)) if not card.isHidden()]
+        self.mark.setVisible(bool(kinds) and kinds != beside)
         if kinds:
-            _, background, foreground = MARKS[kinds[0]]
+            # The text comes after the style, because the label measures its room when the text changes.
+            self.mark.clear()
+            self.mark.setProperty('badge', MARKS[kinds[0]][1])
+            self.mark.style().unpolish(self.mark)
+            self.mark.style().polish(self.mark)
             self.mark.setText('\n'.join(MARKS[kind][0] for kind in kinds))
-            self.mark.setStyleSheet(f'background: {background}; color: {foreground}; font-weight: 600; '
-                                    'padding: 2px 6px; border-radius: 3px;')
         self.details.setText(self._details(column, sample).replace('_', '_\u200b'))
         self.details.setVisible(bool(self.details.text()))
 
@@ -388,22 +482,21 @@ class Inspector(QWidget):
             return 'External input'
         return f'{"Called" if column.kind == "call" else "Written"} by {column.writer}'
 
+    def _show_wanted(self, column, sample):
+        """What the scenario expects and what the baseline has, as far as there are any."""
+        run, tick, physical = self.run_data, self.scope.cursor, self.scope.physical
+        self.wanted.show_text(run.wanted_text(
+            column, tick, enum_text(column, converted(column, sample.expected, physical)), physical))
+        self.before.show_text('' if sample.baseline is None
+                              else enum_text(column, converted(column, sample.baseline, physical)))
+
     def _details(self, column, sample):
-        """The raw value where it differs, and expected, baseline and logged as far as there are any."""
+        """The raw value where it differs, and the logged one if there is any."""
         physical, parts = self.scope.physical, []
         if sample.raw is not None and sample.physical is not None and not same(sample.raw, sample.physical):
             unit = f' {column.unit}' if column.unit else ''
             parts.append(f'raw {number_text(sample.raw)}' if physical
                          else f'physical {number_text(sample.physical)}{unit}')
-        limits = self.run_data.limit_text(column, self.scope.cursor, physical)
-        if limits:
-            parts.append(f'expected {self.run_data.with_tolerance(column, self.scope.cursor, limits, physical, limits=True)}')
-        for label, value in (('expected', sample.expected), ('baseline', sample.baseline)):
-            if value is not None:
-                text = enum_text(column, converted(column, value, physical))
-                if label == 'expected':
-                    text = self.run_data.with_tolerance(column, self.scope.cursor, text, physical)
-                parts.append(f'{label} {text}')
         if sample.logged is not None and column.kind != 'logged':
             parts.append(f'logged {enum_text(column, converted(column, sample.logged, physical))} '
                          f'(at {number_text(sample.logged_ms)} ms)')
@@ -423,10 +516,10 @@ class Inspector(QWidget):
             note = f'Not available: {self.blocked}.'
         elif name is not None:
             call = column.kind == 'call'
-            note = f'Stops where this {"call is made" if call else "value is written"}.'
-            if self._held(column):
-                note += (' There is none in this tick, so it stops at an earlier one.' if call else
-                         ' It has not changed since the tick before, so it may stop at an earlier tick.')
+            # What it does otherwise is in the tooltip of the button.
+            note = '' if not self._held(column) else \
+                'There is no call in this tick, so it stops at an earlier one.' if call else \
+                'The value has not changed since the tick before, so it may stop at an earlier tick.'
         elif column is not None and column.kind == 'logged':
             note = 'No component computes it, so there is nothing to stop at.'
         elif (column.writer if column is not None else self.target[1]) is None:
@@ -480,17 +573,17 @@ class Inspector(QWidget):
         return groups
 
     def _show_list(self):
-        """Rows are (title, None, None), (None, column, None) for a value and (None, column, reader) for the note
-        below it, which is hidden while there is nothing to say."""
-        rows = []
+        """Rows are (title, None) and (None, column) for a value. What the order of the runnables says about the values
+        stands below the list, once for all of a component."""
+        rows, orders = [], []
         for title, columns, reader in self._groups():
-            rows.append((title if columns else f'{title}: none', None, None))
+            rows.append((title if columns else f'{title}: none', None))
             for column in columns:
-                rows.append((None, column, None))
+                rows.append((None, column))
                 # Only a value that another component writes can have been read before it was written.
                 if reader is not None and column.kind == 'signal' and column.writer not in (None, reader):
-                    rows.append((None, column, reader))
-        structure = self.target, [(title, column and column.key, reader) for title, column, reader in rows]
+                    orders.append((column.writer, reader))
+        structure = self.target, [(title, column and column.key) for title, column in rows]
         rebuilt = structure != self._structure
         if rebuilt:
             self._build_list(rows)
@@ -499,15 +592,12 @@ class Inspector(QWidget):
         tick = self.scope.cursor
         order = [instance for instance, _, _ in self.run_data.runnables(tick)]
         served = self.run_data.served(tick)
-        for row, (_, column, reader) in enumerate(rows):
+        notes = [(writer, self._order_note(order, served, writer, reader)) for writer, reader in dict.fromkeys(orders)]
+        self.order_note.setText('\n'.join(f'Values of {writer}: {note}' for writer, note in notes if note))
+        # Its place is kept while there may be a note, so that what is below does not move with the cursor.
+        self.order_note.setVisible(bool(orders))
+        for row, (_, column) in enumerate(rows):
             if column is None:
-                continue
-            if reader is not None:
-                note = self._order_note(order, served, column.writer, reader)
-                if note:
-                    self.list.item(row, 0).setText(note)
-                    self.list.item(row, 0).setToolTip(f'{column.name}: {note}')
-                self.list.setRowHidden(row, not note)
                 continue
             now, raw = self._cell(column, tick)
             before, earlier = self._cell(column, tick - 1) if tick else ('', None)
@@ -515,32 +605,23 @@ class Inspector(QWidget):
             source = (f'written by {column.writer}' if column.writer else
                       'external input' if column.kind == 'signal' else '')
             tooltip = '\n'.join(filter(None, (column.name, source, column.unit and f'unit {column.unit}')))
-            color = CHANGE_COLOR if changed else None
             if rebuilt:
                 fill(self.list, row, 0, column.label, tooltip=tooltip)
-            fill(self.list, row, 1, now, align_right=True, color=color)
-            fill(self.list, row, 2, before, align_right=True)
-            fill(self.list, row, 3, 'changed' if changed else '', color=color)
+            fill(self.list, row, 3, CHANGED if changed else '', foreground='accent',
+                 tooltip='Changed in this tick' if changed else '')
+            fill(self.list, row, 1, now, align_right=True)
+            fill(self.list, row, 2, before, align_right=True, foreground='soft')
         self.list.setVisible(bool(rows))
         if rebuilt:
-            self.list.set_names({row: column.label for row, (_, column, reader) in enumerate(rows)
-                                 if column is not None and reader is None})
+            self.list.set_names({row: column.label for row, (_, column) in enumerate(rows) if column is not None})
         self.list.fit()
         self._show_readers()
 
     def _order_note(self, order, served, writer, reader):
-        """What the order of the runnables of the tick says about the value that reader used, or ''. order names the
-        component of every scheduled runnable that ran, in the order in which they ran; served the components whose
-        server functions were called, at times that order does not show."""
-        reads = [position for position, instance in enumerate(order) if instance == reader]
-        writes = [position for position, instance in enumerate(order) if instance == writer]
-        if (reads or reader in served) and (writes or writer in served) and served & {reader, writer}:
-            return NOTE_SERVED
-        if not reads or not writes or min(reads) > max(writes):
-            return ''
-        if max(reads) < min(writes):
-            return NOTE_BEFORE if self.scope.cursor else NOTE_FIRST
-        return NOTE_MIXED
+        """What the order of the runnables of the tick says about the value that reader used, or ''; see
+        read_order."""
+        return {AFTER: '', BEFORE: NOTE_BEFORE if self.scope.cursor else NOTE_FIRST, MIXED: NOTE_MIXED,
+                UNKNOWN: NOTE_SERVED}[read_order(order, served, writer, reader)]
 
     def _cell(self, column, tick):
         """(text, value to compare) of a column at a tick."""
@@ -562,25 +643,19 @@ class Inspector(QWidget):
         self.list.set_names({})
         self.list.setRowCount(len(rows))
         self.list.reset_widths()
-        # The word appears with the cursor; the column has its width before that.
-        self.list.reserve(3, 'changed')
-        for row, (title, column, reader) in enumerate(rows):
-            if column is not None and reader is None:
+        # The dot appears with the cursor; the column has its width before that.
+        self.list.reserve(3, CHANGED)
+        for row, (title, column) in enumerate(rows):
+            if column is not None:
                 continue
             self.list.setSpan(row, 0, 1, 4)
-            if column is None:
-                item = fill(self.list, row, 0, title, color=TITLE_COLOR, foreground='#191919')
-                font = item.font()
-                font.setBold(True)
-                item.setFont(font)
-            else:
-                item = fill(self.list, row, 0, '', foreground=NOTE_COLOR)
-                font = item.font()
-                font.setItalic(True)
-                item.setFont(font)
-            # Neither a title nor a note is a line to walk to or to choose.
+            item = fill(self.list, row, 0, title, color=TITLE_COLOR, foreground='text')
+            font = item.font()
+            font.setWeight(theme.STRONG)
+            item.setFont(font)
+            # A title is no line to walk to or to choose.
             item.setFlags(Qt.ItemFlag.NoItemFlags)
-        first = next((row for row, (_, column, reader) in enumerate(rows) if column is not None and not reader), None)
+        first = next((row for row, (_, column) in enumerate(rows) if column is not None), None)
         if focused and first is not None:
             self.list.setCurrentCell(first, 0)
 
