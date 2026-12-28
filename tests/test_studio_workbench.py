@@ -1,4 +1,5 @@
 """The engineering workbench: the system above the curves, the header, the status line, the overview and the layout."""
+import json
 import unittest
 
 # The module, not its classes: a class in this namespace would run its tests a second time.
@@ -214,6 +215,25 @@ class TestCards(base.WindowCase):
         self.assertEqual(window.connections.delta.text(), '')
         self.assertFalse(window.inspector.differs.isVisible())
 
+    def test_raw_delta_uses_the_original_baseline_scaling(self):
+        window = self.window()
+        project = write_project(self.root / 'baseline scaling')
+        window.open_project(project)
+        folder = project.parent / 'baselines'
+        self.run_scenario(window, 'open.csv', save_baseline=folder)
+        write_project(project.parent, step=2)
+        manifest = json.loads(project.read_text(encoding='utf-8'))
+        manifest['signals']['Out_Value']['scaling']['numerator'][1] = '2'
+        project.write_text(json.dumps(manifest), encoding='utf-8')
+        self.assertTrue(window.compare_with(folder))
+        wait_until(lambda: not window.engine.running)
+        self.assert_state(window, 'CHANGED')
+        window.follow('signal:Out_Value')
+        window.scope.set_cursor(25)
+        self.assertEqual(window.connections.delta.text(), '\u0394 +2.8')
+        window.scope.set_physical(False)
+        self.assertEqual(window.connections.delta.text(), '\u0394 +1')
+
     def test_the_inspector_steps_through_the_differing_ticks(self):
         window = self.result('steps')
         window.follow('signal:Out_Value')
@@ -301,6 +321,35 @@ class TestWhatIsClaimed(base.WindowCase):
         settle()
         self.assertEqual(overview.facts['Files'].text(), 'Unchanged since the run')
 
+    def test_expected_values_are_not_claimed_when_warmup_covers_the_run(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'full warmup'))
+        window.run_settings.warmup_ms = '10000'
+        self.run_scenario(window, 'good.csv')
+        self.assert_state(window, 'NOT CHECKED')
+        self.assertTrue(window.run_data.judged_columns())
+        window.scope.view_buttons['overview'].click()
+        settle()
+        self.assertEqual(window.scope.overview.facts['Compared with'].text(), 'nothing')
+
+    def test_a_refused_baseline_is_not_claimed_as_a_comparison(self):
+        window = self.window()
+        project = write_project(self.root / 'refused baseline')
+        window.open_project(project)
+        folder = project.parent / 'baselines'
+        self.run_scenario(window, 'open.csv', save_baseline=folder)
+        scenario = project.parent / 'open.csv'
+        lines = scenario.read_text(encoding='utf-8').splitlines()
+        lines[1] = '0,123'
+        scenario.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        self.assertTrue(window.compare_with(folder))
+        wait_until(lambda: not window.engine.running)
+        self.assert_state(window, 'ERROR')
+        self.assertEqual(window.run_data.baseline_info['verdict'], 'ERROR')
+        window.scope.view_buttons['overview'].click()
+        settle()
+        self.assertEqual(window.scope.overview.facts['Compared with'].text(), 'nothing')
+
     def test_a_baseline_stays_named_after_comparing_is_switched_off(self):
         window = self.window()
         window.open_project(write_project(self.root / 'kept'))
@@ -351,6 +400,19 @@ class TestWhatIsClaimed(base.WindowCase):
         window._bench_layout = window.saveState()
         window.reset_layout()
         self.assertIsNone(window._bench_layout)
+
+    def test_opening_a_test_case_hides_the_result_docks_until_the_editor_closes(self):
+        window, _ = self.opened('open editor', 'good.csv')
+        self.assertTrue(window.signal_dock.isVisible() and window.inspector_dock.isVisible())
+        case = window.project.parent / 'case.json'
+        case.write_text('{"steps": [{"time_ms": 0, "set": {"In_Value": 0}}]}', encoding='utf-8')
+        window._open_editor(case)
+        settle()
+        self.assertTrue(window.case_editor.isVisible() and window.scope.isVisible())
+        self.assertFalse(window.signal_dock.isVisible() or window.inspector_dock.isVisible())
+        self.assertTrue(window._close_editor())
+        settle()
+        self.assertTrue(window.signal_dock.isVisible() and window.inspector_dock.isVisible())
 
 
 if __name__ == '__main__':

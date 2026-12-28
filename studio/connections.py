@@ -491,9 +491,15 @@ class Connections(QWidget):
         text = ''
         if tone:
             sample = self.run_data.sample(column, tick)
-            other = sample.expected if tone == 'bad' else sample.baseline
             value = sample.physical if self.physical else sample.raw
-            other = converted(column, other, self.physical)
+            if tone == 'bad':
+                # The marker may come from a limit rather than the equality at this tick.
+                other = None if self.run_data.limit_text(column, tick) else converted(
+                    column, sample.expected, self.physical)
+            else:
+                other = sample.baseline
+                if other is not None and not self.physical:
+                    other = self.run_data.baseline(column, physical=False)[tick]
             if value is not None and other is not None and not column.enum:
                 unit = f' {column.unit}' if column.unit and self.physical else ''
                 text = f'\u0394 {"+" if value > other else ""}{number_text(value - other, 6)}{unit}'

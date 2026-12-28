@@ -2220,9 +2220,10 @@ class MainWindow(QMainWindow):
         editor.dirty_changed.connect(self.check_outdated)
         editor.step_chosen.connect(self._show_step)
         editor.closed.connect(self._editor_closed)
-        if self._result_shown:
-            self._hide_docks(self._dock_layout())
+        layout = self._dock_layout() if self._result_shown else None
         self.case_editor = editor
+        if self._result_shown:
+            self._hide_docks(layout)
         # Under the table there is room for the curves only.
         self.scope.show_view(SCOPE)
         self.bench.insertWidget(0, editor)

@@ -21,8 +21,9 @@ DASH = '\u2014'
 
 def compared_with(run, folder=None):
     """What the shown result itself was judged by, whatever is chosen for the next run."""
-    parts = ['expected values'] if run.judged_columns() else []
-    if run.baseline_info:
+    has_expected = run.metadata.get('expected_verdict') in ('PASS', 'FAIL') and run.judged_columns()
+    parts = ['expected values'] if has_expected else []
+    if run.baseline_info and run.baseline_info['verdict'] in ('CHANGED', 'UNCHANGED'):
         parts.append(f'baseline {run.baseline_info["name"]}' + (f' in {folder}' if folder else ''))
     return ' and '.join(parts) or 'nothing'
 

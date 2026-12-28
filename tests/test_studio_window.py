@@ -1639,11 +1639,14 @@ class TestScreens(WindowCase):
         self.assert_state(window, 'PASS')
         self.assertEqual(rows(), {'good.csv': 'PASS', 'open.csv': '', 'wrong.csv': 'FAIL'})
         # A click during a run selects nothing, and the list does not pretend that it did.
-        window.run()
+        command = [sys.executable, '-c', 'from threading import Event; Event().wait(30)']
+        with patch('studio.runner.engine_command', return_value=command):
+            self.assertTrue(window.run())
         panel.tree.setCurrentItem(panel.items[str(window.project.parent / 'open.csv')])
         self.assertEqual(stopped(), ('good.csv', 'good.csv'))
+        self.assertTrue(window.engine.running)
         window.act_stop.trigger()
-        wait(window.run_finished)
+        wait_until(lambda: not window.engine.running, 10)
         self.assertEqual(stopped(), ('good.csv', 'good.csv'))
         self.run_scenario(window)
         # An earlier result is a click away, and one without a result does not look like the shown one.
@@ -4071,8 +4074,10 @@ class TestRedesignFindings(WindowCase):
 
         window = self.shown('both', limit)
         window.follow('signal:Torque')
+        window.scope.show_view('connections')
         window.scope.set_cursor(2)
         settle()
+        self.assertEqual(window.connections.delta.text(), '')
         both = '-3 and at most -4'
         self.assertEqual(wanted(window), both)
         self.assertIn('expected -3  [Nm] and at most -4  [Nm]', window.signals.items['signal:Torque'].toolTip(0))
