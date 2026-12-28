@@ -1977,10 +1977,17 @@ def wanted(window, card='wanted'):
 
 
 def listed(table):
-    """The shown rows of the list of the inspector: a title or note as text, a signal as (name, now, before, mark)."""
-    return [table.item(row, 0).text() if table.columnSpan(row, 0) > 1
-            else tuple(table.item(row, column).text() for column in range(4)) for row in range(table.rowCount())
-            if not table.isRowHidden(row)]
+    """Read visible inspector rows with their full names, before font-dependent shortening."""
+    rows = []
+    for row in range(table.rowCount()):
+        if table.isRowHidden(row):
+            continue
+        if table.columnSpan(row, 0) > 1:
+            rows.append(table.item(row, 0).text())
+        else:
+            values = tuple(table.item(row, column).text() for column in range(1, 4))
+            rows.append((table.names[row], *values))
+    return rows
 
 
 def forty_inputs(folder):
