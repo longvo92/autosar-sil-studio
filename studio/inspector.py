@@ -613,7 +613,11 @@ class Inspector(QWidget):
             fill(self.list, row, 2, before, align_right=True, foreground='soft')
         self.list.setVisible(bool(rows))
         if rebuilt:
-            self.list.set_names({row: column.label for row, (_, column) in enumerate(rows) if column is not None})
+            # A name with its instance is never cut: cutting it could take away what tells it from its namesake.
+            qualified = any(column is not None and column.qualifier for _, column in rows)
+            self.list.wrapped = (0,) if qualified else ()
+            self.list.set_names({} if qualified else
+                                {row: column.label for row, (_, column) in enumerate(rows) if column is not None})
         self.list.fit()
         self._show_readers()
 

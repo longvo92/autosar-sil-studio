@@ -120,12 +120,14 @@ class FitTable(QTableWidget):
     # Enter on a row.
     entered = Signal(int)
 
-    def __init__(self, headers, flexible=(), least=0, preferred=6, lowest=3, parent=None):
+    def __init__(self, headers, flexible=(), least=0, preferred=6, lowest=3, wrapped=(), parent=None):
         super().__init__(0, len(headers), parent)
         self.setHorizontalHeaderLabels(headers)
         self.setFont(theme.code_font())
         self.horizontalHeader().setFont(QApplication.font())
         self.flexible, self.least = tuple(flexible), least
+        # Columns that are never cut, not even a name or a cell that spans the columns after it.
+        self.wrapped = tuple(wrapped)
         self.preferred, self.lowest = preferred, lowest
         # {row: full name} of the rows whose first cell shows a name, shortened so that they can be told apart.
         self.names, self._shortened = {}, None
@@ -188,14 +190,16 @@ class FitTable(QTableWidget):
             header.resizeSection(column, width)
         self._shorten(widths, metrics)
         narrow = [column for column in need if widths[column] < need[column]]
+        narrow += [column for column in self.wrapped if column not in narrow]
         for column in range(self.columnCount()):
             self.setItemDelegateForColumn(column, self._wrapped if column in narrow else None)
         for row in range(self.rowCount()):
             height = ROW_HEIGHT
             for column in narrow:
-                item = self.item(row, column)
-                if item is not None and self.columnSpan(row, column) == 1:
-                    area = QRect(0, 0, max(widths[column] - 2 * PAD, 1), 100000)
+                item, span = self.item(row, column), self.columnSpan(row, column)
+                if item is not None and (span == 1 or column in self.wrapped):
+                    room = sum(widths.get(column + offset, 0) for offset in range(span))
+                    area = QRect(0, 0, max(room - 2 * PAD, 1), 100000)
                     height = max(height, metrics.boundingRect(area, Qt.TextFlag.TextWrapAnywhere,
                                                               item.text()).height() + 4)
             self.setRowHeight(row, height)
@@ -372,8 +376,9 @@ class TickTables(QWidget):
         self.runnables = FitTable(('#', 'Component', 'Runnable', 'ms', ''), flexible=(1, 2), least=70, preferred=4,
                                   lowest=2)
         self.call_title = line(QLabel('Calls of this tick'))
-        self.calls = FitTable(('Call', 'Count', 'Status', 'Arguments'), flexible=(0,), least=120, preferred=2,
-                              lowest=1)
+        # A call has a line for its name and one below, over all columns, with an argument on each line.
+        self.calls = FitTable(('Call', 'Count', 'Status'), flexible=(0,), least=120, preferred=4, lowest=1,
+                              wrapped=(0,))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
@@ -423,14 +428,20 @@ class TickTables(QWidget):
                                else f'No runnable ran in tick {tick}')
         self.runnables.fit()
         calls = run.calls(tick)
-        self.calls.setRowCount(len(calls))
-        for row, call in enumerate(calls):
-            arguments = ', '.join(f'{name} {direction}={value}' for name, direction, value in call.arguments)
+        self.calls.clearSpans()
+        self.calls.setRowCount(sum(2 if call.arguments else 1 for call in calls))
+        row = 0
+        for call in calls:
             instance, _, operation = call.endpoint.partition('.')
             fill(self.calls, row, 0, f'{instance}: {operation}', tooltip=f'{call.endpoint} -> {call.service}')
             fill(self.calls, row, 1, str(call.count), align_right=True)
             fill(self.calls, row, 2, str(call.status), align_right=True)
-            fill(self.calls, row, 3, arguments)
+            row += 1
+            if call.arguments:
+                arguments = '\n'.join(f'{name} {direction}={value}' for name, direction, value in call.arguments)
+                self.calls.setSpan(row, 0, 1, 3)
+                fill(self.calls, row, 0, arguments, foreground='soft')
+                row += 1
         self.call_title.setText('Calls of this tick (last call of each)' if calls else 'No calls in this tick')
         # Kept for a composition with services, so that it does not come and go with the cursor.
         self.calls.setVisible(any(service['clients'] for service in run.composition['services']))
