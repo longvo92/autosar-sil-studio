@@ -343,7 +343,7 @@ class Board(QWidget):
         if moved:
             return
         if start.x() >= self.left:
-            second = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+            second = event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
             self.scope.drag_cursor('b' if second else 'a', self.time_at(start.x()))
             return
         column = self.row_at(start)

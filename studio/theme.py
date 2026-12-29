@@ -6,56 +6,63 @@ that the look can change while the window is open.
 from PySide6.QtGui import QColor, QFont, QFontInfo
 
 
+# Industrial Neutral.
 LIGHT = {
     # Surfaces, from the back to the front: the window, a panel (base), what stands out on it (button), the pointed one
     # (hover). A field is a place to type or a plot.
-    'window': '#e6eaf0', 'base': '#ffffff', 'field': '#f6f8fb', 'alternate': '#f6f8fb', 'button': '#edf0f5',
-    'hover': '#dfe5ed', 'title': '#edf0f5', 'line': '#d3dae3', 'frame': '#74808f',
-    'text': '#161b22', 'soft': '#525d6b', 'disabled': '#8b95a2',
-    'accent': '#1a5fc4', 'accent_text': '#ffffff', 'accent_hover': '#144c9e', 'selected': '#d3e3fb',
-    'selected_text': '#161b22', 'white': '#ffffff',
+    'window': '#e9ebed', 'base': '#ffffff', 'field': '#fafafa', 'alternate': '#f6f7f7', 'button': '#eef0f1',
+    'hover': '#dfe3e5', 'title': '#eef0f1', 'line': '#d0d3d6', 'frame': '#737b81',
+    'text': '#25282c', 'soft': '#596166', 'disabled': '#8f969b',
+    'accent': '#356f73', 'accent_text': '#ffffff', 'accent_hover': '#295a5e', 'selected': '#dceaec',
+    'selected_text': '#25282c', 'white': '#ffffff',
     # States: the text, and the surface behind it.
-    'bad': '#b91c26', 'bad_back': '#fde4e4', 'warn': '#7a5200', 'warn_back': '#fdf0cc', 'change': '#a63c06',
-    'change_back': '#fde8d8', 'ok': '#1a6b35', 'ok_back': '#dcf3e2', 'busy': '#154f9e', 'busy_back': '#dfeafb',
-    'old': '#4b5563', 'old_back': '#e3e7ed', 'idle': '#4b5563', 'idle_back': '#e3e7ed',
+    'bad': '#b62e39', 'bad_back': '#fbe8e8', 'warn': '#7a5200', 'warn_back': '#fdf0cc', 'change': '#a63c06',
+    'change_back': '#fde8d8', 'ok': '#1d6b43', 'ok_back': '#e0f2e7', 'busy': '#2c5f63', 'busy_back': '#dceaec',
+    'old': '#4b5257', 'old_back': '#e3e6e8', 'idle': '#4b5257', 'idle_back': '#e3e6e8',
+    # The button that runs, green in both looks.
+    'run': '#23724d', 'run_hover': '#195a3b', 'run_text': '#ffffff',
     # The table of a test case.
-    'held': '#717b88', 'cell_problem': '#ffdcd9', 'cell_failed': '#f9c0bb', 'cell_set': '#eff5fd',
-    'cell_expect': '#fdf8e8', 'set': '#1a56ab', 'expect': '#7a5200',
-    # The drawing of the connections.
-    'box': '#edf0f5', 'box_center': '#e2ebfa', 'box_line': '#7d8998', 'box_mark': '#1a5fc4',
-    # The header, dark in both looks, with what stands on it.
-    'header': '#122139', 'header_text': '#f2f6fc', 'header_soft': '#b4c2d8', 'header_button': '#21334e',
-    'header_hover': '#2c4060', 'header_line': '#66799a',
+    'held': '#737b81', 'cell_problem': '#ffdcd9', 'cell_failed': '#f9c0bb', 'cell_set': '#eef6f6',
+    'cell_expect': '#fdf8e8', 'set': '#2c5f63', 'expect': '#7a5200',
+    # The drawing of the connections, with its dotted background.
+    'box': '#ffffff', 'box_center': '#eef6f6', 'box_line': '#84909a', 'box_mark': '#356f73', 'canvas': '#fafafa',
+    'dots': '#d8dbdc',
+    # The header with what stands on it.
+    'header': '#e9ebed', 'header_text': '#25282c', 'header_soft': '#4d555a', 'header_button': '#ffffff',
+    'header_hover': '#dcdfe1', 'header_line': '#8a9196',
     # The scope. A lane with one signal says by its color whether the value is right: trace where nothing differs, wrong
     # and changed where it does, with the value that was wanted or that the baseline has beside it. A lane with several
     # signals takes the numbered colors to tell them apart.
-    'axis': '#525d6b', 'trace': '#0f6cb0', 'wrong': '#d3202c', 'changed': '#b84a08', 'wanted': '#14181f',
-    'baseline': '#7a3ad1', 'checked': '#2f9150', 'cursor': '#161b22', 'cursor_b': '#0a7a3d', 'shade_step': '#1a9c86',
-    'shade_bad': '#d3202c', 'shade_change': '#c2500c', 'shade_window': '#3c6ebe', 'shade_held': '#b98400',
+    'axis': '#596166', 'trace': '#205eb2', 'wrong': '#c92a36', 'changed': '#b84a08', 'wanted': '#14181f',
+    'baseline': '#7a3ad1', 'checked': '#2f9150', 'cursor': '#356f73', 'cursor_b': '#0a7a3d', 'shade_step': '#356f73',
+    'shade_bad': '#c92a36', 'shade_change': '#c2500c', 'shade_window': '#3c6ebe', 'shade_held': '#b98400',
     'shade_warmup': '#787873', 'shade_invalid': '#aa0096',
-    'lane0': '#0f6cb0', 'lane1': '#00727a', 'lane2': '#8a2d7c', 'lane3': '#4f6d00', 'lane4': '#17714f',
-    'lane5': '#4d6480', 'lane6': '#3a46b0', 'lane7': '#5b5b57',
+    'lane0': '#205eb2', 'lane1': '#007563', 'lane2': '#7141ba', 'lane3': '#4f6d00', 'lane4': '#8a2d7c',
+    'lane5': '#4d6480', 'lane6': '#00727a', 'lane7': '#5b5b57',
 }
+# Soft Graphite.
 DARK = {
-    'window': '#0e1116', 'base': '#171b22', 'field': '#0e1116', 'alternate': '#1b2028', 'button': '#232a35',
-    'hover': '#303947', 'title': '#212731', 'line': '#2e3744', 'frame': '#718093',
-    'text': '#e8ecf2', 'soft': '#a3afbf', 'disabled': '#697587',
-    'accent': '#5b9dff', 'accent_text': '#07152b', 'accent_hover': '#82b4ff', 'selected': '#1f3a63',
+    'window': '#1c1e21', 'base': '#25272b', 'field': '#202226', 'alternate': '#292c30', 'button': '#303338',
+    'hover': '#3b3f45', 'title': '#303338', 'line': '#43474c', 'frame': '#7d858c',
+    'text': '#e8eaec', 'soft': '#b7bec3', 'disabled': '#767e84',
+    'accent': '#78c8be', 'accent_text': '#0d201d', 'accent_hover': '#97d9d0', 'selected': '#284643',
     'selected_text': '#ffffff', 'white': '#ffffff',
-    'bad': '#ff7b7b', 'bad_back': '#3a1a20', 'warn': '#f0c869', 'warn_back': '#372b10', 'change': '#ffa666',
-    'change_back': '#3d2413', 'ok': '#5fd08a', 'ok_back': '#14301f', 'busy': '#8dbcff', 'busy_back': '#182c4a',
-    'old': '#bcc6d3', 'old_back': '#2a313c', 'idle': '#bcc6d3', 'idle_back': '#2a313c',
-    'held': '#8591a1', 'cell_problem': '#54252a', 'cell_failed': '#6b2c33', 'cell_set': '#152033',
-    'cell_expect': '#26221a', 'set': '#8dbcff', 'expect': '#f0c869',
-    'box': '#212731', 'box_center': '#1c2c47', 'box_line': '#6b788a', 'box_mark': '#5b9dff',
-    'header': '#0a1426', 'header_text': '#e8ecf2', 'header_soft': '#a9b7cd', 'header_button': '#182741',
-    'header_hover': '#233552', 'header_line': '#566a8c',
-    'axis': '#a3afbf', 'trace': '#6fd3ff', 'wrong': '#ff6b6b', 'changed': '#ff9f5a', 'wanted': '#ffd34d',
-    'baseline': '#c79bff', 'checked': '#3f9d63', 'cursor': '#ffffff', 'cursor_b': '#6fdc9b', 'shade_step': '#45c9b0',
+    'bad': '#ff848b', 'bad_back': '#492d32', 'warn': '#f0c869', 'warn_back': '#3b3014', 'change': '#ffa666',
+    'change_back': '#452a17', 'ok': '#7bd5a0', 'ok_back': '#203e31', 'busy': '#9bd8d0', 'busy_back': '#284643',
+    'old': '#c3cacf', 'old_back': '#363a40', 'idle': '#c3cacf', 'idle_back': '#363a40',
+    'run': '#23724d', 'run_hover': '#1d6342', 'run_text': '#ffffff',
+    'held': '#8f979e', 'cell_problem': '#54252a', 'cell_failed': '#6b2c33', 'cell_set': '#21302f',
+    'cell_expect': '#302b1d', 'set': '#9bd8d0', 'expect': '#f0c869',
+    'box': '#303338', 'box_center': '#2c3a3a', 'box_line': '#848d93', 'box_mark': '#78c8be', 'canvas': '#202226',
+    'dots': '#34373b',
+    'header': '#303338', 'header_text': '#e8eaec', 'header_soft': '#bdc4c9', 'header_button': '#25272b',
+    'header_hover': '#3f444a', 'header_line': '#767e85',
+    'axis': '#b7bec3', 'trace': '#81bbff', 'wrong': '#ff6b6b', 'changed': '#ff9f5a', 'wanted': '#e8eaec',
+    'baseline': '#c79bff', 'checked': '#3f9d63', 'cursor': '#78c8be', 'cursor_b': '#6fdc9b', 'shade_step': '#78c8be',
     'shade_bad': '#ff6b6b', 'shade_change': '#ff9f5a', 'shade_window': '#6a9cf0', 'shade_held': '#e0a82e',
     'shade_warmup': '#a0a09a', 'shade_invalid': '#f06ae0',
-    'lane0': '#6bb8e8', 'lane1': '#4fd0d6', 'lane2': '#d695d0', 'lane3': '#b5cf5a', 'lane4': '#6cc9a2',
-    'lane5': '#a9bfdc', 'lane6': '#a3abf5', 'lane7': '#b9b9b3',
+    'lane0': '#81bbff', 'lane1': '#53d6bc', 'lane2': '#bea1ff', 'lane3': '#b5cf5a', 'lane4': '#d695d0',
+    'lane5': '#a9bfdc', 'lane6': '#4fd0d6', 'lane7': '#b9b9b3',
 }
 THEMES = {'light': LIGHT, 'dark': DARK}
 LANES = 8
@@ -179,7 +186,7 @@ QDockWidget {{ font-weight: 600; color: {c['soft']}; }}
 QDockWidget::title {{ background: {c['window']}; padding: 4px 8px; text-align: left; }}
 
 QToolBar {{ background: {c['window']}; border: 0; padding: 0; spacing: 4px; }}
-QToolBar#toolbar {{ background: {c['header']}; border-radius: 10px; padding: 0 {GAP}px; }}
+QToolBar#toolbar {{ background: {c['header']}; border-bottom: 1px solid {c['line']}; padding: 0 {GAP}px; }}
 QToolBar#toolbar QToolButton {{ background: transparent; color: {c['header_text']}; }}
 QToolBar#toolbar QToolButton:hover {{ background: {c['header_hover']}; }}
 QToolBar#toolbar QToolButton:focus {{ border-color: {c['header_soft']}; }}
@@ -219,6 +226,16 @@ QToolBar#toolbar QToolButton[primary="true"][popupMode="1"] {{ padding-right: 24
 QPushButton[primary="true"]:focus, QPushButton:default:focus {{ border: 2px solid {c['text']}; }}
 QPushButton[primary="true"]:disabled, QToolButton[primary="true"]:disabled, QPushButton:default:disabled {{
     background: {c['button']}; color: {c['disabled']}; }}
+QPushButton[run="true"], QToolBar#toolbar QToolButton[run="true"] {{ background: {c['run']};
+    color: {c['run_text']}; font-weight: 600; }}
+QPushButton[run="true"]:hover, QToolBar#toolbar QToolButton[run="true"]:hover {{ background: {c['run_hover']}; }}
+QPushButton[run="true"]:focus, QToolBar#toolbar QToolButton[run="true"]:focus {{ border: 2px solid {c['text']}; }}
+QPushButton[run="true"]:disabled, QToolBar#toolbar QToolButton[run="true"]:disabled {{ background: {c['button']};
+    color: {c['disabled']}; }}
+QStatusBar QToolButton {{ padding: 1px 8px; }}
+QFrame#failureStrip {{ background: {c['base']}; border: 1px solid {c['line']}; border-left: 5px solid {c['bad']};
+    border-radius: 8px; }}
+QFrame#failureStrip[kind="change"] {{ border-left-color: {c['change']}; }}
 QToolButton[segment="true"] {{ background: transparent; color: {c['soft']}; border: 0; border-radius: 0;
     border-bottom: 2px solid transparent; padding: 5px 14px; }}
 QToolButton[segment="true"]:hover {{ color: {c['text']}; background: {c['button']}; }}
@@ -269,6 +286,7 @@ QAbstractItemView {{ background: {c['base']}; border: 0; outline: 0; gridline-co
     alternate-background-color: {c['alternate']}; selection-background-color: {c['selected']};
     selection-color: {c['selected_text']}; }}
 QTableView {{ border: 1px solid {c['line']}; border-radius: 6px; }}
+QTableView:focus, QTreeView:focus {{ border: 1px solid {c['accent']}; }}
 QTreeView::item, QListView::item {{ min-height: 22px; border: 0; }}
 QTreeView::item:hover:!selected, QListView::item:hover:!selected {{ background: {c['button']}; }}
 QTreeView::item:selected, QListView::item:selected {{ background: {c['selected']}; color: {c['selected_text']}; }}

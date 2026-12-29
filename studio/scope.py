@@ -12,17 +12,23 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayou
 
 from studio import theme
 from studio.connections import Connections
+from studio.execution import Execution
 from studio.overview import Overview
-from studio.model import CHANGE, MISMATCH, decimate, merge_spans, spans
+from studio.playback import Playback
+from studio.model import CHANGE, MISMATCH, decimate, merge_spans, number_text, spans
 from studio.trace import Trace
 from studio.tracing import TraceView
 from studio.values import converted, enum_text
+from studio.verdict import ElidedLabel
 
 
 KEYS_MIME = 'application/x-aswsil-keys'
 LANE_MIME = 'application/x-aswsil-lane'
-# What the middle of the window shows: the curves, the way of a difference, or the neighbors of a component.
-SCOPE, TRACE, CONNECTIONS, OVERVIEW = 'scope', 'trace', 'connections', 'overview'
+# What the middle of the window shows: the curves, the way of a difference, the neighbors of a component, or those
+# above the execution trace.
+SCOPE, TRACE, CONNECTIONS, OVERVIEW, EXECUTION = 'scope', 'trace', 'connections', 'overview', 'execution'
+# A second cursor is set by a click with one of these.
+SECOND_CURSOR = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
 # The part of the height that the system takes above the curves, in percent.
 SYSTEM_SHARE = 54
 AXIS_WIDTH = 96
@@ -202,7 +208,7 @@ class LaneViewBox(pg.ViewBox):
             # The lane was replaced while the button was down.
             return
         if event.button() == Qt.MouseButton.LeftButton:
-            second = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+            second = event.modifiers() & SECOND_CURSOR
             self.scope.drag_cursor('b' if second else 'a', self._time(event.scenePos()))
         elif event.button() == Qt.MouseButton.RightButton:
             self.scope.lane_menu(self.lane, event.screenPos().toPoint())
@@ -365,6 +371,8 @@ class Scope(QWidget):
     column_picked = Signal(str)
     # Another range of time is shown.
     range_changed = Signal()
+    # Another view is shown, however it was asked for: its name.
+    view_shown = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -437,8 +445,11 @@ class Scope(QWidget):
                               (self.next_button, Qt.ArrowType.RightArrow)):
             button.setArrowType(arrow)
         self.zoom_box = self._button('Zoom box', 'Drag a rectangle to zoom (Z); Shift+drag does the same', None, True)
-        self.second_button = self._button('Cursor B', 'Second cursor for differences (B); Ctrl+click sets it', None,
-                                          True)
+        self.second_button = self._button('Cursor B', 'Second cursor for differences (B); Shift+click or Ctrl+click '
+                                          'sets it', None, True)
+        # What lies between the cursors, A minus B.
+        self.measure = ElidedLabel()
+        theme.set_tone(self.measure, 'soft')
         self.second_button.toggled.connect(self._toggle_second)
         # They are there only while they have something to do.
         self.zoom_box.toggled.connect(lambda _: self._offer_tools())
@@ -463,7 +474,8 @@ class Scope(QWidget):
                                  'curves (Ctrl+2)'),
                                 (SCOPE, 'Scope', 'The curves of the signals alone'),
                                 (TRACE, 'Fault trace', 'Show the components from the start of the difference to the '
-                                 'selected signal (G)')):
+                                 'selected signal (G)'),
+                                (EXECUTION, 'Execution', 'The system above the runnables and samples of every tick')):
             button = self.view_buttons[name] = self._button(text, tip, lambda name=name: self.show_view(name), True)
             button.setAutoRaise(False)
             button.setProperty('segment', True)
@@ -485,7 +497,8 @@ class Scope(QWidget):
             # The width of this row is what the panels at the sides have to give way to.
             widget.setProperty('compact', True)
             bar.addWidget(widget)
-        bar.addStretch(1)
+        bar.addSpacing(theme.GAP)
+        bar.addWidget(self.measure, 1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, theme.TIGHT)
@@ -503,8 +516,20 @@ class Scope(QWidget):
         inside.addWidget(self.tools)
         inside.addWidget(self.scroll, 1)
         inside.addWidget(self.ruler)
+        # Below the system stand the curves or the execution trace.
+        lower = QWidget()
+        below = QVBoxLayout(lower)
+        below.setContentsMargins(0, 0, 0, 0)
+        below.setSpacing(0)
+        below.addWidget(self.plots)
+        self.execution = Execution()
+        self.execution.picked.connect(lambda tick: self.set_cursor(tick, follow=True))
+        self.execution.hide()
+        below.addWidget(self.execution)
+        # The signals of the watch, which the execution trace lists; those of the scope while it is empty.
+        self.watched = []
         self.splitter.addWidget(self.connections)
-        self.splitter.addWidget(self.plots)
+        self.splitter.addWidget(lower)
         self.splitter.setStretchFactor(0, SYSTEM_SHARE)
         self.splitter.setStretchFactor(1, 100 - SYSTEM_SHARE)
         self.splitter.setSizes([SYSTEM_SHARE * 10, (100 - SYSTEM_SHARE) * 10])
@@ -520,6 +545,12 @@ class Scope(QWidget):
         self.overview = Overview()
         self.overview.hide()
         layout.addWidget(self.overview, 1)
+        self.playback = Playback()
+        self.playback.seek.connect(lambda tick: self.set_cursor(tick, follow=True))
+        self.playback.hide()
+        layout.addWidget(self.playback)
+        # The view that was shown last, because a clicked button is checked before show_view is called.
+        self._view_before = SCOPE
         self.setProperty('panel', True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -564,6 +595,9 @@ class Scope(QWidget):
         self.lanes = []
         self.preview = None
         self.cursor = int(min(max(cursor, 0), run.ticks - 1)) if run else 0
+        self.playback.set_run(run)
+        self.playback.show_tick(self.cursor)
+        self.playback.setVisible(run is not None and self.shown_view != OVERVIEW)
         self.second = None
         self.second_button.blockSignals(True)
         self.second_button.setChecked(False)
@@ -608,15 +642,33 @@ class Scope(QWidget):
         """Show the curves, the way of a difference or the connections; all of them share the time and the cursor."""
         if not self.view_buttons[name].isEnabled():
             return
+        if name != self._view_before:
+            self.playback.pause()
+            self._view_before = name
         self.view_buttons[name].setChecked(True)
+        self.playback.setVisible(self.run_data is not None and name != OVERVIEW)
         # The trace has an axis of its own and takes the whole place.
-        self.splitter.setVisible(name in (SCOPE, CONNECTIONS))
-        self.connections.setVisible(name == CONNECTIONS)
+        self.splitter.setVisible(name in (SCOPE, CONNECTIONS, EXECUTION))
+        self.connections.setVisible(name in (CONNECTIONS, EXECUTION))
+        self.plots.setVisible(name != EXECUTION)
+        self.execution.setVisible(name == EXECUTION)
         self.trace_view.setVisible(name == TRACE)
         self.overview.setVisible(name == OVERVIEW)
         self.ruler.setVisible(self.run_data is not None and bool(self.lanes))
         self._offer_tools()
         self._show_trace()
+        self.show_execution()
+        self.view_shown.emit(name)
+
+    def show_execution(self):
+        """List the runnables and samples; a hidden trace is filled when it comes into view."""
+        run = self.run_data
+        if self.shown_view != EXECUTION or run is None:
+            if run is None:
+                self.execution.show_run(None, [], None, True, 0)
+            return
+        columns = [run.by_key[key] for key in self.watched if key in run.by_key] or self.shown_columns()
+        self.execution.show_run(run, columns, run.by_key.get(self.current), self.physical, self.cursor)
 
     def _offer_tools(self):
         self.zoom_box.setVisible(self.zoom_box.isChecked() and self.shown_view in (SCOPE, CONNECTIONS))
@@ -642,9 +694,46 @@ class Scope(QWidget):
 
     def set_current(self, key):
         """The selected signal, to whose changes the cursor can go."""
+        changed = key != self.current
         self.current = key
         self._show_trace()
         self._offer_changes()
+        self._show_measure()
+        if changed:
+            self.show_execution()
+
+    def _show_measure(self):
+        """A minus B: the time, and the value of the selected signal."""
+        run = self.run_data
+        if run is None or self.second is None:
+            self.measure.set_text('')
+            return
+        text = f'\u0394t A \u2212 B: {run.time_ms(self.cursor - self.second)} ms'
+        column = run.by_key.get(self.current)
+        if column is not None:
+            first, other = (self._plain_value(column, tick) for tick in (self.cursor, self.second))
+            unit = f' {column.unit}' if column.unit and self.physical else ''
+            if first is None or other is None:
+                difference = '\u2014'
+            elif column.enum:
+                difference = f'{enum_text(column, first)} / {enum_text(column, other)}'
+            else:
+                difference = f'{"+" if first > other else ""}{number_text(first - other, 6)}{unit}'
+            text += f'   {column.label} A \u2212 B: {difference}'
+        self.measure.set_text(text)
+
+    def _plain_value(self, column, tick):
+        sample = self.run_data.sample(column, tick)
+        if column.kind == 'logged':
+            return converted(column, sample.logged, self.physical)
+        return sample.physical if self.physical else sample.raw
+
+    def restore_preview(self, key):
+        """Show exactly this preview, or none."""
+        if self.preview is not None and self.preview != key:
+            self.remove_column(self.preview)
+        if key:
+            self.show_preview(key)
 
     def _changes(self):
         """(last change before the cursor, first one after it) of the selected signal; None where there is none."""
@@ -1312,6 +1401,8 @@ class Scope(QWidget):
         self.units.blockSignals(False)
         if self.run_data is not None:
             self._rebuild([list(lane.columns) for lane in self.lanes])
+        self._show_measure()
+        self.show_execution()
         self.cursor_changed.emit()
 
     # -- cursors ----------------------------------------------------------------------
@@ -1376,10 +1467,15 @@ class Scope(QWidget):
         run = self.run_data
         if run is None:
             self.readout.setText('')
+            self._show_measure()
             self._place_time_label()
             return
         self._offer_changes()
         self._offer_tools()
+        self._show_measure()
+        self.playback.show_tick(self.cursor)
+        if self.shown_view == EXECUTION:
+            self.execution.sync(self.cursor)
         for lane in self.lanes:
             self._show_values(lane)
             lane.cursors[0].setPos(run.time_ms(self.cursor))
@@ -1398,7 +1494,7 @@ class Scope(QWidget):
         first = run.time_ms(self.cursor)
         texts = [f'A: {first} ms (tick {self.cursor})', f'A: {first} ms']
         if self.second is not None:
-            second, difference = run.time_ms(self.second), f'B - A: {run.time_ms(self.second - self.cursor)} ms'
+            second, difference = run.time_ms(self.second), f'A - B: {run.time_ms(self.cursor - self.second)} ms'
             texts = [f'{texts[0]}    B: {second} ms (tick {self.second})    {difference}',
                      f'A: {first}    B: {second}    {difference}', f'A: {first}  B: {second}\n{difference}', difference]
         advance, width = self.readout.fontMetrics().horizontalAdvance, self.readout.width()
@@ -1437,6 +1533,7 @@ class Scope(QWidget):
         self.ruler_label.setColor(theme.color('soft'))
         if self.run_data is not None:
             self._rebuild([list(lane.columns) for lane in self.lanes], [lane.y_range for lane in self.lanes])
+        self.show_execution()
 
     def paper_image(self):
         """The picture of grab_image in the light look, which also reads well in a document."""

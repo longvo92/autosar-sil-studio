@@ -1356,21 +1356,44 @@ is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> 
 differ. <b>System</b> draws the component that writes the selected signal with what feeds it and who reads it, above the
 curves; the border of a component and &Delta; show a difference at the cursor. A click follows a signal or a component, a
 double click opens the curve at the same time. <b>Scope</b> gives the curves the whole place. The divider between the
-two can be dragged; <b>Reset layout</b>, under <b>View</b> in <b>More</b>, puts every part back.</p>
+two can be dragged; <b>Reset layout</b>, under <b>View</b> in <b>Settings</b>, puts every part back. <b>Execution</b>
+puts the runnables and recorded samples of every tick below the system; a click on a row moves the cursor there.</p>
+<p>The box beside Run chooses a layout: Default (<b>System</b>), Analysis (<b>Scope</b>), Debug (<b>Execution</b>) and
+Test, which opens the test case of the scenario above the recorded result. A draft never changes that verdict.</p>
+<p>Below the verdict a strip names one signal that differs, with its value, what was wanted and &Delta; at the cursor.
+Its arrows step through the differing samples; a dash means that the cursor is not on one.</p>
+<p><b>Signal watch</b> below the inspector lists chosen signals: drag them there, use <b>+ Watch</b> or the menu of a
+signal. <b>Detach</b> moves it into a window of its own, <b>Collapse</b> keeps its title, Delete removes a row. A right
+click on a signal in the list, the diagram or the watch adds it to the scope or the watch, shows it in the system,
+traces its source, shows its consumers or copies its name, value or path. <b>Trace source</b> in the inspector does the
+same as that entry.</p>
+<h2>Sessions, history and problems</h2>
+<p><b>Run history</b> at the lower edge lists the recorded results of single runs; a run of a whole test folder keeps its
+results in the list of tests and its report. Opening a recorded one runs nothing and says when it was recorded.
+<b>Save session</b> keeps the layout, theme, cursors, scenario, selection, watch, comparison, lanes and the shown result;
+<b>Restore session</b> brings them back if the recorded result is unchanged. A result whose files changed since is marked
+OUTDATED. <b>Problems</b> lists errors of the build and the simulation apart from test failures, and <b>Build log</b> what was printed before the replay. <b>Run configuration...</b> shows what the next run
+uses. <b>Export Scope as SVG...</b> and <b>Export System as SVG...</b> write vector pictures.</p>
 <h2>5. Compare a new release</h2>
 <p><b>Save as baseline</b> records the outputs. After a change of the code, choose it under <b>Compare with</b>.</p>
+<p><b>Plot only (display mode)</b> in that menu shows the curves without any comparison: PASS, FAIL, expected values and
+differences are hidden and the verdict reads PLOT ONLY. It changes only what is shown; runs compare and record as before.
+Errors and NOT CHECKED still show, and the log and exported data stay complete.</p>
 <h2>Signals and scope</h2>
 <p>The list shows the signals that differ first, then the others under the component that writes them, each with its
 value at the cursor. A click plots a signal in a preview lane that the next click replaces; its check box keeps it. A
 double click on one that differs goes to its first tick. <b>In scope</b> lists only the plotted ones, and Ctrl+1 only those
 that differ.</p>
 <p>In the <b>Scope</b> and the <b>Fault trace</b> a click moves the cursor, a drag of a cursor moves it too, another drag
-pans, the wheel zooms, and <b>Cursor B</b> (or Ctrl+click) measures differences.
+pans, the wheel zooms, and <b>Cursor B</b> (or Shift+click or Ctrl+click) measures A minus B in time and in the value
+of the selected signal.
 Rest the mouse on a curve to read its value. <b>Go to difference</b> zooms to where the selected signal differs, in time
 and in value. <b>Previous change</b> and <b>Next change</b> move the cursor to where the selected signal changes. In the
 menu of <b>Fit</b>, <b>Fit time</b> and <b>Fit values</b> leave the other axis alone; the menu of a lane (right click)
 fixes its value range. <b>Values of all shown signals</b> has the smallest and largest value between the cursors, or in
 the shown time. The time of the cursor stands below the curves.</p>
+<p><b>Play</b> and the slider at the bottom move the cursor through the loaded result; nothing runs. Playing pauses when
+the view, the result or the project changes.</p>
 <h2>Colors of the curves</h2>
 <table>
 <tr><td>Curve</td><td>The value of the run; a signal keeps its color wherever it is shown</td></tr>
@@ -1388,11 +1411,11 @@ the shown time. The time of the cursor stands below the curves.</p>
 <tr><td>Purple bar below</td><td>Not a number, or infinite</td></tr>
 </table>
 <p>A test case that is edited shades the time of its current step. A right click on a bar or a title, or <b>View</b> under
-<b>More</b>, hides parts of the window. The buttons at the right of the verdict
+<b>Settings</b>, hides parts of the window. The buttons at the right of the verdict
 open the assumptions and the <b>Log</b> below the scope.</p>
 <h2>Shortcuts</h2>
 <table>
-<tr><td>Ctrl+K</td><td>Find a command by its name, as the box in the middle of the toolbar</td></tr>
+<tr><td>Ctrl+K</td><td>Find a command, a test or a signal by its name, as the box in the middle of the toolbar</td></tr>
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
 <tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>
@@ -1414,6 +1437,36 @@ open the assumptions and the <b>Log</b> below the scope.</p>
 <tr><td>Ctrl+, / F1</td><td>Run settings / this help</td></tr>
 </table>
 """
+
+
+class FactsDialog(Dialog):
+    """Named facts, such as what a run is made of or what a project is; with run it offers to start that run."""
+
+    def __init__(self, title, what, rows, run=None, parent=None):
+        """run is the action that the Run button stands for, or None."""
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.rows = dict(rows)
+        form = form_layout()
+        for name, value in rows:
+            label = QLabel(value)
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                          | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+            form.addRow(name, label)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        self.run_button = None
+        if run is not None:
+            self.run_button = buttons.addButton('Run', QDialogButtonBox.ButtonRole.AcceptRole)
+            self.run_button.setEnabled(run.isEnabled())
+            self.run_button.setToolTip(run.toolTip())
+            buttons.accepted.connect(self.accept)
+        layout = self.body(title, what)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        self.fit(620)
 
 
 class ValueRangeDialog(Dialog):

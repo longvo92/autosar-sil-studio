@@ -38,7 +38,9 @@ For a PC without Python, `python scripts/build_studio.py` builds `dist/AswSilStu
 
 The **Overview** of a result says what it was judged by, whether its files changed since and which signals differ. **System** shows the connections above the curves; a double click on a signal opens its curve at the same time. A legacy manifest such as `examples/demo` runs on the command line only.
 
-**Save as baseline** and **Compare with** show what a new release changes. The box in the middle of the toolbar (Ctrl+K) finds every command by its name; **More > Theme** has a dark look, and **Line width** and **Cursor width** beside it set the lines of the scope. A right click on a bar or a title hides parts of the window. F1 explains the verdicts and shortcuts.
+**Save as baseline** and **Compare with** show what a new release changes. A strip below the verdict steps through the differing samples. **Signal watch** keeps chosen signals beside their expected values, the box beside Run switches the layout (Default, Analysis, Debug, Test), and the bottom bar opens problems, the build log and the results of earlier single runs (a run of a whole test folder is kept in Tests and its report). **Settings > Save session** and **Restore session** bring an analysis back; SVG export writes the visible curves or system.
+
+The box in the middle of the toolbar (Ctrl+K) finds commands, tests and signals by name. **Play** and the time slider below the curves walk through a loaded result. **Compare with > Plot only (display mode)** shows curves without verdicts, expected values or differences; runs compare and record as before, and errors and NOT CHECKED still show. **Settings > View > Theme** has a light and a dark look. F1 explains the verdicts and shortcuts.
 
 ## Command line
 
@@ -67,7 +69,7 @@ A test case sets inputs in steps and says what the outputs must be, in physical 
 
 The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). It marks wrong cells while you type, runs the file with F5 and shows which checks failed, with the curves below the table.
 
-To make a test case from a log scenario, choose **More > Log to test case...** or run:
+To make a test case from a log scenario, choose **Settings > Log to test case...** or run:
 
 ```
 python sil.py project.json --log-to-test drive.json --output drive-test.json
