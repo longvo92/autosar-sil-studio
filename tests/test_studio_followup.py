@@ -193,6 +193,7 @@ class TestLatestOutcome(FollowUpCase):
 @unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
 class TestSignalNames(FollowUpCase):
     def test_calls_of_two_instances_are_told_apart(self):
+        from studio.signals import NAME_ROLE
         from studio.values import Wrapped
 
         window = self.example('composition', 'names')
@@ -226,8 +227,8 @@ class TestSignalNames(FollowUpCase):
             shown = [table.item(row, 0).text() for row in range(table.rowCount())]
             self.assertIn(name, shown)
             self.assertIsInstance(table.itemDelegateForColumn(0), Wrapped)
-            # Below its component the signal list needs no prefix.
-            self.assertEqual(window.signals.items[key].text(0), 'Local.Compute count')
+            # Check the unprefixed name before the tree shortens it to fit the platform font.
+            self.assertEqual(window.signals.items[key].data(0, NAME_ROLE), 'Local.Compute count')
 
     def test_counters_that_differ_are_told_apart_among_the_differences(self):
         from studio.signals import KEY_ROLE
