@@ -21,7 +21,12 @@ STYLES = {
     'RUNNING': ('busy', 'running'),
     'NOT RUN': ('idle', 'idle'),
     'NO PROJECT': ('idle', 'idle'),
+    'PLOT ONLY': ('idle', 'idle'),
 }
+# The verdicts that say how a comparison ended; plot only, a display mode, presents none of them.
+COMPARED = ('PASS', 'UNCHANGED', 'FAIL', 'CHANGED')
+PLOT_ONLY = 'PLOT ONLY'
+PLOT_SENTENCE = 'Display mode: the comparison is hidden. The result of the engine is unchanged.'
 
 
 class ElidedLabel(QLabel):

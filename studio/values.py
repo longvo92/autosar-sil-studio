@@ -10,7 +10,7 @@ from studio.model import CHANGE, MISMATCH, number_text
 from studio.names import shorten
 
 
-HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'B - A', 'Min', 'Max')
+HEADERS = ('Raw', 'Physical', 'Text', 'Expected', 'Baseline', 'Logged', 'At B', 'A - B', 'Min', 'Max')
 RAW, PHYSICAL, TEXT, EXPECTED, BASELINE, LOGGED, AT_B, DELTA, MIN, MAX = range(len(HEADERS))
 MISMATCH_COLOR, CHANGE_COLOR = 'bad_back', 'change_back'
 ROW_HEIGHT = 22
@@ -337,7 +337,7 @@ class AllValues(QWidget):
                 value = second.physical if scope.physical else second.raw
                 fill(self.table, row, AT_B, second.text or number_text(value), align_right=True)
                 first = sample.physical if scope.physical else sample.raw
-                delta = None if value is None or first is None else value - first
+                delta = None if value is None or first is None else first - value
                 fill(self.table, row, DELTA, number_text(delta), align_right=True)
         for index, visible in shown.items():
             self.table.setColumnHidden(index, not visible)

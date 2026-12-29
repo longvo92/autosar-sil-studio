@@ -308,7 +308,10 @@ class TestVerdicts(WindowCase):
         # The name of the scenario has its own room in the bar.
         name, sentence = window.verdict.scenario, window.verdict.sentence
         self.assertGreaterEqual(name.width(), name.fontMetrics().horizontalAdvance('wrong.csv'))
-        self.assertLess(name.geometry().bottom(), sentence.geometry().top() + 1)
+        # The strip below says where it differs, so the bar does not say it a second time but keeps it at hand.
+        self.assertTrue(window.strip.isVisible())
+        self.assertFalse(sentence.isVisible())
+        self.assertEqual(window.verdict.word.toolTip(), sentence.full)
         self.assertEqual(window.verdict.sentence.full,
                          'At 250 ms Out_Value is 2.6, expected 99.9; written by ctrl.')
         self.assertEqual(window.signals.tree.topLevelItem(0).text(0), '1 different')
@@ -346,6 +349,11 @@ class TestVerdicts(WindowCase):
         self.assert_state(window, 'OUTDATED')
         self.assertIn('This FAIL result is of an earlier state: ctrl.c changed', window.verdict.sentence.full)
         self.assertEqual(window.verdict.action_button.text(), 'Run again')
+        # Where the sentence is shown, it has its own line below the name.
+        settle()
+        self.assertTrue(sentence.isVisible())
+        self.assertEqual(window.verdict.word.toolTip(), '')
+        self.assertLess(name.geometry().bottom(), sentence.geometry().top() + 1)
         source.write_text(text)
         window.check_outdated()
         self.assert_state(window, 'FAIL')
@@ -440,7 +448,9 @@ class TestVerdicts(WindowCase):
         self.assert_state(window, 'ERROR')
         self.assertIn('belongs to the scenario good.csv', window.verdict.sentence.full)
         self.assertIsNone(window.run_data)
-        self.assertEqual(list(window.home.rglob('*.silrun')), [])
+        # Neither left behind nor recorded; other tests of this home have a history of their own projects.
+        self.assertEqual(list(window.home.rglob('result-*.silrun')), [])
+        self.assertEqual(window._history().entries(), [])
 
     @unittest.skipUnless(os.name == 'nt', 'Debugging needs Windows')
     def test_debug_here(self):
@@ -806,7 +816,7 @@ class TestLanesAndTrace(WindowCase):
         # A narrow window still tells where both of them are.
         with patch.object(scope.readout, 'width', lambda: 130):
             scope._show_readout()
-        self.assertEqual(scope.readout.text(), f'A: {run.time_ms(20)}  B: {run.time_ms(38)}\nB - A: 180 ms')
+        self.assertEqual(scope.readout.text(), f'A: {run.time_ms(20)}  B: {run.time_ms(38)}\nA - B: -180 ms')
         # Away from them a drag still moves the shown time.
         scope.set_x_range(100, 300)
         board.grab()
@@ -849,7 +859,7 @@ class TestLanesAndTrace(WindowCase):
         project = write_project(self.root / 'hide')
         window.open_project(project)
         parts = {'tests': window.suite_dock, 'signals': window.signal_dock, 'inspector': window.inspector_dock,
-                 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
+                 'watch': window.watch_dock, 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
 
         def shown():
             settle()
@@ -863,7 +873,8 @@ class TestLanesAndTrace(WindowCase):
         # Only what the screen has is offered, and all of it works.
         self.assertEqual((offered(window), shown()), (['Tests', 'Toolbar'], {'tests', 'toolbar'}))
         self.run_scenario(window, 'wrong.csv')
-        self.assertEqual(offered(window), ['Tests', 'Signals', 'Inspector', 'Toolbar', 'Verdict', 'Assumptions and log'])
+        self.assertEqual(offered(window), ['Tests', 'Signals', 'Inspector', 'Signal watch', 'Toolbar', 'Verdict',
+                                           'Assumptions and log'])
         self.assertEqual(shown(), set(parts))
         for name in parts:
             action = window.act_panels[name]
@@ -879,7 +890,7 @@ class TestLanesAndTrace(WindowCase):
         # Hidden through another run, a test case and a new window.
         for name in ('inspector', 'verdict', 'tests'):
             window.act_panels[name].trigger()
-        left = {'signals', 'toolbar'}
+        left = {'signals', 'watch', 'toolbar'}
         self.assertEqual(shown(), left)
         self.assertIsNone(window.signal_dock.titleBarWidget(), 'Without its neighbor it has no tab with its name')
         self.run_scenario(window, 'wrong.csv')
@@ -887,7 +898,7 @@ class TestLanesAndTrace(WindowCase):
         window.close()
         window = self.window()
         parts = {'tests': window.suite_dock, 'signals': window.signal_dock, 'inspector': window.inspector_dock,
-                 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
+                 'watch': window.watch_dock, 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
         window.open_project(project)
         self.run_scenario(window, 'wrong.csv')
         self.assertEqual(shown(), left)
@@ -1094,7 +1105,7 @@ class TestViews(WindowCase):
         QTest.mouseClick(scope.view.viewport(), left, Qt.KeyboardModifier.ControlModifier,
                          self.point(window, 0, 305))
         self.assertEqual(scope.second, 30)
-        self.assertIn('B - A: 100 ms', scope.readout.text())
+        self.assertIn('A - B: -100 ms', scope.readout.text())
 
         def drag(start, end):
             self.mouse(window, QEvent.Type.MouseButtonPress, start, left, left)
@@ -1150,7 +1161,7 @@ class TestViews(WindowCase):
         self.assertLessEqual(sum(table.columnWidth(column) for column in range(table.columnCount())
                                  if not table.isColumnHidden(column)), table.viewport().width())
         self.assertEqual((table.isColumnHidden(AT_B), table.isColumnHidden(DELTA)), (False, False))
-        self.assertEqual(table.item(1, DELTA).text(), '1')
+        self.assertEqual(table.item(1, DELTA).text(), '-1')
         QTest.keyClick(scope.view, Qt.Key.Key_C)
         self.assertEqual(scope.x_range, (200, 300))
         QTest.keyClick(scope.view, Qt.Key.Key_F)
@@ -1319,7 +1330,7 @@ class TestViews(WindowCase):
             settle()
             text = scope.readout.text()
             shown.add(text)
-            self.assertTrue(text.endswith('B - A: -250 ms'), text)
+            self.assertTrue(text.endswith('A - B: 250 ms'), text)
             if width > 1000:
                 self.assertLessEqual(max(map(scope.readout.fontMetrics().horizontalAdvance, text.split('\n'))),
                                      scope.readout.width())
@@ -1585,7 +1596,9 @@ class TestScreens(WindowCase):
         self.assertEqual(window.scenario().name, 'good.csv')
 
         entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
-        self.assertEqual(entries, [window.act_csv, window.act_png, window.act_settings, window.view_menu.menuAction()])
+        self.assertEqual(entries, [window.act_csv, window.act_png, window.act_svg_scope, window.act_svg_system,
+                                   window.act_settings, window.act_config, window.act_save_session,
+                                   window.act_restore_session, window.view_menu.menuAction(), window.act_help])
         self.assertEqual([action for action in window.view_menu.actions() if not action.isSeparator()],
                          [*(menu.menuAction() for menu in (window.theme_menu, *window.width_menus)),
                           *window.panel_actions, window.act_reset_layout])
@@ -2539,7 +2552,8 @@ class TestVerdictActions(WindowCase):
         QTest.keyClick(window, Qt.Key.Key_M, ctrl)
         self.assertTrue(window.compare_menu.isVisible())
         window.compare_menu.hide()
-        none = [('Nothing', True), ('Other folder...', False), ('Save as baseline', False)]
+        plot = ('Plot only (display mode)', False)
+        none = [('Nothing', True), ('Other folder...', False), plot, ('Save as baseline', False)]
         self.assertEqual(self.entries(window), none)
 
         QTest.keyClick(window, Qt.Key.Key_B, ctrl)
@@ -2550,7 +2564,7 @@ class TestVerdictActions(WindowCase):
         stored = (base / 'good.silbase').read_bytes()
         self.assertTrue(window.verdict.sentence.full.startswith('Baseline saved in baselines. All 1 expected'))
         self.assertEqual([text for text, _ in self.entries(window)],
-                         ['Nothing', 'baselines', 'Other folder...', 'Save as baseline'])
+                         ['Nothing', 'baselines', 'Other folder...', plot[0], 'Save as baseline'])
 
         # Its own subfolders and a folder used before are found, deeper ones are not.
         for folder in (base / 'v2', base / 'v2' / 'deeper', project.parent / 'old release'):
@@ -2563,7 +2577,7 @@ class TestVerdictActions(WindowCase):
         self.assertIn('same outputs as the baseline', window.verdict.sentence.full)
         v2 = str(Path('baselines') / 'v2')
         self.assertEqual(self.entries(window), [('Nothing', False), ('baselines', False), (v2, False),
-                                                ('old release', True), ('Other folder...', False),
+                                                ('old release', True), ('Other folder...', False), plot,
                                                 ('Save as baseline', False)])
         # A baseline that is gone is not offered.
         (base / 'v2' / 'good.silbase').unlink()
@@ -2575,7 +2589,7 @@ class TestVerdictActions(WindowCase):
         # Another scenario has no baseline there: said before the run, which then does not fail.
         window.add_scenario(project.parent / 'open.csv')
         self.assertEqual([text for text, _ in self.entries(window)],
-                         ['Nothing', 'Other folder...', 'Save as baseline'])
+                         ['Nothing', 'Other folder...', plot[0], 'Save as baseline'])
         outside = str(self.root / 'releases' / 'r1')
         self.assertEqual(window._short_folder_name(outside), str(Path('\u2026') / 'releases' / 'r1'))
         self.assertEqual(window.compare_button.text(), 'Compare with: old release (no baseline) \u25be')

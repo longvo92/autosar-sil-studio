@@ -271,6 +271,7 @@ class ReadyPage(QWidget):
         actions.setSpacing(12)
         self.button = large_button('run')
         self.button.setProperty('primary', True)
+        self.button.setProperty('run', True)
         self.button.setMinimumHeight(56)
         self.button.setFixedWidth(280)
         self.button.clicked.connect(self.pressed.emit)
@@ -356,7 +357,13 @@ class ReadyPage(QWidget):
     def show_action(self, action, text):
         """The button does what the toolbar button does."""
         self.button.setText(text)
-        set_icon(self.button, action.property('iconName'), 'accent_text')
+        # Green runs; while a run is active the button stops it and looks like the other main buttons.
+        running = action.property('iconName') != 'run'
+        set_icon(self.button, action.property('iconName'), 'accent_text' if running else 'run_text')
+        if self.button.property('run') == running:
+            self.button.setProperty('run', not running)
+            self.button.style().unpolish(self.button)
+            self.button.style().polish(self.button)
         self.button.setEnabled(action.isEnabled())
         self.button.setToolTip(action.toolTip())
 

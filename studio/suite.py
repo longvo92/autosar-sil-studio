@@ -19,13 +19,14 @@ from studio import theme
 from studio.icons import icon, set_icon
 from studio.model import CHANGE, Run, column_key
 from studio.session import (InputWatch, baseline_file, legacy, project_folder, replace_file, suite_arguments)
-from studio.verdict import STYLES, ElidedLabel
+from studio.verdict import COMPARED, PLOT_ONLY, STYLES, ElidedLabel
 
 
 NOT_RUN, OUTDATED = 'NOT RUN', 'OUTDATED'
 NAME_ROLE, MARK_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 # The mark of the line that opens the curves of the run before a failed one.
 EARLIER = ('', '', None)
+ONLY_BAD_TIP = 'Hide the tests that passed or are unchanged'
 # So few scenarios are found without a search.
 FEW_TESTS = 6
 # Results that a crashed window left behind are removed after this time; another window may still use younger ones.
@@ -162,7 +163,7 @@ class SuitePanel(QWidget):
         self.search.setPlaceholderText('Find a test, requirement or signal')
         self.search.setClearButtonEnabled(True)
         self.only_bad = QCheckBox('Not good only')
-        self.only_bad.setToolTip('Hide the tests that passed or are unchanged')
+        self.only_bad.setToolTip(ONLY_BAD_TIP)
         find = QHBoxLayout()
         find.addWidget(self.search, 1)
         find.addWidget(self.only_bad)
@@ -197,6 +198,8 @@ class SuitePanel(QWidget):
         layout.addWidget(self.notice)
         layout.addWidget(self.summary)
         self.items, self.folders, self.tests, self.files = {}, {}, {}, {}
+        # Plot only, a display mode: no line says how a comparison ended.
+        self.plot_only = False
         # The line above the scenarios that are not in the folder of tests.
         self.others = None
         self._icons = {}
@@ -227,6 +230,26 @@ class SuitePanel(QWidget):
             tone, name = STYLES[state]
             self._icons[state] = icon(name, tone)
         return self._icons[state]
+
+    def set_plot_only(self, on):
+        if on == self.plot_only:
+            return
+        self.plot_only = on
+        self.only_bad.setEnabled(not on)
+        self.only_bad.setToolTip('Not available: the comparison is hidden (plot only).' if on else ONLY_BAD_TIP)
+        # Rebuilding the lines below a test must not count as choosing it.
+        self.tree.blockSignals(True)
+        self.renew()
+        self.tree.blockSignals(False)
+
+    def word(self, verdict):
+        """The verdict as the list names it."""
+        return PLOT_ONLY if self.plot_only and verdict in COMPARED else verdict
+
+    def settled(self, test):
+        """Whether there is nothing to look at. Plot only no test is: without its comparison none is called good, so
+        that a failed one is never taken for it."""
+        return test.good and not self.plot_only
 
     def renew(self):
         """Draw the icons again after the theme changed."""
@@ -284,22 +307,24 @@ class SuitePanel(QWidget):
     def _fill(self, test):
         item, result = self.items[test.name], test.result or {}
         stale = bool(test.outdated) and not test.attempt
-        item.setIcon(0, self._icon(OUTDATED if stale else test.verdict))
-        item.setText(1, f'{test.verdict} (outdated)' if stale else
-                     test.verdict if test.result or test.attempt or test.name in self.tests else '')
+        verdict = self.word(test.verdict)
+        item.setIcon(0, self._icon(OUTDATED if stale else verdict))
+        item.setText(1, f'{verdict} (outdated)' if stale else
+                     verdict if test.result or test.attempt or test.name in self.tests else '')
+        said = [] if self.plot_only and result.get('verdict') in COMPARED else result.get('lines', [])[:8]
         lines = [test.name, f'Last run failed: {test.attempt["headline"]}' if test.attempt else '',
                  result.get('description', ''),
                  f'Requirement: {result["requirement"]}' if result.get('requirement') else '',
                  'Draft: nobody has approved what it expects' if result.get('draft') else '',
-                 f'Outdated: {test.outdated}' if test.outdated else '', test.problem, *result.get('lines', [])[:8]]
+                 f'Outdated: {test.outdated}' if test.outdated else '', test.problem, *said]
         item.setToolTip(0, '\n'.join(filter(None, lines)))
         item.setToolTip(1, item.toolTip(0))
         # (mark, the two texts, state of the icon, tooltip) of every line below the test.
         children = []
         if test.attempt and test.file:
-            children.append((EARLIER, ['Earlier result', result['verdict']], OUTDATED,
+            children.append((EARLIER, ['Earlier result', self.word(result['verdict'])], OUTDATED,
                              'Show the curves of the run before the failed one'))
-        for entry in result.get('marks', ()) if not test.attempt or test.file else ():
+        for entry in result.get('marks', ()) if not self.plot_only and (not test.attempt or test.file) else ():
             what = 'differs from the baseline' if entry['what'] == CHANGE else 'is not as expected'
             children.append((
                 (entry['what'], column_key(entry['kind'], entry['name']), entry['first_ms']),
@@ -327,15 +352,20 @@ class SuitePanel(QWidget):
         """What depends on more than one test."""
         for key, item in self.folders.items():
             inside = [test for name, test in self.tests.items() if name.startswith(f'{key}/')]
+            if self.plot_only:
+                errors = sum(test.verdict == 'ERROR' and (bool(test.attempt) or not test.outdated) for test in inside)
+                item.setText(1, f'{errors} ERROR' if errors else f'{len(inside)} test{"s" * (len(inside) != 1)}')
+                item.setIcon(0, self._icon('ERROR' if errors else PLOT_ONLY))
+                continue
             good = sum(test.good for test in inside)
             item.setText(1, f'{good} of {len(inside)} good')
             ran = all(test.result or test.attempt for test in inside)
             item.setIcon(0, self._icon('PASS' if good == len(inside) else 'FAIL' if ran else NOT_RUN))
         shown, word = (self.tests, 'test') if self.tests else (self.files, 'scenario')
         # A test counts once: by its latest run if that failed, otherwise as outdated or by its verdict.
-        counts = Counter(test.verdict for test in shown.values() if test.attempt or not test.outdated)
+        counts = Counter(self.word(test.verdict) for test in shown.values() if test.attempt or not test.outdated)
         outdated = sum(bool(test.outdated) and not test.attempt for test in shown.values())
-        parts = [f'{counts[verdict]} {verdict}' for verdict in (*ORDER, NOT_RUN) if counts[verdict]]
+        parts = [f'{counts[verdict]} {verdict}' for verdict in (*ORDER, PLOT_ONLY, NOT_RUN) if counts[verdict]]
         self.summary.set_text(f'{len(shown)} {word}{"s" * (len(shown) != 1)}'
                               + ''.join(f'{", " if place else ": "}{part}' for place, part in enumerate(
                                   [*parts, *([f'{outdated} outdated'] if outdated else [])])))
@@ -350,8 +380,8 @@ class SuitePanel(QWidget):
             test = self.tests.get(name) or self.files[name]
             result = test.result or {}
             text = ' '.join([name, result.get('description', ''), result.get('requirement', ''),
-                             *(mark['name'] for mark in result.get('marks', ()))]).casefold()
-            item.setHidden(only_bad and test.good or not all(word in text for word in words))
+                             *(mark['name'] for mark in (() if self.plot_only else result.get('marks', ())))]).casefold()
+            item.setHidden(only_bad and self.settled(test) or not all(word in text for word in words))
         if self.others is not None:
             self.others.setHidden(all(self.items[name].isHidden() for name in self.files))
         for key, folder in self.folders.items():
@@ -436,6 +466,10 @@ class SuiteController(QObject):
         self.window.show_lists()
         self.window.enable()
         return True
+
+    def check_folder(self, folder):
+        """Raise OSError or ValueError where open would fail, without changing anything."""
+        self._find(Path(folder).resolve())
 
     def close(self):
         """Leave the folder; the scenarios of the project stay in the list. Whether the user let the test case go that is
@@ -545,7 +579,7 @@ class SuiteController(QObject):
         return self.test_of(path) or (self.files.get(str(path)) if path else None)
 
     def not_good(self):
-        return [test.name for test in self.tests.values() if not test.good]
+        return [test.name for test in self.tests.values() if not self.panel.settled(test)]
 
     # -- running ----------------------------------------------------------------------
 
@@ -664,13 +698,16 @@ class SuiteController(QObject):
         if not (active['picked'] and current in ran):
             # The one that was looked at stays, if it is one of those that need a look; a test without expected values
             # comes after those that failed.
-            bad = sorted((test for test in ran if not test.good), key=lambda test: ORDER.index(test.verdict) > 2)
+            # Plot only, the choice must not tell which comparison failed: after errors the list order stands.
+            plot_only = self.panel.plot_only
+            bad = sorted((test for test in ran if not self.panel.settled(test)),
+                         key=lambda test: test.verdict in COMPARED if plot_only else ORDER.index(test.verdict) > 2)
             current = current if current in bad else next(iter(bad or ran), None)
         if current is None:
             window.show_stopped(self.folder)
             return
         good = sum(test.good for test in ran)
-        window._keep_last_run(f'{good} of {len(chosen)} tests good')
+        window._keep_last_run(f'{good} of {len(chosen)} tests good', f'{len(chosen)} tests run, plot only')
         self.panel.select(current.name)
         self.show(current.name)
 
@@ -769,7 +806,8 @@ class SuiteController(QObject):
 
     def next_bad(self):
         """Go to the next test that is not good, after the last one to the first."""
-        names = [test.name for test in self.tests.values() if (test.result or test.attempt) and not test.good]
+        names = [test.name for test in self.tests.values()
+                 if (test.result or test.attempt) and not self.panel.settled(test)]
         if not names:
             return
         order = list(self.tests)

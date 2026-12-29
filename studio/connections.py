@@ -1,6 +1,6 @@
 """One neighborhood of the composition: what feeds a component on the left, who reads from it on the right."""
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap
 from PySide6.QtWidgets import (QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem,
                                QGraphicsView, QHBoxLayout, QLabel, QMenu, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
@@ -161,6 +161,8 @@ class Connections(QWidget):
     travel = Signal(int)
     # A signal was double-clicked: the key of its column, to be looked at in the curves.
     opened = Signal(str)
+    # The actions of a signal are asked for: the key of its column and the global position.
+    menu_wanted = Signal(str, QPoint)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -224,7 +226,25 @@ class Connections(QWidget):
 
     # -- clicks -----------------------------------------------------------------------
 
+    def signal_at(self, position):
+        """The key of the signal drawn at a place of the view, or None."""
+        item = self.view.itemAt(position)
+        key = next((column.key for column, text, link, _ in self.texts
+                    if item is not None and item in (text, text.value, link, link.head)), None)
+        if key is None and self.run_data is not None and self.current is not None and self.current[0] == 'signal':
+            # The box in the middle stands for the selected signal.
+            center = self.boxes.get(self.center_title)
+            if item is not None and center is not None and (item is center or item.parentItem() is center):
+                key = column_key('signal', self.current[1])
+                key = key if key in self.run_data.by_key else None
+        return key
+
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.ContextMenu:
+            key = self.signal_at(event.pos())
+            if key is not None:
+                self.menu_wanted.emit(key, event.globalPos())
+                return True
         if event.type() == QEvent.Type.MouseButtonPress:
             self._clicked = None
         elif event.type() == QEvent.Type.MouseButtonDblClick and self._clicked:
@@ -326,7 +346,17 @@ class Connections(QWidget):
             return EXTERNAL_INPUTS, '', {}, run.consumers(None), None
         return name, 'component', run.feeders(name), run.consumers(name), None
 
+    def _canvas(self):
+        """A dotted background, as of a drawing board."""
+        tile = QPixmap(16, 16)
+        tile.fill(theme.qcolor('canvas'))
+        painter = QPainter(tile)
+        painter.fillRect(7, 7, 2, 2, theme.qcolor('dots'))
+        painter.end()
+        return QBrush(tile)
+
     def _draw(self):
+        self.view.setBackgroundBrush(self._canvas())
         self.scene.clear()
         self.boxes, self.links, self.texts = {}, {}, []
         # Component -> the columns that it writes and that are drawn, whose difference marks its box.

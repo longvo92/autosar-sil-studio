@@ -21,6 +21,8 @@ DASH = '\u2014'
 
 def compared_with(run, folder=None):
     """What the shown result itself was judged by, whatever is chosen for the next run."""
+    if run.plot_only:
+        return 'Hidden (plot-only display mode)'
     has_expected = run.metadata.get('expected_verdict') in ('PASS', 'FAIL') and run.judged_columns()
     parts = ['expected values'] if has_expected else []
     if run.baseline_info and run.baseline_info['verdict'] in ('CHANGED', 'UNCHANGED'):
@@ -30,6 +32,8 @@ def compared_with(run, folder=None):
 
 def summary(run, count):
     """The line above the differences. An empty list alone would read as a success."""
+    if run is not None and run.plot_only:
+        return 'Comparison hidden: plot-only display mode'
     if count:
         return f'{count} signal{" differs" if count == 1 else "s differ"}; choose one to see it'
     if run is not None and run.verdict in ('PASS', 'UNCHANGED'):

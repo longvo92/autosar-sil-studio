@@ -125,7 +125,7 @@ class TestShell(base.WindowCase):
         for wrong in ('[1]', '[0, 5]', '["a", "b"]', '{', '[1.5, 2]'):
             window.settings.setValue('studio/system_split', wrong)
             window._restore_split()
-        window.settings.setValue('studio/layout_3', QByteArray(b'junk'))
+        window.settings.setValue('studio/layout_4', QByteArray(b'junk'))
         window.settings.setValue('window/geometry', QByteArray(b'junk'))
         window.settings.sync()
         other = self.window()

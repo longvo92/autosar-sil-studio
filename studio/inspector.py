@@ -18,6 +18,7 @@ from studio.verdict import ElidedLabel
 
 # The names of the sections, as they are stored.
 VALUES, TICK = 'values', 'tick'
+MISSING = '\u2014'
 MARKS = {MISMATCH: ('Differs from expected', 'bad'),
          CHANGE: ('Differs from baseline', 'change')}
 TITLE_COLOR = 'title'
@@ -35,7 +36,7 @@ NOTE_SERVED = 'order not known: reader or writer also ran as a server'
 NAMED_READERS = 6
 # How the list of inputs and an open section share the height.
 LIST_SHARE, OPEN_SHARE = 1000, 2000
-LEAST_HEIGHT = 515
+LEAST_HEIGHT = 600
 
 
 def once(groups):
@@ -136,6 +137,9 @@ class Inspector(QWidget):
     debug = Signal(str)
     # The user opened or closed a section.
     sections_chosen = Signal(list)
+    # Trace source and + Watch: the column key.
+    trace_wanted = Signal(str)
+    watch_wanted = Signal(str)
 
     def __init__(self, scope, parent=None):
         super().__init__(parent)
@@ -229,7 +233,28 @@ class Inspector(QWidget):
         for card in self.cards:
             row.addWidget(card, 1)
         layout.addLayout(row)
+        # How far the value is from what was wanted, or that nothing was compared here.
+        self.delta = QLabel()
+        self.delta.setWordWrap(True)
+        layout.addWidget(self.delta)
         layout.addWidget(self.details)
+        self.source_button, self.watch_button = QPushButton('Trace source'), QPushButton('+ Watch')
+        self.source_button.setToolTip('The way of the difference to this signal, or the execution trace of the ticks')
+        self.watch_button.setToolTip('Add this signal to the signal watch')
+        row = QHBoxLayout()
+        row.setSpacing(theme.GAP)
+        for button, signal in ((self.source_button, self.trace_wanted), (self.watch_button, self.watch_wanted)):
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _=False, signal=signal: self.column and signal.emit(self.column.key))
+            row.addWidget(button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
+                                          | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.info_section = Section('Signal details', self.info)
+        layout.addWidget(self.info_section)
         # Where the value differs over the whole run, apart from the values at the cursor.
         self.differs = QWidget()
         row = QHBoxLayout(self.differs)
@@ -428,7 +453,8 @@ class Inspector(QWidget):
     def _show_head(self):
         run, tick = self.run_data, self.scope.cursor
         column = self.column
-        for widget in (*self.cards, self.details):
+        for widget in (*self.cards, self.details, self.delta, self.source_button, self.watch_button,
+                       self.info_section):
             widget.setVisible(column is not None)
         self._show_differences(column)
         if column is None:
@@ -471,6 +497,52 @@ class Inspector(QWidget):
             self.mark.setText('\n'.join(MARKS[kind][0] for kind in kinds))
         self.details.setText(self._details(column, sample).replace('_', '_\u200b'))
         self.details.setVisible(bool(self.details.text()))
+        self._show_delta(column, sample, value)
+        self.info.setText(self._info(column).replace('_', '_\u200b'))
+
+    def _show_delta(self, column, sample, value):
+        """The difference to what was wanted. Without a comparison at this tick nothing is called a match."""
+        run, tick, physical = self.run_data, self.scope.cursor, self.scope.physical
+        if run.plot_only:
+            theme.set_tone(self.delta, 'soft', bold=False)
+            self.delta.setText(f'\u0394 {MISSING}   Comparison hidden (plot only)')
+            return
+        unit = f' {column.unit}' if column.unit and physical else ''
+        mismatch = tick in run.marked_ticks(column, MISMATCH)
+        change = tick in run.marked_ticks(column, CHANGE)
+        limits = run.limit_text(column, tick, physical)
+        tone = 'soft'
+        if mismatch or change:
+            tone = 'bad' if mismatch else 'change'
+            # With limits the result does not say which check failed, the equality or a limit, so neither is named.
+            both = mismatch and bool(limits)
+            other = None if both else converted(column, sample.expected if mismatch else sample.baseline, physical)
+            text = f'\u0394 {MISSING}'
+            if value is not None and other is not None and not column.enum:
+                text = f'\u0394 {"+" if value > other else ""}{number_text(value - other, 6)}{unit}'
+            if both:
+                text += '   Does not meet what was expected'
+            elif value is None or other is None or value == other:
+                text += '   Differs'
+            else:
+                text += f'   {"Above" if value > other else "Below"} {"expected" if mismatch else "baseline"}'
+        elif sample.expected is None and sample.baseline is None and not limits:
+            text = f'\u0394 {MISSING}   Not compared at this tick'
+        elif run.time_ms(tick) < run.warmup_ms:
+            text = f'\u0394 {MISSING}   Not compared: warm-up'
+        else:
+            tone = 'ok'
+            text = 'No difference reported at this tick'
+        theme.set_tone(self.delta, tone, bold=tone != 'soft')
+        self.delta.setText(text)
+
+    def _info(self, column):
+        run = self.run_data
+        lines = [f'Type: {column.type}', f'Kind: {column.kind}', f'Unit: {column.unit or MISSING}',
+                 f'Producer: {column.writer or MISSING}',
+                 f'Consumers: {", ".join(dict.fromkeys(column.readers)) or MISSING}',
+                 f'Sample time: {run.tick_ms} ms']
+        return '\n'.join(lines)
 
     def _origin(self, column):
         """Where the value of a column comes from; only the component is known, not the runnable."""

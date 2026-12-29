@@ -145,10 +145,15 @@ class TestSuiteWindow(WindowCase):
         self.assert_state(window, 'STOPPED')
         self.assertEqual(set(self.verdicts(window).values()), {'NOT RUN'})
         self.run_suite(window)
+        # The filter says nothing about a run that the stopped one spoiled, so what this run gave is checked first. An
+        # engine that was stopped may still hold the work directory, and then no test runs.
+        said = f'{window.verdict.sentence.full}\n{window.output.toPlainText()[-3000:]}'
+        self.assertEqual({name: (test.verdict, test.outdated) for name, test in window.suite.tests.items()},
+                         {'good.json': ('PASS', ''), 'sub/bad.json': ('FAIL', '')}, said)
         panel = window.suite.panel
         hidden = lambda: [name for name in window.suite.tests if panel.items[name].isHidden()]  # noqa: E731
         panel.only_bad.setChecked(True)
-        self.assertEqual(hidden(), ['good.json'])
+        self.assertEqual(hidden(), ['good.json'], said)
         panel.only_bad.setChecked(False)
         for text, rest in (('req-7', ['sub/bad.json']), ('twice', ['good.json']), ('', [])):
             panel.search.setText(text)

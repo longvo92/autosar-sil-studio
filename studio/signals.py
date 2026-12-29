@@ -3,7 +3,7 @@ its value at the cursor; with search, filters and check boxes that pin a signal 
 from functools import lru_cache
 import json
 
-from PySide6.QtCore import QMimeData, Qt, Signal
+from PySide6.QtCore import QMimeData, QPoint, Qt, Signal
 from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QHBoxLayout, QLineEdit, QLabel, QStyle,
                                QStyledItemDelegate, QToolButton,
@@ -182,6 +182,8 @@ class SignalList(QWidget):
     selected = Signal(str)
     # A double click or Enter on a signal that differs: its column key.
     opened = Signal(str)
+    # The actions of a signal are asked for: its column key and the global position.
+    menu_wanted = Signal(str, QPoint)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -241,7 +243,14 @@ class SignalList(QWidget):
         self.tree.itemClicked.connect(self._current)
         self.tree.itemActivated.connect(lambda item, _: item.data(0, KEY_ROLE) in self.different
                                         and self.opened.emit(item.data(0, KEY_ROLE)))
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._menu)
         self.set_run(None)
+
+    def _menu(self, position):
+        item = self.tree.itemAt(position)
+        if item is not None and item.data(0, KEY_ROLE):
+            self.menu_wanted.emit(item.data(0, KEY_ROLE), self.tree.viewport().mapToGlobal(position))
 
     # -- content ----------------------------------------------------------------------
 
@@ -285,6 +294,7 @@ class SignalList(QWidget):
         button.setText(f'Different ({different})' if different else 'Different')
         button.setEnabled(bool(different))
         button.setToolTip('Signals with a mismatch or a change' if different
+                          else 'Not available: the comparison is hidden (plot only).' if run and run.plot_only
                           else 'Not available: no signal differs.')
         if not different and button.isChecked():
             self.buttons[ALL].setChecked(True)

@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from sil_result import read_result
+from studio.recorded import digest
 
 
 DTYPES = {'uint8': '<u1', 'boolean': '<u1', 'sint8': '<i1', 'uint16': '<u2', 'sint16': '<i2', 'uint32': '<u4',
@@ -198,6 +199,10 @@ class Run:
 
     def __init__(self, metadata, entries):
         self.metadata, self.entries = metadata, entries
+        # The SHA-256 of the file that it was read from; see load.
+        self.sha = None
+        # A copy for display that holds nothing to compare with; see without_comparison.
+        self.plot_only = False
         self.verdict = metadata['verdict']
         self.ticks, self.tick_ms = metadata['ticks'], metadata['tick_ms']
         self.warmup_ms = metadata['warmup_ms']
@@ -235,11 +240,26 @@ class Run:
 
     @classmethod
     def load(cls, path):
+        # Before the reading, so that a file that changes meanwhile no longer matches what is kept of it.
+        try:
+            sha = digest(path)
+        except OSError:
+            # The reader says what is wrong with the file.
+            sha = None
         metadata, entries = read_result(path)
         try:
-            return cls(metadata, entries)
+            run = cls(metadata, entries)
+            run.sha = sha
+            return run
         except (KeyError, TypeError, IndexError, ValueError) as exc:
             raise ValueError(f'Damaged result {path}: {exc!r}') from exc
+
+    def without_comparison(self):
+        """The same values with nothing that they were compared with, for plot-only display. The verdict stays that of
+        the engine: whoever shows this copy must not present it."""
+        run = Run({**self.metadata, 'expected': [], 'mismatches': [], 'baseline': None}, self.entries)
+        run.sha, run.plot_only = self.sha, True
+        return run
 
     def _describe(self):
         """Attach the connection, the components, the unit and the texts to every column."""
