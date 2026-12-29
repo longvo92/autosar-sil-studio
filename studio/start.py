@@ -332,10 +332,10 @@ class ReadyPage(QWidget):
         self.compare_button.setEnabled(enabled)
         self.compare_button.setToolTip(tip)
 
-    def show_readiness(self, kind, state):
+    def show_readiness(self, kind, state, failed=False):
         self.kind.setText(kind)
         self.readiness.setText(state)
-        theme.set_tone(self.readiness, 'warn' if state.startswith('Not supported') else 'text')
+        theme.set_tone(self.readiness, 'warn' if failed or state.startswith('Not supported') else 'text')
 
     def show_edit(self, action):
         """Offer the action that edits the scenario, or nothing."""

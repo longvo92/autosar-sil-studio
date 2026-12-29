@@ -547,6 +547,8 @@ class MainWindow(QMainWindow):
         self.bottom_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
         self._build_details()
         self._shortcut('Ctrl+F', self, self.focus_search)
+        self.folder_key = self._shortcut('Ctrl+F5', self, self.choose_suite_and_run)
+        self.folder_key.setEnabled(False)
         escape = self._shortcut('Escape', self.tabs, self.close_details)
         escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
@@ -818,7 +820,18 @@ class MainWindow(QMainWindow):
         self.ready.show_project(self.project, self.scenario(), self._comparison_text(),
                                 self.compare_button.isEnabled(), self.compare_button.toolTip())
         self._show_run_settings()
-        self.ready.show_readiness(*readiness(self.data, self.scenario()))
+        kind, state = readiness(self.data, self.scenario())
+        entry = self.suite.entry_of(self.scenario())
+        failed = entry.failure if entry is not None and state == 'Ready to run' else None
+        if failed:
+            # That the project can run says nothing about the scenario.
+            said = failed['headline']
+            # The headline of one unknown column names it already.
+            if failed['detail'] and not said.startswith('The column '):
+                said += f': {failed["detail"]}'
+            state = (f'The project can run here, but {self.scenario().name} failed its last run: {said}. '
+                     'Fix it and press Run (F5).')
+        self.ready.show_readiness(kind, state, bool(failed))
         edit = self.act_edit_test if self.act_edit_test.isEnabled() else self.act_edit_log
         self.ready.show_edit(edit if edit.isEnabled() else None)
         running = self.engine.running
@@ -1254,8 +1267,11 @@ class MainWindow(QMainWindow):
         self.act_suite_bad.setText(f'Run not good ({bad})' if bad else 'Run not good')
         self._available(self.act_suite_bad, no_suite or unsupported or (None if bad else 'all tests are good'))
         self._available(self.act_suite_next, no_suite or (
-            None if any(test.result and not test.good for test in self.suite.tests.values()) else 'nothing to look at'))
+            None if any((test.result or test.attempt) and not test.good for test in self.suite.tests.values())
+            else 'nothing to look at'))
         self._available(self.act_suite_close, no_suite)
+        # Run all is not offered without a folder; its key asks for one.
+        self.folder_key.setEnabled(project and not (running or unsupported or self.suite.folder))
         self._available(self.act_suite_report, no_suite or (
             None if self.suite.report else 'a report needs a complete run of all tests, and none of them alone after it'))
         self._available(self.act_edit_test, closed or busy or no_scenario
@@ -1477,7 +1493,9 @@ class MainWindow(QMainWindow):
                     # At once: whatever follows, the run has ended.
                     self._set_state('ERROR', pending['scenario'].name, problem)
             if run is None:
-                self.show_error(pending['scenario'], problem)
+                detail = self.show_error(pending['scenario'], problem)
+                self.suite.fail(pending['scenario'], {'problem': problem, 'output': self.output.toPlainText(),
+                                                      'headline': self.error, 'detail': detail})
             elif 'save' in pending and run.verdict == 'FAIL' and 'saved' not in pending:
                 self.message('No baseline was saved, because the run failed: it would hold the fault.')
         # A test that was clicked meanwhile was not selected.
@@ -1528,6 +1546,8 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.output)
         if line is not None:
             self.output.show_line(line)
+        # The first problem of the scenario, which the headline may only count.
+        return ' '.join(filter(None, found[1][0][:2])) if found and found[1] else ''
 
     # -- a folder of tests --------------------------------------------------------------
 
@@ -1538,6 +1558,32 @@ class MainWindow(QMainWindow):
             self.save_state()
             return True
         return False
+
+    def choose_suite_and_run(self):
+        """Ctrl+F5 before there is a folder of tests. Cancel leaves everything as it is."""
+        if self.choose_suite():
+            self.suite.run()
+
+    def show_attempt(self, path, attempt):
+        """Show again what the last run of a test said, which gave no result."""
+        self.output.clear()
+        self.output.append_output(attempt['output'])
+        self.show_error(path, attempt['problem'])
+        self.enable()
+
+    def clear_unrun_result(self):
+        """A folder that was just opened has not run: what a single run of one of its tests left on the screen goes."""
+        if self.run_data is not None:
+            shown = self.run_context['scenario']
+        else:
+            shown = self.scenario() if self.error is not None else None
+        if shown is None or self.suite.test_of(shown) is None:
+            return
+        self._keep_view()
+        self.run_data, self.watch, self.run_context, self.outdated, self.error = None, None, None, [], None
+        self._clear_views()
+        self._show_idle()
+        self.enable()
 
     def show_lists(self):
         """The list of tests stays on every screen of a project, because a test without a result has none of its own."""
@@ -1834,8 +1880,11 @@ class MainWindow(QMainWindow):
         run = self.run_data
         name = self.run_context['scenario'].name
         if self.outdated:
-            self._set_state('OUTDATED', name, f'This {run.verdict} result is of an earlier state: '
-                            f'{"; ".join(self.outdated)}. Press F5 to run again.', self._run_again(),
+            failed = self._failed_attempt()
+            sentence = (f'History: this {run.verdict} result is from before the last run, which ended with an error: '
+                        f'{failed["headline"]}.' if failed else
+                        f'This {run.verdict} result is of an earlier state: {"; ".join(self.outdated)}.')
+            self._set_state('OUTDATED', name, f'{sentence} Press F5 to run again.', self._run_again(),
                             run.assumptions)
             return
         offered = self._offered_baseline(run)
@@ -1847,6 +1896,12 @@ class MainWindow(QMainWindow):
             sentence = f'Baseline saved in {self._folder_name(saved.parent)}. {sentence}'
             tip = f'{saved}\n{sentence}'
         self._set_state(run.verdict, name, sentence, self._next_step(run, offered), run.assumptions, tip)
+
+    def _failed_attempt(self):
+        """The failed run after that of the shown result, or None."""
+        entry = self.suite.entry_of(self.run_context['scenario'])
+        # The context keeps it for a result whose test has left the list with its folder.
+        return (entry.attempt if entry is not None else None) or self.run_context.get('failed')
 
     def refresh_verdict(self):
         """Offer what fits now, after the choice of Compare with changed."""
@@ -1869,6 +1924,8 @@ class MainWindow(QMainWindow):
         editor = self.case_editor
         if editor is not None and editor.path == self.run_context['scenario'] and editor.document.dirty:
             reasons.append('the test case has changes that are not saved')
+        if self._failed_attempt():
+            reasons.append('the last run ended with an error')
         if reasons != self.outdated:
             self.outdated = reasons
             self._show_verdict()

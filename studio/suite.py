@@ -12,7 +12,7 @@ import time
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLineEdit, QMenu, QToolButton,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget)
 
 from sil_suite import GOOD, ORDER, RESULTS_FILE, find_tests
 from studio import theme
@@ -24,6 +24,8 @@ from studio.verdict import STYLES, ElidedLabel
 
 NOT_RUN, OUTDATED = 'NOT RUN', 'OUTDATED'
 NAME_ROLE, MARK_ROLE = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
+# The mark of the line that opens the curves of the run before a failed one.
+EARLIER = ('', '', None)
 # So few scenarios are found without a search.
 FEW_TESTS = 6
 # Results that a crashed window left behind are removed after this time; another window may still use younger ones.
@@ -61,10 +63,25 @@ class Test:
     def clear(self):
         # file holds the values, settings are those of the run; watches tell whether the files are still the same.
         self.result, self.file, self.settings, self.watches, self.outdated = None, None, None, [], ''
+        # A single run that ended without a result, after the run that result and file are of; see SuiteController.fail.
+        self.attempt = None
 
     @property
     def verdict(self):
+        """That of the latest run."""
+        if self.attempt:
+            return 'ERROR'
         return self.result['verdict'] if self.result else NOT_RUN
+
+    @property
+    def failure(self):
+        """What the latest run said, as an attempt, if it gave nothing to look at; otherwise None."""
+        if self.attempt or self.file is not None or not self.result or self.result['verdict'] != 'ERROR':
+            return self.attempt
+        lines = self.result['lines'] or ['ERROR']
+        headline = lines[0].strip()
+        return {'headline': headline, 'detail': lines[1].strip() if len(lines) > 1 else '', 'problem': headline,
+                'output': '\n'.join(lines)}
 
     @property
     def good(self):
@@ -72,12 +89,37 @@ class Test:
         return self.verdict in GOOD and not self.outdated
 
 
+def filtered_out(item):
+    while item is not None:
+        if item.isHidden():
+            return True
+        item = item.parent()
+    return False
+
+
 class TestTree(QTreeWidget):
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem():
-            self.itemClicked.emit(self.currentItem(), 0)
+        current = self.currentItem()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and current:
+            self.itemClicked.emit(current, 0)
+        elif event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and current is not None and filtered_out(current):
+            self._leave_hidden(current, -1 if event.key() == Qt.Key.Key_Up else 1)
         else:
             super().keyPressEvent(event)
+
+    def _leave_hidden(self, current, way):
+        """From a selection that the filter hides to the nearest line that is shown, first in the direction of the key."""
+        iterator, items = QTreeWidgetItemIterator(self), []
+        while iterator.value() is not None:
+            items.append(iterator.value())
+            iterator += 1
+        here = items.index(current)
+        before, after = items[:here][::-1], items[here + 1:]
+        for item in (after + before if way > 0 else before + after):
+            if item.data(0, NAME_ROLE) and not filtered_out(item):
+                self.setCurrentItem(item)
+                self.scrollToItem(item)
+                return
 
 
 class SuitePanel(QWidget):
@@ -134,12 +176,25 @@ class SuitePanel(QWidget):
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.summary = ElidedLabel()
+        # Said when the filter hides the test that is selected, or every test.
+        self.notice = ElidedLabel()
+        theme.set_tone(self.notice, 'warn')
+        self.notice.hide()
+        # Without a folder of tests there is no Run all; this says what it needs.
+        self.folder_hint = set_icon(QToolButton(), 'open')
+        self.folder_hint.setText('Test folder for Run all (Ctrl+F5)...')
+        self.folder_hint.setToolTip('Run all runs the tests of a folder: choose it')
+        self.folder_hint.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.folder_hint.setIconSize(QSize(16, 16))
+        self.folder_hint.hide()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, theme.GAP)
         layout.addLayout(buttons)
+        layout.addWidget(self.folder_hint)
         layout.addWidget(self.title)
         layout.addLayout(find)
         layout.addWidget(self.tree, 1)
+        layout.addWidget(self.notice)
         layout.addWidget(self.summary)
         self.items, self.folders, self.tests, self.files = {}, {}, {}, {}
         # The line above the scenarios that are not in the folder of tests.
@@ -151,6 +206,7 @@ class SuitePanel(QWidget):
         self.timer.setInterval(120)
         self.timer.timeout.connect(self._pick)
         self.tree.currentItemChanged.connect(lambda *_: self.timer.start())
+        self.tree.currentItemChanged.connect(lambda *_: self._show_notice())
         self.tree.itemClicked.connect(lambda *_: self.timer.start())
         self.tree.customContextMenuRequested.connect(self._menu)
         self.search.textChanged.connect(lambda _: self.filter())
@@ -227,31 +283,44 @@ class SuitePanel(QWidget):
 
     def _fill(self, test):
         item, result = self.items[test.name], test.result or {}
-        state = OUTDATED if test.outdated else test.verdict
-        item.setIcon(0, self._icon(state))
-        item.setText(1, f'{test.verdict} (outdated)' if test.outdated else test.verdict if test.result or test.name in self.tests
-                     else '')
-        lines = [test.name, result.get('description', ''),
+        stale = bool(test.outdated) and not test.attempt
+        item.setIcon(0, self._icon(OUTDATED if stale else test.verdict))
+        item.setText(1, f'{test.verdict} (outdated)' if stale else
+                     test.verdict if test.result or test.attempt or test.name in self.tests else '')
+        lines = [test.name, f'Last run failed: {test.attempt["headline"]}' if test.attempt else '',
+                 result.get('description', ''),
                  f'Requirement: {result["requirement"]}' if result.get('requirement') else '',
                  'Draft: nobody has approved what it expects' if result.get('draft') else '',
                  f'Outdated: {test.outdated}' if test.outdated else '', test.problem, *result.get('lines', [])[:8]]
         item.setToolTip(0, '\n'.join(filter(None, lines)))
         item.setToolTip(1, item.toolTip(0))
-        marks = [(mark['what'], column_key(mark['kind'], mark['name']), mark['first_ms'])
-                 for mark in result.get('marks', ())]
-        if marks != [item.child(row).data(0, MARK_ROLE) for row in range(item.childCount())]:
+        # (mark, the two texts, state of the icon, tooltip) of every line below the test.
+        children = []
+        if test.attempt and test.file:
+            children.append((EARLIER, ['Earlier result', result['verdict']], OUTDATED,
+                             'Show the curves of the run before the failed one'))
+        for entry in result.get('marks', ()) if not test.attempt or test.file else ():
+            what = 'differs from the baseline' if entry['what'] == CHANGE else 'is not as expected'
+            children.append((
+                (entry['what'], column_key(entry['kind'], entry['name']), entry['first_ms']),
+                [f'{entry["name"]} (earlier)' if test.attempt else entry['name'], f'{entry["first_ms"]} ms'],
+                'CHANGED' if entry['what'] == CHANGE else 'FAIL',
+                f'{entry["name"]} {what} in {entry["ticks"]} tick{"s" * (entry["ticks"] != 1)}, '
+                f'first at {entry["first_ms"]} ms'))
+        shown = [[item.child(row).text(0), item.child(row).text(1)] for row in range(item.childCount())]
+        if [texts for _, texts, _, _ in children] != shown \
+                or [mark for mark, _, _, _ in children] \
+                != [item.child(row).data(0, MARK_ROLE) for row in range(item.childCount())]:
             current = self.tree.currentItem()
             if current is not None and current.parent() is item:
                 self.tree.setCurrentItem(item)
             item.takeChildren()
-            for mark, entry in zip(marks, result.get('marks', ())):
-                child = QTreeWidgetItem(item, [entry['name'], f'{entry["first_ms"]} ms'])
-                child.setIcon(0, self._icon('CHANGED' if entry['what'] == CHANGE else 'FAIL'))
+            for mark, texts, icon_state, tip in children:
+                child = QTreeWidgetItem(item, texts)
+                child.setIcon(0, self._icon(icon_state))
                 child.setData(0, NAME_ROLE, test.name)
                 child.setData(0, MARK_ROLE, mark)
-                what = 'differs from the baseline' if entry['what'] == CHANGE else 'is not as expected'
-                child.setToolTip(0, f'{entry["name"]} {what} in {entry["ticks"]} '
-                                    f'tick{"s" * (entry["ticks"] != 1)}, first at {entry["first_ms"]} ms')
+                child.setToolTip(0, tip)
             item.setExpanded(True)
 
     def refresh(self):
@@ -260,11 +329,12 @@ class SuitePanel(QWidget):
             inside = [test for name, test in self.tests.items() if name.startswith(f'{key}/')]
             good = sum(test.good for test in inside)
             item.setText(1, f'{good} of {len(inside)} good')
-            ran = all(test.result for test in inside)
+            ran = all(test.result or test.attempt for test in inside)
             item.setIcon(0, self._icon('PASS' if good == len(inside) else 'FAIL' if ran else NOT_RUN))
         shown, word = (self.tests, 'test') if self.tests else (self.files, 'scenario')
-        counts = Counter(test.verdict for test in shown.values() if not test.outdated)
-        outdated = sum(bool(test.outdated) for test in shown.values())
+        # A test counts once: by its latest run if that failed, otherwise as outdated or by its verdict.
+        counts = Counter(test.verdict for test in shown.values() if test.attempt or not test.outdated)
+        outdated = sum(bool(test.outdated) and not test.attempt for test in shown.values())
         parts = [f'{counts[verdict]} {verdict}' for verdict in (*ORDER, NOT_RUN) if counts[verdict]]
         self.summary.set_text(f'{len(shown)} {word}{"s" * (len(shown) != 1)}'
                               + ''.join(f'{", " if place else ": "}{part}' for place, part in enumerate(
@@ -286,6 +356,17 @@ class SuitePanel(QWidget):
             self.others.setHidden(all(self.items[name].isHidden() for name in self.files))
         for key, folder in self.folders.items():
             folder.setHidden(all(item.isHidden() for name, item in self.items.items() if name.startswith(f'{key}/')))
+        self._show_notice()
+
+    def _show_notice(self):
+        current, text = self.current(), ''
+        word = 'test' if self.tests else 'scenario'
+        if self.items and all(item.isHidden() for item in self.items.values()):
+            text = f'No {word} matches the filter.'
+        elif current in self.items and self.items[current].isHidden():
+            text = f'The selected {word} {current if self.tests else Path(current).name} is hidden by the filter.'
+        self.notice.set_text(text)
+        self.notice.setVisible(bool(text))
 
     def current(self):
         item = self.tree.currentItem()
@@ -301,6 +382,7 @@ class SuitePanel(QWidget):
             self.tree.setCurrentItem(item)
             self.tree.scrollToItem(item)
         self.tree.blockSignals(False)
+        self._show_notice()
 
 
 class SuiteController(QObject):
@@ -322,6 +404,7 @@ class SuiteController(QObject):
             ('more', '', 'The folder of tests', (window.act_suite_open, window.act_suite_next, window.act_suite_report,
                                                  None, window.act_suite_close))))
         self.panel.picked.connect(self.show)
+        self.panel.folder_hint.clicked.connect(lambda: window.act_suite_open.trigger())
         self.panel.menu_wanted.connect(self._menu)
         self.timer = QTimer(self)
         self.timer.setInterval(5000)
@@ -349,6 +432,7 @@ class SuiteController(QObject):
         self.folder, self.tests = folder, tests
         self.panel.title.set_text(str(folder))
         self.set_files(self.window.scenario_paths)
+        self.window.clear_unrun_result()
         self.window.show_lists()
         self.window.enable()
         return True
@@ -359,6 +443,12 @@ class SuiteController(QObject):
         editor = self.window.case_editor
         if editor is not None and self.test_of(editor.path) is not None and not self.window._close_editor():
             return False
+        # What a failed run has said stays true without the folder: for the scenarios that stay in the list, and for a
+        # result of the run before that is on the screen.
+        failures = {str(test.path): test.failure for test in self.tests.values() if test.failure}
+        shown = self.test_of(self.window.run_context['scenario']) if self.window.run_data is not None else None
+        if shown is not None and shown.attempt:
+            self.window.run_context['failed'] = shown.attempt
         self.folder, self.tests, self.report, self.views = None, {}, None, {}
         if self.window.scenario() is not None and self.window.scenario() not in self.window.scenario_paths:
             # A test of the folder; without a result on the screen the window goes back to a scenario of the project.
@@ -366,6 +456,10 @@ class SuiteController(QObject):
             self.window.scenario_chosen()
         else:
             self.set_files(self.window.scenario_paths)
+        for path in failures.keys() & self.files.keys():
+            self.files[path].attempt = failures[path]
+            self.panel.update_test(self.files[path])
+        self.panel.refresh()
         self.window.enable()
         self.remove_results()
         return True
@@ -374,6 +468,7 @@ class SuiteController(QObject):
         """Drop everything that belongs to the open project."""
         self.folder, self.tests, self.files, self.report, self.views = None, {}, {}, None, {}
         self.panel.set_tests({}, {})
+        self.panel.folder_hint.hide()
         self.remove_results()
 
     def set_files(self, paths):
@@ -385,6 +480,8 @@ class SuiteController(QObject):
         if self.panel.tests is not self.tests or list(self.panel.files) != list(self.files):
             self.panel.set_tests(self.tests, self.files)
         self.panel.files = self.files
+        # A project with several scenarios looks as if it could run them all.
+        self.panel.folder_hint.setVisible(self.folder is None and len(self.files) > 1)
         self.mark(self.window.scenario())
 
     def mark(self, path):
@@ -586,13 +683,17 @@ class SuiteController(QObject):
             self.mark(window.scenario())
             return
         if self.active:
-            if test.result is None:
+            if test.result is None or test.attempt:
                 return
             self.active['picked'] = True
         if not window.leave_editor(test.path):
             self.mark(window.scenario())
             return
         window.choose_scenario(test.path)
+        if test.attempt and mark is None:
+            self._keep_view()
+            window.show_attempt(test.path, test.attempt)
+            return
         if test.result is None:
             window.scenario_chosen()
             return
@@ -615,7 +716,7 @@ class SuiteController(QObject):
             window.check_outdated()
             # It may have been opened while the run went on, when the bar told how far that is.
             window.refresh_verdict()
-        if mark is not None:
+        if mark is not None and mark != EARLIER:
             what, key, first_ms = mark
             if key in window.run_data.by_key:
                 window.open_mark(key, what, window.run_data.tick_at(first_ms))
@@ -626,11 +727,23 @@ class SuiteController(QObject):
         if window.run_data is not None:
             self.views[window.run_context['scenario']] = window.take_view()
 
+    def fail(self, path, attempt):
+        """Keep what a single run that gave no result said, beside the result of the run before."""
+        test = self.entry_of(path)
+        if test is None:
+            return
+        if test.name in self.tests:
+            self.report = None
+        test.attempt = attempt
+        self.panel.update_test(test)
+        self.panel.refresh()
+
     def adopt(self, path, run, file):
         """Keep the result of a single run; return the file that holds it, or None."""
         test = self.entry_of(path)
         if test is None:
             return None
+        test.attempt = None
         try:
             folder = self._results_folder()
             target = folder / file.name
@@ -656,7 +769,7 @@ class SuiteController(QObject):
 
     def next_bad(self):
         """Go to the next test that is not good, after the last one to the first."""
-        names = [test.name for test in self.tests.values() if test.result and not test.good]
+        names = [test.name for test in self.tests.values() if (test.result or test.attempt) and not test.good]
         if not names:
             return
         order = list(self.tests)

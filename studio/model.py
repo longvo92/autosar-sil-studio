@@ -2,6 +2,7 @@
 
 The application judges and compares nothing itself; mismatching and changed ticks come from the result file.
 """
+from collections import Counter
 from dataclasses import dataclass, field
 import math
 
@@ -43,6 +44,8 @@ class Column:
     readers: tuple = ()
     # Components that are connected to the signal but have no code that reads it.
     unread: tuple = ()
+    # The component, only where the name alone would not tell two columns apart.
+    qualifier: str = ''
 
     @property
     def scaled(self):
@@ -54,6 +57,10 @@ class Column:
 
     @property
     def label(self):
+        return f'{self.qualifier}.{self.short_label}' if self.qualifier else self.short_label
+
+    @property
+    def short_label(self):
         if self.kind == 'call':
             what, _, rest = self.name.partition('.')
             _, _, rest = rest.partition('.')
@@ -224,6 +231,7 @@ class Run:
         self._baseline = {item['column']: item for item in (self.baseline_info or {}).get('columns', ())}
         self._held = {item['column']: item['spans'] for item in metadata['held']}
         self._add_logged()
+        self._qualify_labels()
 
     @classmethod
     def load(cls, path):
@@ -271,6 +279,13 @@ class Run:
                     first = {a['name']: a for a in service['clients'][0]['arguments']}
                     apply(column, first.get(argument, {}), service['name'], None,
                           [client['instance'] for client in service['clients']])
+
+    def _qualify_labels(self):
+        """Two instances of a component have calls and variables of the same name."""
+        labels = Counter(column.short_label for column in self.columns)
+        for column in self.columns:
+            if column.kind in ('call', 'irv') and labels[column.short_label] > 1:
+                column.qualifier = column.name.split('.')[1 if column.kind == 'call' else 0]
 
     def _add_logged(self):
         """Logged outputs belong to the column of the signal with their name, or stand on their own."""

@@ -266,7 +266,8 @@ class SignalList(QWidget):
             top.setForeground(0, QBrush(theme.qcolor('bad' if run.marked_columns(MISMATCH) else 'change')))
             top.setToolTip(0, 'The signals that differ, the earliest first. Double click one to go to its first tick.')
             for column in differences:
-                self._add(run, column.writer or '', top, column)
+                # A flat list: no component above the line tells two namesakes apart.
+                self._add(run, column.writer or '', top, column, column.label)
             top.setExpanded(True)
         for title, groups in tree:
             groups = [(group, [column for column in columns if column.key not in self.different])
@@ -298,12 +299,13 @@ class SignalList(QWidget):
         top.setToolTip(0, title)
         return top
 
-    def _add(self, run, title, parent, column):
-        """Add one signal."""
+    def _add(self, run, title, parent, column, name=None):
+        """Add one signal. A line below its component needs no name of that a second time."""
         marks = run.marks(column)
-        item = QTreeWidgetItem(parent, [column.label])
+        name = name or column.short_label
+        item = QTreeWidgetItem(parent, [name])
         item.setData(0, KEY_ROLE, column.key)
-        item.setData(0, NAME_ROLE, column.label)
+        item.setData(0, NAME_ROLE, name)
         # An external input also belongs to the components that read it.
         components = column.writer or ' '.join(column.readers)
         item.setData(0, TEXT_ROLE, f'{column.label} {column.name} {column.signal} {components} {title}'.lower())
