@@ -124,9 +124,13 @@ For composition projects the runner lists, per scenario, what was not set: uncon
 | Verdict | Exit code | When |
 |---|---:|---|
 | PASS | 0 | Expected values exist outside the warm-up and all match |
-| UNCHANGED | 0 | Compared with a baseline without a difference |
+| UNCHANGED | 0 | Compared with a baseline without a difference and with at most one call per external operation per compared tick |
 | FAIL, CHANGED, ERROR | 1 | A mismatch, a difference, or an input, build, execution or comparison error |
-| NOT CHECKED | 3 | The run finished, but nothing was compared |
+| NOT CHECKED | 3 | Nothing was checked or the baseline cannot establish equivalence because only the last call was recorded |
+
+An ARXML timing event's `OFFSET` uses seconds and must resolve to whole nonnegative milliseconds. A sidecar
+`offset_ms` must agree when both are present. Repeated calls do not hide observed differences. A confirmed
+difference still yields CHANGED. Expected-value checks retain their own verdict.
 
 `warmup_ms` of a log scenario, or `--warmup-ms N` for CSV and raw BLF scenarios, replays the ticks before that time without comparing expected values or a baseline there. With expected values and a baseline both results are printed and the worse one decides. A batch exits with 1 if any scenario failed, changed or could not be compared, else 3 if any was not checked. A batch that is not all PASS ends with one line per scenario.
 

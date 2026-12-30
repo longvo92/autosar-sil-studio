@@ -281,10 +281,20 @@ def compare(name, baseline, metadata, rows, tolerances, details=None):
               'warmup_ms': warmup, 'first': [], 'changed': []}
     skipped = f'; ticks before {warmup} ms are not compared' if warmup else ''
     if not (found or only[0] or only[1] or retyped):
+        # Only the last call's arguments and status survive in each recorded tick.
+        repeated = next(((key[1][6:], tick * tick_ms) for key in matched
+                         if key[0] == 'call' and key[1].startswith('count.')
+                         for tick in ticks if after.read(tick, key) > 1 or before.read(tick, key) > 1), None)
         if not matched or not ticks:
             verdict = 'NOT CHECKED'
             lines = [f'NOT CHECKED: nothing to compare with the baseline {name}'
                      + (', the warm-up covers the whole run' if not ticks else '')]
+        elif repeated:
+            verdict = 'NOT CHECKED'
+            reason = (f'{repeated[0]} was called multiple times at {repeated[1]} ms, '
+                      'only the last call was recorded')
+            result['reason'] = reason
+            lines = [f'NOT CHECKED: {reason}']
         else:
             verdict = 'UNCHANGED'
             same = ('no difference beyond the policy tolerances from' if tolerated else 'identical to')

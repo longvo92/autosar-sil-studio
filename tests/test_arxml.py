@@ -30,6 +30,24 @@ class TestArxml(unittest.TestCase):
         return subprocess.run([sys.executable, str(ROOT / 'sil.py'), str(project or self.path), *args],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
+    def test_timing_offset_and_sidecar_agreement(self):
+        for component in ('Source', 'Consumer'):
+            prefix = f'/Swc/{component}/Behavior/StepRun</START-ON-EVENT-REF>'
+            self.mutate('components.arxml', prefix, prefix + '<OFFSET>0.005</OFFSET>')
+        model = parse_composition(load_manifest(self.path), self.path)
+        self.assertEqual([event.offset for event in model.events[1:]], [5, 5])
+        cfg = json.loads(self.path.read_text())
+        cfg['schedule'][0]['offset_ms'] = 0
+        self.path.write_text(json.dumps(cfg))
+        with self.assertRaisesRegex(ArxmlError, 'offset_ms'):
+            load_manifest(self.path)
+
+    def test_fractional_millisecond_offset_is_rejected(self):
+        prefix = '/Swc/Source/Behavior/StepRun</START-ON-EVENT-REF>'
+        self.mutate('components.arxml', prefix, prefix + '<OFFSET>0.0001</OFFSET>')
+        with self.assertRaisesRegex(ArxmlError, 'OFFSET'):
+            load_manifest(self.path)
+
     def test_manifest_matches_hand_reviewed_model(self):
         imported = load_manifest(self.path)
         expected = json.loads(self.manual.read_text())
