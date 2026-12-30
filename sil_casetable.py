@@ -1,7 +1,9 @@
-"""A test case as a table for a reader: the notation of its values, its steps one by one and as a CSV file.
+"""A test case as a table: the notation of its values, its steps in words, and the CSV form of its file.
 
-Nothing here needs the project, so what a value means to it is not checked; see sil_testcase for that.
+A test case is a JSON or a CSV file; both hold the same and are read into the same object. Nothing here needs the project,
+so what a value means to it is not checked; see sil_testcase for that.
 """
+import codecs
 import csv
 import io
 import json
@@ -146,7 +148,10 @@ def format_cell(part, value):
 
 def read_case(data):
     """The content of a test case file, given as bytes; ValueError if a table could not show it as it is."""
-    spec = json.loads(data.decode('utf-8-sig'), object_pairs_hook=unique_object)
+    if data.removeprefix(codecs.BOM_UTF8).lstrip()[:1] in (b'{', b'['):
+        spec = json.loads(data.decode('utf-8-sig'), object_pairs_hook=unique_object)
+    else:
+        spec = parse_csv(data)
     if not isinstance(spec, dict) or not isinstance(spec.get('steps'), list) or not spec['steps']:
         raise ValueError('it is not a test case with steps')
     before = -1
@@ -215,38 +220,195 @@ def head_lines(spec):
     return lines
 
 
+# The entries beside the steps as the first lines of a CSV file name them, and those of the tolerances of one signal.
+HEADINGS = {'description': 'Description', 'requirement': 'Requirement', 'draft': 'Draft', 'duration_ms': 'Duration (ms)',
+            'time_tolerance_ms': 'Time tolerance (ms)'}
+TEXTS = ('description', 'requirement')
+OF_SIGNAL = (('time_ms', 'Time tolerance of {} (ms)', re.compile(r'time tolerance of (.+) \(ms\)', re.I)),
+             ('value', 'Tolerance of {}', re.compile(r'tolerance of (.+)', re.I)))
+STEP_HEADING = ('step', 'time (ms)')
+
+
 def plain(text):
-    """A text that a spreadsheet does not take for a formula."""
-    return f"'{text}" if text.startswith(('=', '@', '+')) and number_of(text) is None else text
+    """A text that a spreadsheet takes for a text and not for a formula; see unplain."""
+    return f"'{text}" if text.startswith(("'", '=', '@', '+', '-')) and number_of(text) is None else text
+
+
+def unplain(text):
+    return text.removeprefix("'")
+
+
+def heading_of(text):
+    """(key, None) or (key of a tolerance, signal) of the first cell of a line above the steps, or None."""
+    text = text.strip()
+    for key, title in HEADINGS.items():
+        if text.casefold() == title.casefold():
+            return key, None
+    for key, _, pattern in OF_SIGNAL:
+        found = pattern.fullmatch(text)
+        if found:
+            return key, found[1]
+    return None
+
+
+def case_rows(stream):
+    """The reader of a CSV file that is a test case, at the line after its heading, with (heading, lines above it); None
+    for any other CSV file. ValueError for one that begins like a test case and has no steps.
+
+    A spreadsheet separates by commas, semicolons or tabs, as the system tells it.
+    """
+    begun = False
+    for separator in ',;\t':
+        stream.seek(0)
+        reader, head = csv.reader(stream, delimiter=separator, strict=True), []
+        for row in reader:
+            if not any(cell.strip() for cell in row):
+                continue
+            if tuple(cell.strip().casefold() for cell in row[:2]) == STEP_HEADING:
+                return reader, row, head
+            if heading_of(row[0]) is None:
+                break
+            head.append(row)
+        begun = begun or len(head) > 0
+    if begun:
+        raise ValueError('it begins like a test case, but no line begins with "Step" and "Time (ms)"')
+    return None
+
+
+def is_case_csv(path):
+    """Whether a CSV file is a test case and neither a CSV scenario nor another table; only its first lines are read."""
+    with path.open(encoding='utf-8-sig', errors='replace', newline='') as stream:
+        return case_rows(stream) is not None
+
+
+def parse_csv(data):
+    """The content of a CSV test case as its JSON file would have it. What a cell holds is checked by a run, so that all
+    problems are named at once; only what has no place in a test case is an error here."""
+    try:
+        text = data.decode('utf-8-sig')
+    except UnicodeDecodeError as exc:
+        raise ValueError('it is not in UTF-8; save it as "CSV UTF-8" in the spreadsheet') from exc
+    try:
+        found = case_rows(io.StringIO(text, newline=''))
+        if found is None:
+            raise ValueError('it is not a test case: no line begins with "Step" and "Time (ms)"')
+        reader, heading, head = found
+        spec = parse_head(head)
+        columns = [parse_heading(number, cell) for number, cell in enumerate(heading[2:], 3)]
+        named = [column for column in columns if column is not None]
+        twice = next((column for column in named if named.count(column) > 1), None)
+        if twice:
+            raise ValueError(f'the column "{" ".join(twice).strip()}" is there twice')
+        spec['steps'] = [parse_step(row, columns, reader.line_num) for row in reader if any(cell.strip() for cell in row)]
+    except csv.Error as exc:
+        raise ValueError(f'it cannot be read as CSV: {exc}') from exc
+    return spec
+
+
+def parse_head(rows):
+    spec, tolerances = {}, {}
+    for row in rows:
+        (key, signal), value = heading_of(row[0]), row[1] if len(row) > 1 else ''
+        if any(cell.strip() for cell in row[2:]):
+            raise ValueError(f'"{row[0]}" has more than one value')
+        if not value.strip():
+            continue
+        place = spec if signal is None else tolerances.setdefault(signal, {})
+        if key in place:
+            raise ValueError(f'"{row[0]}" is there twice')
+        place[key] = unplain(value) if signal is None and key in TEXTS else scalar(value)
+    return {**spec, **({'tolerances': tolerances} if tolerances else {})}
+
+
+def parse_heading(number, cell):
+    """(part, signal) of the heading of a column, ('comment', '') or None for one without a heading."""
+    text = cell.strip()
+    part, _, name = text.partition(' ')
+    if not text or text.casefold() == 'comment':
+        return ('comment', '') if text else None
+    if part.casefold() not in (SET, EXPECT) or not name.strip():
+        raise ValueError(f'the heading "{text}" of column {number} is none of Comment, set SIGNAL and expect SIGNAL')
+    return part.casefold(), name.strip()
+
+
+def parse_step(row, columns, line):
+    if any(cell.strip() for cell in row[len(columns) + 2:]) or \
+            any(cell.strip() for column, cell in zip(columns, row[2:]) if column is None):
+        raise ValueError(f'line {line} has a value in a column without a heading')
+    # The number of the step is for the reader: a line that was put in between needs no new numbers after it.
+    step = {'time_ms': scalar(row[1]) if len(row) > 1 else ''}
+    for column, cell in zip(columns, row[2:]):
+        if column == ('comment', ''):
+            if cell:
+                step['comment'] = unplain(cell)
+        elif column is not None and cell.strip():
+            step.setdefault(column[0], {})[column[1]] = parse_cell(column[0], unplain(cell.strip()))
+    return step
+
+
+def written(spec):
+    """What a test case says, as a text to compare; what is empty says nothing."""
+    steps = [{key: value for key, value in step.items() if key not in (SET, EXPECT, 'comment') or value not in ({}, '')}
+             for step in spec['steps']]
+    head = {key: value for key, value in spec.items() if key not in (*TEXTS, 'tolerances') or value not in ('', {})}
+    return json.dumps({**head, 'steps': steps}, sort_keys=True)
 
 
 def case_csv(spec):
-    """The bytes of a CSV file with a row per step and a column per signal, for a spreadsheet and not for a run.
-
-    An empty Set cell means that the input keeps its value. The heading of the time is not that of a CSV scenario, so
-    that a folder of tests does not take the file for one.
-    """
+    """The bytes of a CSV file with the same content: the entries beside the steps, then a row per step and a column per
+    signal. An empty Set cell means that the input keeps its value. ValueError if the file could not hold everything."""
     columns = [(part, name) for part in (SET, EXPECT)
                for name in dict.fromkeys(name for step in spec['steps'] for name in step.get(part, {}))]
     stream = io.StringIO(newline='')
     writer = csv.writer(stream)
+    head = [[title, plain(str(spec[key])) if key in TEXTS else scalar_text(spec[key])]
+            for key, title in HEADINGS.items() if spec.get(key, '') != '']
+    tolerances = spec.get('tolerances', {})
+    for name, entry in tolerances.items() if isinstance(tolerances, dict) else ():
+        head += [[title.format(name), scalar_text(entry[key])] for key, title, _ in reversed(OF_SIGNAL)
+                 if isinstance(entry, dict) and key in entry]
+    writer.writerows(head + [[]] if head else [])
     writer.writerow(['Step', 'Time (ms)', 'Comment', *(f'{part} {name}' for part, name in columns)])
     for number, step in enumerate(spec['steps'], 1):
         writer.writerow([number, step['time_ms'], plain(str(step.get('comment', ''))),
                          *(plain(format_cell(part, step[part][name])) if name in step.get(part, {}) else ''
                            for part, name in columns)])
     # With its mark a spreadsheet reads the letters outside ASCII, such as that of a tolerance.
-    return stream.getvalue().encode('utf-8-sig')
+    data = stream.getvalue().encode('utf-8-sig')
+    try:
+        same = written(parse_csv(data)) == written(spec)
+    except ValueError:
+        same = False
+    if not same:
+        raise ValueError('it holds something that a CSV file cannot, such as an entry that no test case has; '
+                         'correct it or keep it as JSON')
+    return data
 
 
-def write_case_csv(source, target):
-    """Write a test case file as a new CSV file and return the lines to report."""
+def load_case(path):
+    """The content of a test case file as it is, for a check that names every problem of it."""
+    try:
+        if path.suffix.lower() == '.csv':
+            return parse_csv(path.read_bytes())
+        return json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_object)
+    except ValueError as exc:
+        raise ValueError(f'{path}: {exc}') from exc
+
+
+def case_bytes(spec, path):
+    """The file of a test case in the form that the ending of its name asks for."""
+    from sil_testcase import case_text
+
+    return case_csv(spec) if path.suffix.lower() == '.csv' else case_text(spec).encode('utf-8')
+
+
+def convert_case(source, target):
+    """Write a test case file in the other form, or anew in its own, and return the lines to report."""
     try:
         spec = read_case(source.read_bytes())
+        data = case_bytes(spec, target)
     except ValueError as exc:
         raise ValueError(f'{source}: {exc}') from exc
-    data = case_csv(spec)
     with target.open('xb') as stream:
         stream.write(data)
-    return [f'Wrote {target}: {len(spec["steps"])} steps. It is for reading; a run takes the JSON file.',
-            *(f'  Not in the table: {line}' for line in head_lines(spec))]
+    return [f'Wrote {target}: {len(spec["steps"])} steps, the same test case as {source.name}']

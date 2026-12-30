@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QComplet
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from sil_build import load_generation, replay_fields
-from sil_casetable import EXPECT, SET, SYNTAX, format_cell, number_of, parse_cell
+from sil_casetable import EXPECT, SET, SYNTAX, case_bytes, format_cell, number_of, parse_cell
 from sil_describe import units_of
 from sil_testcase import Names, find_problems
 from studio import theme
@@ -1244,11 +1244,11 @@ class CaseEditor(Dialog):
     def save_as(self):
         self._commit()
         start = self.path or self.project.parent / 'test.json'
-        chosen = self.ask_save('Save the test case', str(free_name(start)), 'Test cases (*.json)')
+        chosen = self.ask_save('Save the test case', str(free_name(start)), 'Test cases (*.json *.csv)')
         if not chosen:
             return False
         path = Path(chosen)
-        if path.suffix.lower() != '.json':
+        if path.suffix.lower() not in ('.json', '.csv'):
             path = path.with_name(f'{path.name}.json')
         if path.exists():
             self.message(f'{path.name} exists already; choose another name.')
@@ -1257,10 +1257,10 @@ class CaseEditor(Dialog):
         return self._write(path.resolve())
 
     def _write(self, path):
-        data = self.document.dumps().encode('utf-8')
         try:
+            data = case_bytes(self.document.spec(), path)
             replace_file(path, lambda target: Path(target).write_bytes(data))
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.message(f'{path.name} cannot be written: {exc}')
             return False
         self.path, self._original = path, data

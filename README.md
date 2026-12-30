@@ -69,11 +69,13 @@ A test case sets inputs in steps and says what the outputs must be, in physical 
 
 The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). Type a part of a name into **Add signal...** to give a signal a column. The table marks wrong cells while you type, runs the file with F5 and shows which checks failed, with the curves below the table.
 
-To read a test case without editing JSON, choose **Settings > View test case...** (Ctrl+Shift+V): one line per value, in words, with a search. **Test case to CSV...** writes a table for a spreadsheet, as does:
+To read a test case without editing JSON, choose **Settings > View test case...** (Ctrl+Shift+V): one line per value, in words, with a search. A test case can also be a CSV file, to read and edit in a spreadsheet. It holds the same as the JSON file, with the description, requirement and tolerances above the steps, and works wherever a test case does. **Export test case...** or this command converts either form to the other:
 
 ```
-python sil.py --test-to-csv plug.json --output plug.csv
+python sil.py --convert-test plug.json --output plug.csv
 ```
+
+Save it in the spreadsheet as "CSV UTF-8", with a point as the decimal separator.
 
 To make a test case from a log scenario, choose **Settings > Log to test case...** or run:
 

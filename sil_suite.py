@@ -20,6 +20,7 @@ from sil_baseline import SUFFIX, Baselines, source_hashes
 from sil_build import build_workspace, hash_file, load_executable, replay_fields
 from sil_contract import check
 from sil_replay import Outcome, console, exit_code, native_verdict, scenario_properties
+from sil_casetable import is_case_csv, load_case
 from sil_scenarios import assumption_lines, read_json, write_dataset
 from sil_result import ResultWriter, input_digests, relative
 from sil_testcase import TestJudge
@@ -43,6 +44,8 @@ def fault_text(exc):
 def file_kind(path):
     """Return (kind of a test or None, why a file is none); a file that nobody can place is a ValueError."""
     if path.suffix.lower() == '.csv':
+        if is_case_csv(path):
+            return 'test case', ''
         with path.open(encoding='utf-8-sig', newline='') as stream:
             header = next(csv.reader(stream, strict=True), [])
         check(header, 'the file is empty')
@@ -121,7 +124,7 @@ def head_of(path, kind):
     spec = {}
     if kind == 'test case':
         try:
-            spec = read_json(path)
+            spec = load_case(path)
         except FAULTS:
             pass
     return {'draft': spec.get('draft') is True,

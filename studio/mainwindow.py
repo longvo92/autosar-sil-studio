@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFile
                                QMessageBox, QLabel, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
                                QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-from sil_casetable import case_csv, read_case
+from sil_casetable import case_bytes, read_case
 from studio import APP_NAME, theme
 from studio.app import apply_style, system_theme
 from studio.commands import CommandBox, Commands, Found
@@ -357,8 +357,8 @@ class MainWindow(Workspace, QMainWindow):
                                           'Ctrl+Shift+T', lambda: self.edit_test_case())
         self.act_view_test = self._action('View test case...', 'new', 'Read the steps of the selected test case in words',
                                           'Ctrl+Shift+V', lambda: self.view_test_case())
-        self.act_test_csv = self._action('Test case to CSV...', 'export', 'Write the selected test case as a table for a '
-                                         'spreadsheet', None, lambda: self.export_test_case())
+        self.act_export_test = self._action('Export test case...', 'export', 'Write the selected test case as CSV for a '
+                                         'spreadsheet, or a CSV one as JSON', None, lambda: self.export_test_case())
         self.act_browse = self._action('Browse for a scenario...', 'open', 'Add a scenario file from another folder', None,
                                        lambda: self.browse_scenario())
         self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', self._run_pressed)
@@ -1333,7 +1333,7 @@ class MainWindow(Workspace, QMainWindow):
     def _fill_more_menu(self):
         """Only what the scenario can do is offered at the top."""
         menu = self.more_button.menu()
-        offered = (self.act_edit_log, self.act_convert, self.act_view_test, self.act_edit_test, self.act_test_csv)
+        offered = (self.act_edit_log, self.act_convert, self.act_view_test, self.act_edit_test, self.act_export_test)
         for action in offered:
             menu.removeAction(action)
         for action in offered:
@@ -1395,7 +1395,7 @@ class MainWindow(Workspace, QMainWindow):
             None if self.suite.report else 'a report needs a complete run of all tests, and none of them alone after it'))
         self._available(self.act_edit_test, closed or busy or no_scenario
                         or (None if is_test_case(self.scenario()) else 'the scenario is not a test case'))
-        for action in (self.act_view_test, self.act_test_csv):
+        for action in (self.act_view_test, self.act_export_test):
             # They read the file and nothing else, so a run does not matter.
             self._available(action, None if self.editing else closed or no_scenario
                             or (None if is_test_case(self.scenario()) else 'the scenario is not a test case'))
@@ -2467,22 +2467,31 @@ class MainWindow(Workspace, QMainWindow):
         if found is None:
             return
         view = CaseView(*found, self)
-        view.csv_wanted.connect(lambda: self._write_case_csv(*found))
+        view.export_wanted.connect(lambda: self._write_case(*found))
         view.show()
 
     def export_test_case(self):
         found = self._read_test_case()
         if found is not None:
-            self._write_case_csv(*found)
+            self._write_case(*found)
 
-    def _write_case_csv(self, name, spec):
-        path = self.ask_save('Export the test case', str(self.project.parent / f'{Path(name).stem}-table.csv'),
-                             'CSV files (*.csv)')
-        if path:
-            try:
-                replace_file(path, lambda target: Path(target).write_bytes(case_csv(spec)))
-            except OSError as exc:
-                self.message(f'Cannot write {path}: {exc}')
+    def _write_case(self, name, spec):
+        """Write a test case to another file, in the form that it does not have yet unless the user chooses otherwise."""
+        folder = (self.scenario() or self.project).parent
+        other = '.json' if Path(name).suffix.lower() == '.csv' else '.csv'
+        kinds = [f'{title} (*{suffix})' for title, suffix in (('CSV test cases', '.csv'), ('JSON test cases', '.json'))]
+        chosen = self.ask_save('Export the test case', str(free_name(folder / f'{Path(name).stem}{other}')),
+                               ';;'.join(kinds if other == '.csv' else kinds[::-1]))
+        if not chosen:
+            return
+        path = Path(chosen)
+        if path.suffix.lower() not in ('.json', '.csv'):
+            path = path.with_name(path.name + other)
+        try:
+            data = case_bytes(spec, path)
+            replace_file(path, lambda target: Path(target).write_bytes(data))
+        except (OSError, ValueError) as exc:
+            self.message(f'Cannot write {path}: {exc}')
 
     def convert_log(self):
         """Write the inputs of the log scenario as a test case and open it."""
@@ -2702,7 +2711,7 @@ class MainWindow(Workspace, QMainWindow):
                               self.act_compare, self.act_plot_only, self.act_settings, self.act_config]),
             ('Projects and scenarios', [self.act_open, self.act_new, self.act_log, self.act_edit_log, self.act_convert,
                                         self.act_test, self.act_edit_test, self.act_view_test,
-                                        self.act_test_csv, self.act_browse, self.act_info,
+                                        self.act_export_test, self.act_browse, self.act_info,
                                         self.act_save_session, self.act_restore_session]),
             ('Test folder', [self.act_suite_open, self.act_suite_run, self.act_suite_bad, self.act_suite_next,
                              self.act_suite_report, self.act_suite_close]),

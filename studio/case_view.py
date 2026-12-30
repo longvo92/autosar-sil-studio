@@ -62,7 +62,7 @@ class CaseLines(QAbstractTableModel):
 class CaseView(Dialog):
     """It changes nothing and stays open beside the main window."""
 
-    csv_wanted = Signal()
+    export_wanted = Signal()
 
     def __init__(self, name, spec, parent=None):
         super().__init__(parent)
@@ -110,8 +110,8 @@ class CaseView(Dialog):
             self.view.setColumnWidth(column, min(max(longest + 24, least), most))
         header.setSectionResizeMode(COMMENT, QHeaderView.ResizeMode.Stretch)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        self.csv_button = buttons.addButton('Export CSV...', QDialogButtonBox.ButtonRole.ActionRole)
-        self.csv_button.clicked.connect(self.csv_wanted.emit)
+        self.export_button = buttons.addButton('Export...', QDialogButtonBox.ButtonRole.ActionRole)
+        self.export_button.clicked.connect(self.export_wanted.emit)
         for button in buttons.buttons():
             button.setAutoDefault(False)
         buttons.rejected.connect(self.close)

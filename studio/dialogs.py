@@ -1327,7 +1327,8 @@ all columns, <b>Save and run</b> (F5)
 marks the checks that failed, and <b>Take over outputs</b> writes what the last run gave into the selected cells;
 check those values, because a fault of the code would become an expected value. Then <b>Run</b>.</p>
 <p>Under <b>Settings</b>, <b>View test case...</b> shows a test case in words, one line per value with a search, and
-<b>Test case to CSV...</b> writes it as a table for a spreadsheet, not for a run.</p>
+<b>Export test case...</b> writes it as CSV for a spreadsheet, or a CSV one as JSON. Both are the same test case: either
+form can be run, edited, checked and be part of a test folder.</p>
 <h2>3. Read the verdict</h2>
 <table>
 <tr><td>PASS</td><td>All expected values match.</td></tr>

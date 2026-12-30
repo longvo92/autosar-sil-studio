@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from sil_casetable import EXPECT, SET, format_cell, parse_cell
+from sil_casetable import EXPECT, SET, case_csv, format_cell, load_case, parse_cell, read_case
 from sil_codegen import generate_code
 from sil_testcase import Names, Quantity, find_problems
 from studio.testcase import CaseDocument, with_value
@@ -481,7 +481,7 @@ class TestEditor(WindowCase):
 
         window, editor = self.editor('viewer')
         editor.document.set_cells({(0, SET, SPEED): 42})
-        self.assertTrue(window.act_view_test.isEnabled() and window.act_test_csv.isEnabled())
+        self.assertTrue(window.act_view_test.isEnabled() and window.act_export_test.isEnabled())
         window.act_view_test.trigger()
         settle()
         view, = window.findChildren(CaseView)
@@ -491,10 +491,43 @@ class TestEditor(WindowCase):
         self.assertEqual({line[2] for line in view.lines.lines}, {SET})
         target = self.root / 'viewer.csv'
         with patch.object(window, 'ask_save', return_value=str(target)):
-            view.csv_button.click()
-        self.assertIn('42', target.read_text(encoding='utf-8-sig').splitlines()[1])
+            view.export_button.click()
+        self.assertEqual(read_case(target.read_bytes()), editor.document.spec())
         view.close()
         editor.document.mark_saved()
+
+    def test_a_csv_test_case_is_edited_run_and_written_as_json(self):
+        from studio.session import drop_kind, is_test_case
+
+        folder = self.root / 'both forms'
+        shutil.copytree(EXAMPLE, folder)
+        path = folder / 'plug-table.csv'
+        path.write_bytes(case_csv(load_case(EXAMPLE / 'plug.json')))
+        self.assertEqual((drop_kind(path), is_test_case(path)), ('scenario', True))
+        window = self.window()
+        self.assertTrue(window.open_project(folder / 'project.json'))
+        window.add_scenario(path)
+        self.assertEqual(self.run_scenario(window), 'PASS')
+        self.assertTrue(window.act_edit_test.isEnabled())
+        window.edit_test_case()
+        editor = window.case_editor
+        editor.message = lambda text: self.messages.append(text)
+        wait(editor.loaded)
+        settle()
+        self.assertEqual(editor.document.head['requirement'], 'synthetic')
+        # Another limit fails, and the failure is shown in the table of the CSV file as well.
+        self.put(editor, 4, EXPECT, LIMIT, '70')
+        editor.run_button.click()
+        wait(window.run_finished)
+        settle()
+        self.assertEqual((window.verdict.state, len(editor.table.failures), self.messages), ('FAIL', 1, []))
+        self.assertEqual(read_case(path.read_bytes()), editor.document.spec())
+        self.assertIn(b'Step,Time (ms)', path.read_bytes())
+        target = folder / 'again.json'
+        with patch.object(window, 'ask_save', return_value=str(target)) as asked:
+            window.act_export_test.trigger()
+        self.assertTrue(asked.call_args.args[1].endswith('.json'))
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), editor.document.spec())
 
     def test_paste_filter_columns_and_tolerance(self):
         from unittest.mock import patch

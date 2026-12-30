@@ -68,7 +68,7 @@ class CaseDocument:
         return {**self.head, 'steps': [step.data for step in self.steps]}
 
     def dumps(self):
-        """The text of the file."""
+        """The text of the JSON file."""
         return case_text(self.spec())
 
     # -- reading ------------------------------------------------------------------------
