@@ -199,6 +199,8 @@ class Connections(QWidget):
         self.view.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         # What the last press hit. A click draws anew, so that a double click cannot be left to the items.
         self._clicked = None
+        # What the room around the drawing was made for (see _make_room), or None.
+        self._room = None
         self.view.viewport().installEventFilter(self)
         bar = QHBoxLayout()
         bar.addWidget(self.back)
@@ -265,23 +267,46 @@ class Connections(QWidget):
         return super().eventFilter(watched, event)
 
     def _wheel(self, event):
-        """The wheel moves the drawing up and down, with Ctrl to the sides, also one that fits into the view."""
-        pixels = event.pixelDelta()
-        across, down = (pixels.x(), pixels.y()) if not pixels.isNull() else \
-            (round(turn * WHEEL_STEP / 120) for turn in (event.angleDelta().x(), event.angleDelta().y()))
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            across, down = across or down, 0
-        view = self.view
-        center = view.mapToScene(view.viewport().rect().center())
-        shown = view.mapToScene(view.viewport().rect()).boundingRect()
-        kept = KEPT_IN_VIEW / view.transform().m11()
-        wide, high = max(shown.width() - kept, 0), max(shown.height() - kept, 0)
-        # Only the view gets room around the drawing: Fit and the export still take the drawing itself.
-        view.setSceneRect(self.scene.sceneRect().adjusted(-wide, -high, wide, high))
-        view.centerOn(center)
-        for bar, distance in ((view.horizontalScrollBar(), across), (view.verticalScrollBar(), down)):
-            bar.setValue(bar.value() - distance)
+        """The wheel as in most drawing tools: up and down, with Shift to the sides, with Ctrl the zoom at the mouse. It
+        moves a drawing that fits into the view as well."""
+        turn, pixels = event.angleDelta(), event.pixelDelta()
         event.accept()
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            at = event.position()
+            place = self.view.viewportTransform().inverted()[0].map(at)
+            self.zoom(SCALE_STEP ** ((turn.y() or turn.x()) / 120))
+            self._make_room()
+            self._scroll(at - self.view.viewportTransform().map(place))
+            return
+        # With Alt, and on a touchpad, Qt gives the way to the sides itself.
+        way = QPointF(pixels) if not pixels.isNull() else QPointF(turn) * WHEEL_STEP / 120
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            way = QPointF(way.x() or way.y(), 0)
+        self._make_room()
+        self._scroll(way)
+
+    def _scroll(self, way):
+        """Move the drawing by a distance in pixels of the view."""
+        for bar, distance in ((self.view.horizontalScrollBar(), way.x()), (self.view.verticalScrollBar(), way.y())):
+            if round(distance):
+                bar.setValue(bar.value() - round(distance))
+
+    def _make_room(self):
+        """Let the view go beyond the drawing, of which a part stays in it. Nothing moves by that, and nothing is done
+        while there is room already: a pixel of rounding at every step of the wheel would add up."""
+        view = self.view
+        needed = view.transform().m11(), view.viewport().size(), self.scene.sceneRect()
+        if needed == self._room:
+            return
+        corner = needed[2].topLeft()
+        before = view.viewportTransform().map(corner)
+        scale, size, area = needed
+        wide, high = (max(length - KEPT_IN_VIEW, 0) / scale for length in (size.width(), size.height()))
+        # Only the view gets room around the drawing: Fit and the export still take the drawing itself.
+        view.setSceneRect(area.adjusted(-wide, -high, wide, high))
+        self._scroll(before - view.viewportTransform().map(corner))
+        # The scroll bars that appear with the room make the view smaller; that is no reason to make it again.
+        self._room = scale, view.viewport().size(), area
 
     def _click_signal(self, key):
         self._clicked = ('signal', key)
@@ -348,6 +373,7 @@ class Connections(QWidget):
         """The whole drawing; a small one is not blown up."""
         self.view.resetTransform()
         self.view.setSceneRect(QRectF())
+        self._room = None
         area = self.scene.sceneRect()
         if area.width() > self.view.viewport().width() or area.height() > self.view.viewport().height():
             self.view.fitInView(area, Qt.AspectRatioMode.KeepAspectRatio)
@@ -455,6 +481,7 @@ class Connections(QWidget):
         self.scene.setSceneRect(self.scene.itemsBoundingRect().adjusted(-4, -4, 4, 4))
         # Whatever is drawn anew starts at its place, without the room that the wheel made.
         self.view.setSceneRect(QRectF())
+        self._room = None
         self.view.verticalScrollBar().setValue(0)
 
     def resizeEvent(self, event):

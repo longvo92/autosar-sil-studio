@@ -9,7 +9,7 @@ from test_studio_window import HAVE_QT, settle, wait_until, write_project
 
 @unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
 class TestSystemView(base.WindowCase):
-    def test_the_wheel_moves_the_drawing_and_with_ctrl_to_the_sides(self):
+    def test_the_wheel_moves_the_drawing_with_shift_to_the_sides_and_zooms_with_ctrl(self):
         from PySide6.QtCore import QPoint, QPointF, Qt
         from PySide6.QtGui import QWheelEvent
         from PySide6.QtWidgets import QApplication
@@ -22,8 +22,11 @@ class TestSystemView(base.WindowCase):
         def place():
             return view.mapFromScene(connections.boxes[connections.center_title].sceneBoundingRect().topLeft())
 
-        def turn(angle, modifier=Qt.KeyboardModifier.NoModifier):
-            before, at = place(), QPointF(view.viewport().rect().center())
+        plain, shift, control = (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier,
+                                 Qt.KeyboardModifier.ControlModifier)
+
+        def turn(angle, modifier=plain, at=None):
+            before, at = place(), QPointF(at or view.viewport().rect().center())
             QApplication.sendEvent(view.viewport(), QWheelEvent(
                 at, QPointF(view.viewport().mapToGlobal(at.toPoint())), QPoint(), QPoint(0, angle),
                 Qt.MouseButton.NoButton, modifier, Qt.ScrollPhase.NoScrollPhase, False))
@@ -33,17 +36,33 @@ class TestSystemView(base.WindowCase):
         connections.fit()
         settle()
         start, scale = place(), view.transform().m11()
-        for angle, modifier, wanted in ((-120, Qt.KeyboardModifier.NoModifier, (0, -60)),
-                                        (120, Qt.KeyboardModifier.NoModifier, (0, 60)),
-                                        (-120, Qt.KeyboardModifier.ControlModifier, (-60, 0)),
-                                        (120, Qt.KeyboardModifier.ControlModifier, (60, 0))):
+        for angle, modifier, wanted in ((-120, plain, (0, -60)), (120, plain, (0, 60)),
+                                        (-120, shift, (-60, 0)), (120, shift, (60, 0))):
             moved = turn(angle, modifier)
-            # The view rounds to whole pixels.
-            self.assertAlmostEqual(moved.x(), wanted[0], delta=2)
-            self.assertAlmostEqual(moved.y(), wanted[1], delta=2)
+            self.assertEqual((moved.x(), moved.y()), wanted)
         self.assertEqual(view.transform().m11(), scale)
+        # Nothing adds up over many steps, also at a zoom without whole pixels, and with the steps of a touchpad.
+        for zoom in (1, 1.37):
+            connections.zoom(zoom)
+            # Up, where the low drawing has the most room before it would leave the view.
+            turn(120)
+            before = place()
+            for modifier in (plain, shift):
+                for angle in (*[60, -60] * 40, *[8, -8] * 40):
+                    turn(angle, modifier)
+                self.assertEqual(place(), before)
+        # The zoom keeps what is below the mouse.
+        connections.fit()
+        settle()
+        at = place() + QPoint(15, 10)
+        spot, scale = view.mapToScene(at), view.transform().m11()
+        for angle in (120, 120, -120):
+            turn(angle, control, at)
+            away = view.mapFromScene(spot) - at
+            self.assertLessEqual(max(abs(away.x()), abs(away.y())), 2)
+        self.assertGreater(view.transform().m11(), scale)
         # However far it is turned, a part of the drawing stays, and Fit brings it back.
-        for modifier in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier):
+        for modifier in (plain, shift):
             for _ in range(60):
                 turn(-120, modifier)
         shown = view.mapToScene(view.viewport().rect()).boundingRect()
