@@ -124,9 +124,13 @@ For composition projects the runner lists, per scenario, what was not set: uncon
 | Verdict | Exit code | When |
 |---|---:|---|
 | PASS | 0 | Expected values exist outside the warm-up and all match |
-| UNCHANGED | 0 | Compared with a baseline without a difference |
+| UNCHANGED | 0 | Compared with a baseline without a difference and with at most one call per external operation per compared tick |
 | FAIL, CHANGED, ERROR | 1 | A mismatch, a difference, or an input, build, execution or comparison error |
-| NOT CHECKED | 3 | The run finished, but nothing was compared |
+| NOT CHECKED | 3 | Nothing was checked or the baseline cannot establish equivalence because only the last call was recorded |
+
+An ARXML timing event's `OFFSET` uses seconds and must resolve to whole nonnegative milliseconds. A sidecar
+`offset_ms` must agree when both are present. Repeated calls do not hide observed differences. A confirmed
+difference still yields CHANGED. Expected-value checks retain their own verdict.
 
 `warmup_ms` of a log scenario, or `--warmup-ms N` for CSV and raw BLF scenarios, replays the ticks before that time without comparing expected values or a baseline there. With expected values and a baseline both results are printed and the worse one decides. A batch exits with 1 if any scenario failed, changed or could not be compared, else 3 if any was not checked. A batch that is not all PASS ends with one line per scenario.
 
@@ -278,6 +282,18 @@ A JSON scenario with the key `steps`, written by a person or a program. It needs
 
 The test case table of the Studio (`studio/case_editor.py`) stands above the result in the main window, in place of the signal list and the inspector. It shows one row per step and one column per chosen signal. It lets the engine read the project (`--stage generate` in a work directory of its own) and then marks a cell by the rules of a run, `sil_testcase.find_problems`, so that table and command line cannot disagree. Nothing runs by itself: with unsaved changes the shown result is OUTDATED, and every run and every baseline saves the test case first. Another scenario is shown only after the changes were saved or given up. A cell has its own notation, for example `80 ± 0.5, ± 20 ms`, `<= 80, until 490 ms`, `0, within 20 ms`, `5 .. 80` and `raw 7`; what has none is shown as JSON. Saving writes a few lines per step, keeps everything the table does not show, and never writes over a file that was changed elsewhere. Take over outputs fills the selected Expect cells from the last run, only while the file, the inputs and the code are still those of that run, at the tick in which the check is judged (the end of `within_ms` or of the time tolerance), with values that are read back as exactly the same raw value.
 
+A test case file is JSON or CSV, told apart by its ending; `sil_casetable.py` reads both into the same object, so a run, `--check-test`, a folder of tests, the editor and the view do not know the form. `--convert-test TEST_CASE --output FILE` writes the other one without a project and never replaces a file.
+
+- A CSV test case starts with one line per entry beside the steps (`Description`, `Requirement`, `Draft`, `Duration (ms)`, `Time tolerance (ms)`, `Tolerance of SIGNAL`, `Time tolerance of SIGNAL (ms)`), then the heading `Step,Time (ms)` with the columns `Comment`, `set SIGNAL` and `expect SIGNAL`, then a row per step in the notation of the table. An empty cell says nothing: an input keeps its value. The numbers under `Step` are not read.
+- The heading tells it from a CSV scenario, which starts with `time_ms`. A file that begins with such entries and has no steps is an error in a folder of tests, not another table.
+- Commas, semicolons and tabs separate, since a spreadsheet uses the separator of the system. Numbers have a decimal point, and the file is UTF-8; another encoding is an error.
+- A text that a spreadsheet would calculate gets an apostrophe in front, which reading removes. Every CSV file is read back before it is written, and what would not be the same is refused. Empty texts and empty `set`, `expect` and `tolerances` are left out, and the layout of a JSON file is not kept.
+- `a.json` and `a.csv` in one folder are two tests, and would share one baseline, which is refused.
+
+View test case (`studio/case_view.py`) lists the same content in words, one line per value, with the value that an input had before and the ticks in which a check is judged. While the test case is edited, the view and the export of the Studio show the table as it is, also what is not saved.
+
+A signal that is added to the table of the editor inserts its column; the table is not built again, so that its place, widths and selection stay.
+
 The native program applies the inputs and records every value. Python judges the checks on that record (`sil_testcase.py`), because a check over a span of time does not fit the comparison of one tick. A run that crashes or has no complete record fails. A test case without `expect` is NOT CHECKED. The console lists up to 20 failed checks by time, and unlike a CSV scenario it does not stop at the first one.
 
 ## Recording and baselines
@@ -340,6 +356,7 @@ Not supported: GCC or Clang builds; components that declare an RTE API themselve
 - **Nothing of these files is silently lost.** Only an absent history list is empty. A list that cannot be read is reported and never written over; damaged entries and missing results are reported in the history and under Problems, and stay in the list. A copy has to match the SHA-256 of the result as it was read. A saved session writes a copy with a new name and then switches `session.json` in one step, so that a failed save leaves the earlier one. Restoring checks the scenario and the folder of tests before it changes anything, and a session without a result or folder leaves none on the screen.
 - **A legacy manifest** has no composition that a result could describe, so Run and the runs of a folder are refused with that reason.
 - **Plot only is a display mode, not a choice of comparison.** The engine compares, records and exits as before, and history, sessions, baselines and exported data keep its result. The views get a copy of the result without expected values, mismatches and baseline (`Run.without_comparison`), and PASS, UNCHANGED, FAIL and CHANGED read PLOT ONLY wherever the window presents a verdict. ERROR, NOT CHECKED, OUTDATED and problems of the build or of files stay, and the log keeps its text. No test counts as good then, so "Not good only" hides none and "Run not good" runs all of them: a failed one is never left out as good. The choice is kept per project and in a saved session; it is not "Compare with: nothing".
+- **Nothing moves with the cursor but its values.** Labels, cards and columns keep the room of the longest value since the signal was selected, and a card for expected values stays, with a dash, as long as the run has any for the signal. During a drag the line follows the mouse at once and the other views at most every 40 ms; the last place is always told.
 - **Playback only moves cursor A** through the loaded result. It pauses when the view, the result or the project changes.
 - **The overview claims only what the result holds.** It names what the shown result was judged by, not what is chosen for the next run, and says that nothing was compared instead of that nothing differs.
 - **Layout** is stored under keys with a version, so that an older one is ignored. Reset layout changes docks, hidden parts and the divider, nothing of a project.

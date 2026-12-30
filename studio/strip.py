@@ -9,7 +9,7 @@ from studio import theme
 from studio.icons import set_icon
 from studio.model import CHANGE, MISMATCH, number_text, spans
 from studio.values import converted, enum_text
-from studio.verdict import ElidedLabel
+from studio.verdict import ElidedLabel, hold_width
 
 
 MISSING = '\u2014'
@@ -81,6 +81,9 @@ class FailureStrip(QFrame):
         self.signal = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         self.signal.setFont(theme.code_font(strong=True))
         self.values = ElidedLabel()
+        # Digits of one width, and room for the longest value so far, so that the texts stand still while the cursor moves.
+        self.values.setFont(theme.code_font())
+        self._room, self._room_for = [0, 0, 0], None
         self.location = ElidedLabel()
         self.location.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.previous, self.later = (self._button(arrow, way, text) for arrow, way, text in (
@@ -120,16 +123,21 @@ class FailureStrip(QFrame):
             self.setProperty('kind', kind)
             self.style().unpolish(self)
             self.style().polish(self)
+        if self._room_for != (id(run), column.key, physical):
+            self._room, self._room_for = [0, 0, 0], (id(run), column.key, physical)
         self.word.setText(' / '.join('MISMATCH' if found == MISMATCH else 'CHANGE' for found in kinds))
         theme.set_tone(self.word, kind, bold=True)
         self.signal.set_text(column.label)
         here = np.flatnonzero(ticks == tick)
         actual, name, wanted, delta = difference_values(run, column, tick, physical)
+        self._room = [max(room, len(text)) for room, text in zip(self._room, (actual, name, wanted))]
+        actual, name, wanted = (text.ljust(room) for room, text in zip(self._room, (actual, name, wanted)))
         self.values.set_text(f'Actual {actual}    {name} {wanted}    \u0394 {delta}')
         if len(here):
             self.location.set_text(f'{run.time_ms(tick)} ms')
         else:
             self.location.set_text(f'Differs {interval_text(run, ticks)}; cursor at {run.time_ms(tick)} ms')
+        hold_width(self.count, f'{len(ticks)} / {len(ticks)}' if len(ticks) > 9 else f'{MISSING} / {len(ticks)}')
         self.count.setText(f'{int(here[0]) + 1 if len(here) else MISSING} / {len(ticks)}')
         self.show()
 

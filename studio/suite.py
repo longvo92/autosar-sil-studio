@@ -825,7 +825,8 @@ class SuiteController(QObject):
         run = menu.addAction(icon('run'), 'Run this test', lambda: self.run([name]) if name in self.tests else window.run())
         run.setEnabled(not window.engine.running)
         shown = window.scenario() == test.path
-        for action in (window.act_debug, window.act_edit_test, window.act_edit_log):
+        for action in (window.act_debug, window.act_view_test, window.act_edit_test, window.act_export_test,
+                       window.act_edit_log):
             if shown and action.isEnabled():
                 menu.addAction(action)
         menu.addAction('Open the file', lambda: window.open_scenario(test.path))

@@ -255,8 +255,11 @@ def main():
     parser.add_argument('--log-to-test', type=Path, metavar='LOG_SCENARIO',
                         help='Write the inputs of a log scenario as a test case to --output, without a build; values '
                              'that only repeat the one before are left out')
+    parser.add_argument('--convert-test', type=Path, metavar='TEST_CASE',
+                        help='Write a test case, JSON or CSV, to --output in the form of its ending .json or .csv; both '
+                             'hold the same and run alike. Needs no project')
     parser.add_argument('--output', type=Path, metavar='FILE',
-                        help='The test case that --log-to-test writes; an existing file is never replaced')
+                        help='The file that --log-to-test or --convert-test writes; an existing file is never replaced')
     parser.add_argument('--debug', metavar='NAME',
                         help='Prepare a VS Code session that stops where a runnable last writes signal NAME up to '
                              '--debug-ms; also INSTANCE.IRV, a client operation or INSTANCE.RUNNABLE')
@@ -313,6 +316,17 @@ def main():
             parser.error(f'{words}; it takes --work-dir and --cflag only')
     if args.describe is not None:
         check(not args.describe.exists(), f'The file {args.describe} exists already and is never replaced')
+    if args.convert_test is not None:
+        if any(value != parser.get_default(name) for name, value in vars(args).items()
+               if name not in ('convert_test', 'output')):
+            parser.error('--convert-test takes --output only')
+        if args.output is None:
+            parser.error('--convert-test needs --output')
+        check(args.output.suffix.lower() in ('.json', '.csv'), f'The test case {args.output} needs the ending .json or .csv')
+        check(not args.output.exists(), f'The test case {args.output} exists already and is never replaced')
+        from sil_casetable import convert_case
+        console('\n'.join(convert_case(args.convert_test.resolve(), args.output.resolve())))
+        return
     if (args.log_to_test is None) != (args.output is None):
         parser.error('--log-to-test and --output belong together')
     if args.log_to_test is not None:

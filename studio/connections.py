@@ -14,6 +14,8 @@ from studio.values import converted, enum_text
 ROW, HEADER, FOOT = 26, 34, 6
 # The radius of the corners of a line.
 CORNER = 8
+# How far one step of the wheel moves the drawing, and how much of it stays in view, in pixels.
+WHEEL_STEP, KEPT_IN_VIEW = 60, 80
 # How far the zoom goes, and what one step of it does.
 LEAST_SCALE, MOST_SCALE, SCALE_STEP = 0.25, 3.0, 1.25
 # The space that a line takes between a neighbor and the center.
@@ -122,6 +124,8 @@ class LinkText(QGraphicsSimpleTextItem):
     def __init__(self, click, bold):
         super().__init__()
         self.click = click
+        # The widest value so far, so that the name is not cut anew with every value.
+        self.room = 0
         font = theme.code_font(strong=bold)
         self.setFont(font)
         self.setZValue(2)
@@ -139,7 +143,8 @@ class LinkText(QGraphicsSimpleTextItem):
         metrics = QFontMetrics(self.font())
         shown = metrics.elidedText(shown, Qt.TextElideMode.ElideRight, int(place.width() * 0.6))
         room = metrics.horizontalAdvance(shown)
-        self.setText(metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, int(place.width()) - room - 14))
+        self.room = max(self.room, room)
+        self.setText(metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, int(place.width()) - self.room - 14))
         self.setPos(place.topLeft())
         self.value.setText(shown)
         self.value.setPos(place.width() - room, 0)
@@ -194,6 +199,8 @@ class Connections(QWidget):
         self.view.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         # What the last press hit. A click draws anew, so that a double click cannot be left to the items.
         self._clicked = None
+        # What the room around the drawing was made for (see _make_room), or None.
+        self._room = None
         self.view.viewport().installEventFilter(self)
         bar = QHBoxLayout()
         bar.addWidget(self.back)
@@ -245,6 +252,9 @@ class Connections(QWidget):
             if key is not None:
                 self.menu_wanted.emit(key, event.globalPos())
                 return True
+        if event.type() == QEvent.Type.Wheel and self.boxes:
+            self._wheel(event)
+            return True
         if event.type() == QEvent.Type.MouseButtonPress:
             self._clicked = None
         elif event.type() == QEvent.Type.MouseButtonDblClick and self._clicked:
@@ -255,6 +265,48 @@ class Connections(QWidget):
                 self._open_component(name, event.globalPosition().toPoint())
             return True
         return super().eventFilter(watched, event)
+
+    def _wheel(self, event):
+        """The wheel as in most drawing tools: up and down, with Shift to the sides, with Ctrl the zoom at the mouse. It
+        moves a drawing that fits into the view as well."""
+        turn, pixels = event.angleDelta(), event.pixelDelta()
+        event.accept()
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            at = event.position()
+            place = self.view.viewportTransform().inverted()[0].map(at)
+            self.zoom(SCALE_STEP ** ((turn.y() or turn.x()) / 120))
+            self._make_room()
+            self._scroll(at - self.view.viewportTransform().map(place))
+            return
+        # With Alt, and on a touchpad, Qt gives the way to the sides itself.
+        way = QPointF(pixels) if not pixels.isNull() else QPointF(turn) * WHEEL_STEP / 120
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            way = QPointF(way.x() or way.y(), 0)
+        self._make_room()
+        self._scroll(way)
+
+    def _scroll(self, way):
+        """Move the drawing by a distance in pixels of the view."""
+        for bar, distance in ((self.view.horizontalScrollBar(), way.x()), (self.view.verticalScrollBar(), way.y())):
+            if round(distance):
+                bar.setValue(bar.value() - round(distance))
+
+    def _make_room(self):
+        """Let the view go beyond the drawing, of which a part stays in it. Nothing moves by that, and nothing is done
+        while there is room already: a pixel of rounding at every step of the wheel would add up."""
+        view = self.view
+        needed = view.transform().m11(), view.viewport().size(), self.scene.sceneRect()
+        if needed == self._room:
+            return
+        corner = needed[2].topLeft()
+        before = view.viewportTransform().map(corner)
+        scale, size, area = needed
+        wide, high = (max(length - KEPT_IN_VIEW, 0) / scale for length in (size.width(), size.height()))
+        # Only the view gets room around the drawing: Fit and the export still take the drawing itself.
+        view.setSceneRect(area.adjusted(-wide, -high, wide, high))
+        self._scroll(before - view.viewportTransform().map(corner))
+        # The scroll bars that appear with the room make the view smaller; that is no reason to make it again.
+        self._room = scale, view.viewport().size(), area
 
     def _click_signal(self, key):
         self._clicked = ('signal', key)
@@ -320,6 +372,8 @@ class Connections(QWidget):
     def fit(self):
         """The whole drawing; a small one is not blown up."""
         self.view.resetTransform()
+        self.view.setSceneRect(QRectF())
+        self._room = None
         area = self.scene.sceneRect()
         if area.width() > self.view.viewport().width() or area.height() > self.view.viewport().height():
             self.view.fitInView(area, Qt.AspectRatioMode.KeepAspectRatio)
@@ -425,6 +479,9 @@ class Connections(QWidget):
                 top += box_height + BOX_SPACE
         self.refresh(self.tick, self.physical)
         self.scene.setSceneRect(self.scene.itemsBoundingRect().adjusted(-4, -4, 4, 4))
+        # Whatever is drawn anew starts at its place, without the room that the wheel made.
+        self.view.setSceneRect(QRectF())
+        self._room = None
         self.view.verticalScrollBar().setValue(0)
 
     def resizeEvent(self, event):

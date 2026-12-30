@@ -14,6 +14,7 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from sil_casetable import is_case_csv
 from sil_debug_code import WORKSPACE
 
 
@@ -293,7 +294,7 @@ def drop_kind(path):
             data = json.loads(path.read_text(encoding='utf-8-sig'))
             return 'project' if is_project_data(data) else 'scenario' if is_scenario_data(data) else None
         if suffix == '.csv':
-            return 'scenario' if is_scenario_header(csv_header(path)) else None
+            return 'scenario' if is_case_csv(path) or is_scenario_header(csv_header(path)) else None
     except (OSError, ValueError, csv.Error) as exc:
         raise ValueError(f'Cannot read {path}: {exc}') from exc
     return None
@@ -314,19 +315,22 @@ def read_project(path):
 @lru_cache(maxsize=64)
 def _json_keys(path, _changed, _size):
     try:
+        if path.suffix.lower() == '.csv':
+            return frozenset(['steps'] if is_case_csv(path) else [])
         data = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
+    except (OSError, ValueError, csv.Error):
         return frozenset()
     return frozenset(data) if isinstance(data, dict) else frozenset()
 
 
 def json_keys(path):
-    """The names at the top of a JSON file, none if it is none; read again only after its time or size changed.
+    """The names at the top of a JSON file, "steps" for a CSV test case, none for others; read again
+    only after its time or size changed.
 
     The buttons ask with every click, and a test case that was made from a log has megabytes.
     """
     path = Path(path)
-    if path.suffix.lower() != '.json':
+    if path.suffix.lower() not in ('.json', '.csv'):
         return frozenset()
     try:
         status = path.stat()
@@ -356,7 +360,7 @@ def is_scenario(path):
     """Whether a file in a project or codegen folder looks like a scenario."""
     try:
         if path.suffix.lower() == '.csv':
-            return is_scenario_header(csv_header(path))
+            return is_case_csv(path) or is_scenario_header(csv_header(path))
         if path.suffix.lower() == '.json':
             if path.stat().st_size > 100_000:
                 # Of the scenarios only a test case is long, and reading every large file would take too long.

@@ -42,6 +42,11 @@ def fill(widget, row, column, text, *, align_right=False, color=None, tooltip=No
     if item is None:
         item = QTableWidgetItem()
         widget.setItem(row, column, item)
+    # Every change of a cell makes the table measure and paint again, and most cells keep their value as the cursor moves.
+    look = (align_right, color and theme.qcolor(color).rgba(), foreground and theme.qcolor(foreground).rgba(), tooltip)
+    if item.text() == text and getattr(item, 'look', None) == look:
+        return item
+    item.look = look
     item.setText(text)
     item.setTextAlignment((Qt.AlignmentFlag.AlignRight if align_right else Qt.AlignmentFlag.AlignLeft)
                           | Qt.AlignmentFlag.AlignVCenter)

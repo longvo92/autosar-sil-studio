@@ -1,9 +1,11 @@
 """The line at the lower edge: what the window does, what the next run does, the totals of the tests, the panels that
 can be opened and the time that the cursor is at."""
+import re
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QStatusBar, QToolButton
 
-from studio.verdict import ElidedLabel
+from studio.verdict import ElidedLabel, hold_width
 
 
 class StatusLine(QStatusBar):
@@ -54,5 +56,9 @@ class StatusLine(QStatusBar):
             self.cursor.setText('')
             return
         self.run.setText(f'Step {run.tick_ms} ms  \u00b7  Duration {run.duration_ms} ms  \u00b7  {run.ticks} ticks')
-        tick = min(tick, run.ticks - 1)
-        self.cursor.setText(f'Cursor {run.time_ms(tick)} ms  \u00b7  Tick {tick}')
+        tick, last = min(tick, run.ticks - 1), run.ticks - 1
+        text = 'Cursor {} ms  \u00b7  Tick {}'
+        # As wide as the last tick needs, or every move of the cursor would push the whole line aside.
+        widest = [re.sub(r'\d', '8', str(number)) for number in (run.time_ms(last), last)]
+        hold_width(self.cursor, text.format(*widest))
+        self.cursor.setText(text.format(run.time_ms(tick), tick))

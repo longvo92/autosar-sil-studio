@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 from sil_contract import INTEGER_RANGES, check
-from sil_scenarios import read_json
+from sil_casetable import load_case
 from sil_testcase import Names, is_test_case, write_test_dataset
 
 
@@ -162,7 +162,7 @@ def write_catalog(target, project, fields, model, tick):
 def check_test(path, fields, model, tick):
     """Return (whether a run would accept a test case, the lines to report). Nothing is run or judged."""
     try:
-        spec = read_json(path)
+        spec = load_case(path)
         check(is_test_case(spec), 'it has no "steps", so it is no test case')
         with tempfile.TemporaryDirectory(prefix='asw-sil-') as folder:
             data = write_test_dataset(spec, Path(folder) / 'test.bin', fields, model, tick, {})

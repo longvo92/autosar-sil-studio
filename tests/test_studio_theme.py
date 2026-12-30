@@ -134,6 +134,27 @@ class TestTheme(WindowCase):
                     self.assertGreater(count, 20)
                     self.assertEqual(found, [])
 
+    def test_no_view_has_the_background_of_the_window_inside_its_panel(self):
+        from studio import theme
+        from studio.scope import CONNECTIONS, EXECUTION, OVERVIEW, SCOPE, TRACE
+
+        window = self.window()
+        self.addCleanup(window.set_theme, 'light')
+        window.open_project(write_project(self.root / 'surface'))
+        # A failed run offers every view, the fault trace as well.
+        self.run_scenario(window, 'wrong.csv')
+        for name in ('light', 'dark'):
+            window.set_theme(name)
+            for view in (OVERVIEW, CONNECTIONS, SCOPE, EXECUTION, TRACE):
+                with self.subTest(theme=name, view=view):
+                    window.scope.show_view(view)
+                    settle()
+                    self.assertEqual(window.scope.shown_view, view)
+                    picture = window.scope.grab().toImage()
+                    points = [picture.pixelColor(x, y).name() for x in range(20, picture.width() - 20, 7)
+                              for y in range(20, picture.height() - 20, 7)]
+                    self.assertLess(points.count(theme.color('window')) / len(points), 0.05)
+
     def test_a_window_looks_the_same_before_and_after_its_style_is_applied_again(self):
         """Qt asks for the properties of a widget once. One that was set later had no effect until the theme changed."""
         from PySide6.QtWidgets import QApplication

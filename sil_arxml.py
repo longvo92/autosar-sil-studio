@@ -960,7 +960,20 @@ class Importer:
                     raise ValueError('Expected a positive integer millisecond period')
             except (InvalidOperation, ValueError) as exc:
                 event.fail(str(exc))
-            scheduled[event.name] = ({'runnable': symbol, 'event': 'periodic', 'period_ms': int(ms)}, event)
+            spec = {'runnable': symbol, 'event': 'periodic', 'period_ms': int(ms)}
+            offset = event.one('OFFSET', required=False)
+            if offset is not None:
+                try:
+                    seconds = Decimal(offset.text())
+                    if not seconds.is_finite() or not 0 <= seconds <= Decimal('2147483.647'):
+                        raise ValueError
+                    millis = int(seconds * 1000)
+                    if Decimal(millis).scaleb(-3) != seconds:
+                        raise ValueError
+                except (InvalidOperation, ValueError):
+                    offset.fail('Expected OFFSET in seconds representing whole nonnegative milliseconds')
+                spec['offset_ms'] = millis
+            scheduled[event.name] = (spec, event)
 
     def build_components(self):
         specs, mapped = {}, False
@@ -1102,6 +1115,8 @@ class Importer:
         if 'offset_ms' in entry:
             if event['event'] != 'periodic':
                 node.fail('Init event cannot have an offset')
+            if 'offset_ms' in event and event['offset_ms'] != entry['offset_ms']:
+                node.fail('Sidecar offset_ms disagrees with TIMING-EVENT OFFSET')
             event['offset_ms'] = entry['offset_ms']
         self.manifest['schedule'].append({'instance': entry['instance'], **event, 'order': entry['order']})
 

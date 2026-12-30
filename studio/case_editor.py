@@ -3,19 +3,22 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
+from PySide6.QtCore import (QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QSize, QStringListModel,
+                            Qt, QTimer, Signal)
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialogButtonBox, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QStyledItemDelegate, QTableView,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDialogButtonBox,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QStyledItemDelegate, QTableView,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from sil_build import load_generation, replay_fields
+from sil_casetable import EXPECT, SET, SYNTAX, case_bytes, format_cell, number_of, parse_cell
+from sil_describe import units_of
 from sil_testcase import Names, find_problems
 from studio import theme
 from studio.dialogs import Dialog, digits_only, form_layout, quiet_button
 from studio.runner import EngineProcess
 from studio.session import InputWatch, error_summary, free_name, generate_arguments, replace_file, testcase_folder
-from studio.testcase import EXPECT, SET, SYNTAX, CaseDocument, format_cell, number_of, parse_cell, with_value
+from studio.testcase import CaseDocument, with_value
 from studio.verdict import ElidedLabel
 
 
@@ -42,11 +45,42 @@ class StepTable(QAbstractTableModel):
         self.problems, self.failures = {}, {}
         # The time moves into the header while its column is scrolled out of view.
         self.time_in_header = False
+        # {(part, signal): its column in the record or None}, and whether any column has a unit; None is not known yet.
+        self._found, self._any_unit = {}, None
         self.arrange()
 
+    def _wanted_columns(self):
+        return [(TIME, ''), *((part, name) for part in (SET, EXPECT) for name in self.shown[part]), (COMMENT, '')]
+
+    def show_columns(self, shown):
+        """Change the shown signals and leave the rest of the table as it is: a table that is built again loses its
+        place and takes the longer the more it holds."""
+        self.shown.update(shown)
+        wanted = self._wanted_columns()
+        for section in reversed(range(len(self.columns))):
+            if self.columns[section] not in wanted:
+                self.beginRemoveColumns(QModelIndex(), section, section)
+                del self.columns[section]
+                self.endRemoveColumns()
+        if self.columns != [column for column in wanted if column in self.columns]:
+            self.rebuild()
+            return
+        for section, column in enumerate(wanted):
+            if section >= len(self.columns) or self.columns[section] != column:
+                # All new columns of one place at once.
+                there = self.columns[section] if section < len(self.columns) else None
+                end = wanted.index(there) if there is not None else len(wanted)
+                self.beginInsertColumns(QModelIndex(), section, end - 1)
+                self.columns[section:section] = wanted[section:end]
+                self.endInsertColumns()
+        self.renew_header()
+
+    def renew_header(self):
+        self._any_unit = None
+        self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self.columns) - 1)
+
     def arrange(self):
-        self.columns = [(TIME, ''), *((part, name) for part in (SET, EXPECT) for name in self.shown[part]),
-                        (COMMENT, '')]
+        self.columns, self._any_unit = self._wanted_columns(), None
         steps = self.document.steps
         # The order that the rows stand for until the next rebuild, also after a step was moved.
         self.uids = [step.uid for step in steps]
@@ -98,6 +132,12 @@ class StepTable(QAbstractTableModel):
     def column_of(self, part, name):
         if self.names is None:
             return None
+        # Asked for every cell that is drawn, and an unknown name takes long to look for.
+        if (part, name) not in self._found:
+            self._found[part, name] = self._find_column(part, name)
+        return self._found[part, name]
+
+    def _find_column(self, part, name):
         try:
             full = self.names.find(name, f'{part}.')
         except ValueError:
@@ -166,8 +206,9 @@ class StepTable(QAbstractTableModel):
                 return 'Time, ms' if part == TIME else 'Comment'
             text = f'{"Set" if part == SET else "Expect"}\n{name}'
             # Without any unit the line for them would only take room from the steps.
-            units = any(self._unit(*column) for column in self.columns if column[0] in (SET, EXPECT))
-            return f'{text}\n{self._unit(part, name)}' if units else text
+            if self._any_unit is None:
+                self._any_unit = any(self._unit(*column) for column in self.columns if column[0] in (SET, EXPECT))
+            return f'{text}\n{self._unit(part, name)}' if self._any_unit else text
         if role == Qt.ItemDataRole.ForegroundRole:
             return {SET: theme.qcolor('set'), EXPECT: theme.qcolor('expect')}.get(part)
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -188,12 +229,18 @@ class StepTable(QAbstractTableModel):
 
     def set_catalog(self, names, tick):
         """Take the signals of the project as the engine knows them."""
-        self.names, self.tick, self.units = names, tick, {}
-        description = names.model['description']
-        for signal in description['signals']:
-            self.units.update({('signal', name): signal.get('unit', '') for name in signal['columns']})
-        for irv in description['irvs']:
-            self.units['irv', irv['column']] = irv.get('unit', '')
+        self.names, self.tick, self._found = names, tick, {}
+        self.units = {name: unit for name, unit in units_of(names.model['description']).items() if unit}
+        self.renew_header()
+
+    def offers(self):
+        """The signals without a column as (part, name): inputs to set first, then all that can be checked."""
+        if self.names is None:
+            return []
+        pairs = [(EXPECT, full.removeprefix('expect.')) if full.startswith('expect.') else (SET, full.removeprefix('set.'))
+                 for full in self.names.fields]
+        shown = {part: set(names) for part, names in self.shown.items()}
+        return sorted((pair for pair in pairs if pair[1] not in shown[pair[0]]), key=lambda pair: pair[0] == EXPECT)
 
     units = {}
 
@@ -258,6 +305,58 @@ class CellDelegate(QStyledItemDelegate):
         model.setData(index, editor.currentText() if isinstance(editor, QComboBox) else editor.text())
 
 
+class SignalAdder(QLineEdit):
+    """Adds one signal after the other to the table by a part of its name, without a dialog."""
+
+    # The part and the name of a signal.
+    chosen = Signal(str, str)
+
+    def __init__(self, table):
+        super().__init__()
+        self.table, self.pairs, self._taken = table, {}, None
+        self.setPlaceholderText('Add signal...')
+        self.setToolTip('Type a part of a name and press Enter; the signal gets a column, and the next one can be typed')
+        self.setAccessibleName('Add a signal to the table')
+        self.names = QStringListModel(self)
+        completer = QCompleter(self.names, self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setMaxVisibleItems(12)
+        completer.popup().setMinimumWidth(420)
+        self.setCompleter(completer)
+        completer.activated.connect(self.take)
+        self.returnPressed.connect(self._entered)
+
+    def refresh(self):
+        self.pairs = {f'{part} {name}': (part, name) for part, name in self.table.offers()}
+        self.names.setStringList(list(self.pairs))
+
+    def focusInEvent(self, event):
+        self.refresh()
+        super().focusInEvent(event)
+
+    def take(self, label):
+        pair = self.pairs.get(label)
+        if pair is None:
+            return
+        self._taken = label
+        self.chosen.emit(*pair)
+        self.refresh()
+        # The completer writes the whole name into the field after it has told of it.
+        QTimer.singleShot(0, self, self.clear)
+
+    def _entered(self):
+        """Enter takes the name that was typed, or the first one that contains it."""
+        text = self.text().strip()
+        if not text or text == self._taken:
+            return
+        words = text.lower()
+        exact = next((label for label, (_, name) in self.pairs.items() if words in (label.lower(), name.lower())), None)
+        found = exact or next((label for label in self.pairs if words in label.lower()), None)
+        if found:
+            self.take(found)
+
+
 class SignalPicker(Dialog):
     """Choose the signals that have a column."""
 
@@ -273,6 +372,11 @@ class SignalPicker(Dialog):
         self.tree.setHeaderLabels(['Signal', 'Set', 'Expect', 'Unit'])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
+        # Lines lead the eye from a name to its boxes at the other end.
+        self.tree.setProperty('lined', True)
+        self.tree.headerItem().setToolTip(3, 'From the ARXML files of the project; nothing has to be entered')
+        # A project without any unit, such as one written by hand, needs no empty column for them.
+        self.tree.setColumnHidden(3, not table.units)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         allowed = {part: set() for part in (SET, EXPECT)}
@@ -291,6 +395,8 @@ class SignalPicker(Dialog):
         self.items = {}
         for name in dict.fromkeys(order):
             item = QTreeWidgetItem([name])
+            # Room for the box between the lines.
+            item.setSizeHint(0, QSize(0, max(self.tree.fontMetrics().height() + 9, 26)))
             for column, part in ((1, SET), (2, EXPECT)):
                 if name in allowed[part]:
                     item.setCheckState(column, Qt.CheckState.Checked if name in table.shown[part]
@@ -508,7 +614,10 @@ class CaseEditor(Dialog):
             widget.setProperty('compact', True)
             widget.setFixedWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 24)
             tools.addWidget(widget)
-        tools.addStretch(1)
+        self.adder = SignalAdder(self.table)
+        self.adder.setMinimumWidth(110)
+        self.adder.chosen.connect(self.add_signal)
+        tools.addWidget(self.adder, 1)
         tools.addWidget(self.filter_box)
 
         self.view.setFont(theme.code_font())
@@ -562,12 +671,13 @@ class CaseEditor(Dialog):
         layout.addWidget(self.view, 1)
         layout.addLayout(state)
 
-    def _size_columns(self):
+    def _size_columns(self, only=None):
+        """Give the columns, or only some of them, the width that they start with."""
         metrics = self.fontMetrics()
         for section, (part, name) in enumerate(self.table.columns):
-            width = 80 if part == TIME else 260 if part == COMMENT else \
-                min(max(metrics.horizontalAdvance(name) + 24, 100), 240)
-            self.view.setColumnWidth(section, width)
+            if only is None or (part, name) in only:
+                self.view.setColumnWidth(section, 80 if part == TIME else 260 if part == COMMENT else
+                                         min(max(metrics.horizontalAdvance(name) + 24, 100), 240))
 
     def _scrolled(self, value):
         shown = value > self.view.columnWidth(0) // 2
@@ -592,7 +702,6 @@ class CaseEditor(Dialog):
             self.table.set_catalog(Names(replay_fields(state), state['model']), state['tick'])
         except (OSError, ValueError, KeyError) as exc:
             self.catalog_error = str(exc)
-        self.table.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self.table.columns) - 1)
         self.check()
         self._show_result()
         self.loaded.emit()
@@ -806,8 +915,17 @@ class CaseEditor(Dialog):
             self.show_signals(**{part: dialog.chosen(part, self.table.shown[part]) for part in (SET, EXPECT)})
 
     def show_signals(self, **shown):
-        self.table.shown.update(shown)
-        self._changed_view()
+        before = set(self.table.columns)
+        self.table.show_columns(shown)
+        self._size_columns(set(self.table.columns) - before)
+        self._show_state()
+
+    def add_signal(self, part, name):
+        """Give one more signal a column and bring it into view."""
+        self._settle()
+        self.show_signals(**{part: [*self.table.shown[part], name]})
+        current = self.view.currentIndex()
+        self.view.scrollTo(self.table.index(max(current.row(), 0), self.table.columns.index((part, name))))
 
     def _changed_view(self):
         current = self.view.currentIndex()
@@ -864,7 +982,7 @@ class CaseEditor(Dialog):
     def renew(self):
         """Take the colors of the theme."""
         self.table.repaint_cells()
-        self.table.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self.table.columns) - 1)
+        self.table.renew_header()
         self._show_state()
 
     # -- state --------------------------------------------------------------------------
@@ -912,7 +1030,7 @@ class CaseEditor(Dialog):
         self.redo_button.setEnabled(self.document.can_redo)
         self.save_button.setEnabled(self.document.dirty or self.path is None)
         ready = self.table.names is not None or bool(self.catalog_error)
-        for item in (self.signals_button, self.run_button):
+        for item in (self.signals_button, self.adder, self.run_button):
             item.setEnabled(ready)
         current = self.view.currentIndex()
         part = self.table.columns[current.column()][0] if current.isValid() else TIME
@@ -1126,11 +1244,11 @@ class CaseEditor(Dialog):
     def save_as(self):
         self._commit()
         start = self.path or self.project.parent / 'test.json'
-        chosen = self.ask_save('Save the test case', str(free_name(start)), 'Test cases (*.json)')
+        chosen = self.ask_save('Save the test case', str(free_name(start)), 'Test cases (*.json *.csv)')
         if not chosen:
             return False
         path = Path(chosen)
-        if path.suffix.lower() != '.json':
+        if path.suffix.lower() not in ('.json', '.csv'):
             path = path.with_name(f'{path.name}.json')
         if path.exists():
             self.message(f'{path.name} exists already; choose another name.')
@@ -1139,10 +1257,10 @@ class CaseEditor(Dialog):
         return self._write(path.resolve())
 
     def _write(self, path):
-        data = self.document.dumps().encode('utf-8')
         try:
+            data = case_bytes(self.document.spec(), path)
             replace_file(path, lambda target: Path(target).write_bytes(data))
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.message(f'{path.name} cannot be written: {exc}')
             return False
         self.path, self._original = path, data

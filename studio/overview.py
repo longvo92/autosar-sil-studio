@@ -62,6 +62,8 @@ class Overview(QScrollArea):
         self.setWidgetResizable(True)
         body = QWidget()
         self.setWidget(body)
+        # Qt makes the content of a scroll area paint the background of the window; here it lies on a panel.
+        body.setAutoFillBackground(False)
         layout = QVBoxLayout(body)
         layout.setContentsMargins(theme.WIDE, theme.SPACE, theme.WIDE, theme.SPACE)
         layout.setSpacing(theme.SPACE)

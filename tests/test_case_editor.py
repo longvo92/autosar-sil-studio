@@ -10,9 +10,10 @@ import time
 import unittest
 from unittest.mock import patch
 
+from sil_casetable import EXPECT, SET, case_csv, format_cell, load_case, parse_cell, read_case
 from sil_codegen import generate_code
 from sil_testcase import Names, Quantity, find_problems
-from studio.testcase import EXPECT, SET, CaseDocument, format_cell, parse_cell, with_value
+from studio.testcase import CaseDocument, with_value
 from tests.test_studio_window import HAVE_QT, WindowCase, settle, wait, wait_until
 
 
@@ -438,6 +439,96 @@ class TestEditor(WindowCase):
         self.assertFalse(editor.save_as())
         self.assertIn('exists already', self.messages.pop())
 
+    def test_signals_are_added_one_after_the_other_in_place(self):
+        _, editor = self.editor('adding')
+        table, resets, inserted = editor.table, [], []
+        table.modelReset.connect(lambda: resets.append(1))
+        table.columnsInserted.connect(lambda _, first, last: inserted.append((first, last)))
+        editor.view.setCurrentIndex(table.index(2, 0))
+        editor.view.setColumnWidth(0, 133)
+        before = list(table.columns)
+        offers = table.offers()
+        self.assertFalse({(part, name) for part, name in offers} & set(before))
+        for part, name in (offers[0], next(offer for offer in offers if offer[0] == EXPECT)):
+            editor.adder.setFocus()
+            editor.adder.refresh()
+            editor.adder.setText(name.lower() if part == SET else f'{part} {name}')
+            editor.adder.returnPressed.emit()
+            settle()
+            self.assertIn((part, name), table.columns)
+            self.assertEqual(editor.adder.text(), '')
+            self.assertNotIn((part, name), table.offers())
+        self.assertEqual([column for column in table.columns if column in before], before)
+        # A table that is built again loses its place and gets slower with every signal.
+        self.assertEqual((resets, len(inserted)), ([], 2))
+        self.assertEqual((editor.view.currentIndex().row(), editor.view.columnWidth(0)), (2, 133))
+        self.assertFalse(editor.document.dirty)
+        editor.adder.setText('no such signal')
+        editor.adder.returnPressed.emit()
+        self.assertEqual(len(table.columns), len(before) + 2)
+        # Several at once, one taken away, and another order.
+        editor.show_signals(set=[], expect=[LIMIT])
+        self.assertEqual(table.columns, [('time', ''), (EXPECT, LIMIT), ('comment', '')])
+        names = [name for part, name in table.offers() if part == SET]
+        editor.show_signals(set=names)
+        self.assertEqual([name for part, name in table.columns if part == SET], names)
+        self.assertEqual((resets, len(inserted)), ([], 3))
+        editor.show_signals(set=names[::-1])
+        self.assertEqual([name for part, name in table.columns if part == SET], names[::-1])
+
+    def test_the_viewer_reads_and_exports_what_is_edited(self):
+        from studio.case_view import NAME, VALUE, CaseView
+
+        window, editor = self.editor('viewer')
+        editor.document.set_cells({(0, SET, SPEED): 42})
+        self.assertTrue(window.act_view_test.isEnabled() and window.act_export_test.isEnabled())
+        window.act_view_test.trigger()
+        settle()
+        view, = window.findChildren(CaseView)
+        view.search.setText('speed')
+        view.kind.setCurrentIndex(1)
+        self.assertEqual([view.lines.index(0, column).data() for column in (NAME, VALUE)], [SPEED, '42'])
+        self.assertEqual({line[2] for line in view.lines.lines}, {SET})
+        target = self.root / 'viewer.csv'
+        with patch.object(window, 'ask_save', return_value=str(target)):
+            view.export_button.click()
+        self.assertEqual(read_case(target.read_bytes()), editor.document.spec())
+        view.close()
+        editor.document.mark_saved()
+
+    def test_a_csv_test_case_is_edited_run_and_written_as_json(self):
+        from studio.session import drop_kind, is_test_case
+
+        folder = self.root / 'both forms'
+        shutil.copytree(EXAMPLE, folder)
+        path = folder / 'plug-table.csv'
+        path.write_bytes(case_csv(load_case(EXAMPLE / 'plug.json')))
+        self.assertEqual((drop_kind(path), is_test_case(path)), ('scenario', True))
+        window = self.window()
+        self.assertTrue(window.open_project(folder / 'project.json'))
+        window.add_scenario(path)
+        self.assertEqual(self.run_scenario(window), 'PASS')
+        self.assertTrue(window.act_edit_test.isEnabled())
+        window.edit_test_case()
+        editor = window.case_editor
+        editor.message = lambda text: self.messages.append(text)
+        wait(editor.loaded)
+        settle()
+        self.assertEqual(editor.document.head['requirement'], 'synthetic')
+        # Another limit fails, and the failure is shown in the table of the CSV file as well.
+        self.put(editor, 4, EXPECT, LIMIT, '70')
+        editor.run_button.click()
+        wait(window.run_finished)
+        settle()
+        self.assertEqual((window.verdict.state, len(editor.table.failures), self.messages), ('FAIL', 1, []))
+        self.assertEqual(read_case(path.read_bytes()), editor.document.spec())
+        self.assertIn(b'Step,Time (ms)', path.read_bytes())
+        target = folder / 'again.json'
+        with patch.object(window, 'ask_save', return_value=str(target)) as asked:
+            window.act_export_test.trigger()
+        self.assertTrue(asked.call_args.args[1].endswith('.json'))
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), editor.document.spec())
+
     def test_paste_filter_columns_and_tolerance(self):
         from unittest.mock import patch
         from PySide6.QtGui import QGuiApplication
@@ -476,6 +567,18 @@ class TestEditor(WindowCase):
         editor.undo()
         editor.filter_box.setChecked(False)
         self.assertEqual(len(editor.table.rows), 5)
+
+        # Units come from the project; without any there is no column for them. Arguments of services have units too.
+        self.assertTrue(SignalPicker(editor.table, editor).tree.isColumnHidden(3))
+        services = editor.table.names.model['description']['services']
+        service, argument = next((service, argument) for service in services for client in service['clients']
+                                 for argument in client['arguments'] if argument['name'] == 'Limit')
+        with patch.dict(argument, unit='km/h'):
+            editor.table.set_catalog(editor.table.names, editor.table.tick)
+        picker = SignalPicker(editor.table, editor)
+        self.assertFalse(picker.tree.isColumnHidden(3))
+        self.assertEqual(picker.items[f'out.{service["name"]}.Limit'].text(3), 'km/h')
+        editor.table.set_catalog(editor.table.names, editor.table.tick)
 
         picker = SignalPicker(editor.table, editor)
         picker.search.setText('speed limit')

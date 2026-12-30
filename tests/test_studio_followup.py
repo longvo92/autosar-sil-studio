@@ -47,6 +47,113 @@ class FollowUpCase(WindowCase):
 
 
 @unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
+class TestSteadyCursor(FollowUpCase):
+    def places(self, window):
+        """{a widget or a column of a table that can be seen: its place or width}."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QLabel, QTableView, QWidget
+
+        found = {}
+        for part in (window.inspector, window.watch_list, window.strip, window.status):
+            for widget in part.findChildren(QWidget):
+                if widget.isVisible():
+                    corner = widget.mapTo(window, QPoint(0, 0))
+                    name = f'{type(widget).__name__} {id(widget)}'
+                    # A label may have fewer lines, as long as what is below it stays.
+                    height = 0 if isinstance(widget, QLabel) else widget.height()
+                    found[name] = corner.x(), corner.y(), widget.width(), height
+                    if isinstance(widget, QTableView):
+                        found.update({(name, column): widget.columnWidth(column)
+                                      for column in range(widget.horizontalHeader().count())})
+        return found
+
+    def test_nothing_moves_with_the_cursor(self):
+        window = self.example('mapping', 'steady')
+        window.add_scenario(self.folder / 'plug.json')
+        self.run_scenario(window)
+        run = window.scope.run_data
+        window.watch_list.set_pins(list(run.by_key)[:5])
+        # It is expected in some ticks only, so its card and the lists below it came and went.
+        window.inspector.show_column('signal:PP_Control_SpeedLimit')
+        settle()
+        buttons = set()
+        for sweep in range(2):
+            before = None
+            for tick in range(run.ticks):
+                window.scope.set_cursor(tick)
+                settle()
+                buttons.add(window.status.cursor.mapTo(window, window.status.cursor.rect().topLeft()).x())
+                if sweep:
+                    # The first time a longer text may still take the room that it keeps from then on.
+                    places = self.places(window)
+                    moved = {} if before is None else {key: (before.get(key), place) for key, place in places.items()
+                                                       if before.get(key) != place}
+                    self.assertEqual(moved, {}, f'tick {tick}')
+                    before = places
+        self.assertEqual(len(buttons), 1, 'The status line moves with the number in it')
+        # The room is that of one signal: the next one, whose raw value is the physical one, has no empty line of it.
+        self.assertTrue(window.inspector.details.isVisible())
+        window.inspector.show_column('signal:RP_Vehicle_Enable')
+        self.assertFalse(window.inspector.details.isVisible())
+
+    def test_nothing_is_laid_out_again_on_the_way(self):
+        """A widget that is shown and hidden within one move ends at its place, and flickers all the same."""
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QLabel, QWidget
+
+        kinds = {QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.Move, QEvent.Type.Resize}
+        seen = []
+
+        class Listener(QObject):
+            def eventFilter(self, widget, event):
+                # A label of a card may get another height for a value with fewer lines.
+                if event.type() in kinds and not (event.type() == QEvent.Type.Resize and isinstance(widget, QLabel)):
+                    text = widget.text() if isinstance(widget, QLabel) else ''
+                    seen.append((event.type().name, type(widget).__name__, text))
+                return False
+
+        for name, scenario, signal in (('composition', None, 'signal:shared'),
+                                       ('mapping', 'plug.json', 'signal:PP_Control_SpeedLimit')):
+            with self.subTest(name):
+                window = self.example(name, f'events {name}')
+                if scenario:
+                    window.add_scenario(self.folder / scenario)
+                self.run_scenario(window)
+                window.inspector.show_column(signal)
+                window.watch_list.set_pins([signal])
+                listener = Listener()
+                for sweep in range(2):
+                    if sweep:
+                        for part in (window.inspector, window.watch_list, window.strip, window.status):
+                            for widget in (part, *part.findChildren(QWidget)):
+                                widget.installEventFilter(listener)
+                    for tick in range(window.scope.run_data.ticks):
+                        window.scope.set_cursor(tick)
+                        settle()
+                self.assertEqual(sorted(set(seen)), [])
+
+    def test_a_drag_moves_the_line_at_once_and_ends_on_the_last_value(self):
+        project = write_project(self.root / 'drag')
+        window = self.window()
+        window.open_project(project)
+        self.run_scenario(window)
+        scope, told = window.scope, []
+        scope.set_cursor(0)
+        scope.cursor_changed.connect(lambda: told.append(scope.cursor))
+        for tick in range(1, 21):
+            scope.drag_cursor('a', tick * 10, moving=True)
+            scope.drag_cursor('a', tick * 10 + 1, moving=True)
+            self.assertEqual(scope.lanes[0].cursors[0].value(), tick * 10)
+        self.assertLess(len(told), 20)
+        # The mouse stands still with its button held: the other views come after.
+        wait_until(lambda: told[-1] == 20, 5)
+        scope.drag_cursor('a', 210, moving=True)
+        scope.drag_cursor('a', 220, moving=False)
+        self.assertEqual(told[-1], 22)
+        self.assertEqual(window.inspector.value.text(), '2.3')
+
+
+@unittest.skipUnless(HAVE_QT, 'Optional PySide6, pyqtgraph and numpy are unavailable')
 class TestLatestOutcome(FollowUpCase):
     def test_an_error_replaces_the_old_verdict_in_the_list_and_the_old_curves_are_history(self):
         window = self.example('mapping', 'latest')
