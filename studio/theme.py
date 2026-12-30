@@ -288,6 +288,8 @@ QAbstractItemView {{ background: {c['base']}; border: 0; outline: 0; gridline-co
 QTableView {{ border: 1px solid {c['line']}; border-radius: 6px; }}
 QTableView:focus, QTreeView:focus {{ border: 1px solid {c['accent']}; }}
 QTreeView::item, QListView::item {{ min-height: 22px; border: 0; }}
+QTreeView[lined="true"] {{ border: 1px solid {c['line']}; border-radius: 6px; }}
+QTreeView[lined="true"]::item {{ border-bottom: 1px solid {c['line']}; }}
 QTreeView::item:hover:!selected, QListView::item:hover:!selected {{ background: {c['button']}; }}
 QTreeView::item:selected, QListView::item:selected {{ background: {c['selected']}; color: {c['selected_text']}; }}
 QTreeView::branch {{ background: {c['base']}; }}

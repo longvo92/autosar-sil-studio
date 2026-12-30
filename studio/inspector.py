@@ -66,6 +66,7 @@ class Card(QFrame):
         theme.set_tone(self.caption, 'soft')
         self.set_tone(tone)
         self.value.setWordWrap(True)
+        self.value.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.value.setFont(theme.code_font(theme.TITLE, strong=True))
         layout = QVBoxLayout(self)
@@ -466,7 +467,7 @@ class Inspector(QWidget):
         that nothing below them moves with the cursor."""
         if not self.isVisible():
             return
-        parts = (*self.cards, self.delta, self.details, self.note, self.order_note)
+        parts = (*(card.value for card in self.cards), *self.cards, self.delta, self.details, self.note, self.order_note)
         steady_for = self._shown_as()
         if steady_for != self._steady_for:
             self._steady_for, self._heights = steady_for, {}
@@ -487,9 +488,13 @@ class Inspector(QWidget):
     def _show_head(self):
         run, tick = self.run_data, self.scope.cursor
         column = self.column
-        for widget in (*self.cards, self.details, self.delta, self.source_button, self.watch_button,
-                       self.info_section):
+        for widget in (self.delta, self.source_button, self.watch_button, self.info_section):
             widget.setVisible(column is not None)
+        if column is None:
+            # With a signal each of them is shown or hidden once, below: a card that is shown first and hidden after it
+            # makes the others narrow and wide again at every move of the cursor.
+            for widget in (*self.cards, self.details):
+                widget.hide()
         self._show_differences(column)
         if column is None:
             self.mark.hide()

@@ -96,6 +96,42 @@ class TestSteadyCursor(FollowUpCase):
         window.inspector.show_column('signal:RP_Vehicle_Enable')
         self.assertFalse(window.inspector.details.isVisible())
 
+    def test_nothing_is_laid_out_again_on_the_way(self):
+        """A widget that is shown and hidden within one move ends at its place, and flickers all the same."""
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QLabel, QWidget
+
+        kinds = {QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.Move, QEvent.Type.Resize}
+        seen = []
+
+        class Listener(QObject):
+            def eventFilter(self, widget, event):
+                # A label of a card may get another height for a value with fewer lines.
+                if event.type() in kinds and not (event.type() == QEvent.Type.Resize and isinstance(widget, QLabel)):
+                    text = widget.text() if isinstance(widget, QLabel) else ''
+                    seen.append((event.type().name, type(widget).__name__, text))
+                return False
+
+        for name, scenario, signal in (('composition', None, 'signal:shared'),
+                                       ('mapping', 'plug.json', 'signal:PP_Control_SpeedLimit')):
+            with self.subTest(name):
+                window = self.example(name, f'events {name}')
+                if scenario:
+                    window.add_scenario(self.folder / scenario)
+                self.run_scenario(window)
+                window.inspector.show_column(signal)
+                window.watch_list.set_pins([signal])
+                listener = Listener()
+                for sweep in range(2):
+                    if sweep:
+                        for part in (window.inspector, window.watch_list, window.strip, window.status):
+                            for widget in (part, *part.findChildren(QWidget)):
+                                widget.installEventFilter(listener)
+                    for tick in range(window.scope.run_data.ticks):
+                        window.scope.set_cursor(tick)
+                        settle()
+                self.assertEqual(sorted(set(seen)), [])
+
     def test_a_drag_moves_the_line_at_once_and_ends_on_the_last_value(self):
         project = write_project(self.root / 'drag')
         window = self.window()

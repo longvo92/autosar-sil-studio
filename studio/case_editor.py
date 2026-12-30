@@ -3,8 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import (QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QStringListModel, Qt,
-                            QTimer, Signal)
+from PySide6.QtCore import (QAbstractTableModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QSize, QStringListModel,
+                            Qt, QTimer, Signal)
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDialogButtonBox,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QMessageBox, QStyledItemDelegate, QTableView,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QComplet
 
 from sil_build import load_generation, replay_fields
 from sil_casetable import EXPECT, SET, SYNTAX, format_cell, number_of, parse_cell
+from sil_describe import units_of
 from sil_testcase import Names, find_problems
 from studio import theme
 from studio.dialogs import Dialog, digits_only, form_layout, quiet_button
@@ -228,12 +229,8 @@ class StepTable(QAbstractTableModel):
 
     def set_catalog(self, names, tick):
         """Take the signals of the project as the engine knows them."""
-        self.names, self.tick, self.units, self._found = names, tick, {}, {}
-        description = names.model['description']
-        for signal in description['signals']:
-            self.units.update({('signal', name): signal.get('unit', '') for name in signal['columns']})
-        for irv in description['irvs']:
-            self.units['irv', irv['column']] = irv.get('unit', '')
+        self.names, self.tick, self._found = names, tick, {}
+        self.units = {name: unit for name, unit in units_of(names.model['description']).items() if unit}
         self.renew_header()
 
     def offers(self):
@@ -375,6 +372,11 @@ class SignalPicker(Dialog):
         self.tree.setHeaderLabels(['Signal', 'Set', 'Expect', 'Unit'])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
+        # Lines lead the eye from a name to its boxes at the other end.
+        self.tree.setProperty('lined', True)
+        self.tree.headerItem().setToolTip(3, 'From the ARXML files of the project; nothing has to be entered')
+        # A project without any unit, such as one written by hand, needs no empty column for them.
+        self.tree.setColumnHidden(3, not table.units)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         allowed = {part: set() for part in (SET, EXPECT)}
@@ -393,6 +395,8 @@ class SignalPicker(Dialog):
         self.items = {}
         for name in dict.fromkeys(order):
             item = QTreeWidgetItem([name])
+            # Room for the box between the lines.
+            item.setSizeHint(0, QSize(0, max(self.tree.fontMetrics().height() + 9, 26)))
             for column, part in ((1, SET), (2, EXPECT)):
                 if name in allowed[part]:
                     item.setCheckState(column, Qt.CheckState.Checked if name in table.shown[part]

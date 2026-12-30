@@ -535,6 +535,18 @@ class TestEditor(WindowCase):
         editor.filter_box.setChecked(False)
         self.assertEqual(len(editor.table.rows), 5)
 
+        # Units come from the project; without any there is no column for them. Arguments of services have units too.
+        self.assertTrue(SignalPicker(editor.table, editor).tree.isColumnHidden(3))
+        services = editor.table.names.model['description']['services']
+        service, argument = next((service, argument) for service in services for client in service['clients']
+                                 for argument in client['arguments'] if argument['name'] == 'Limit')
+        with patch.dict(argument, unit='km/h'):
+            editor.table.set_catalog(editor.table.names, editor.table.tick)
+        picker = SignalPicker(editor.table, editor)
+        self.assertFalse(picker.tree.isColumnHidden(3))
+        self.assertEqual(picker.items[f'out.{service["name"]}.Limit'].text(3), 'km/h')
+        editor.table.set_catalog(editor.table.names, editor.table.tick)
+
         picker = SignalPicker(editor.table, editor)
         picker.search.setText('speed limit')
         self.assertEqual([name for name, item in picker.items.items() if not item.isHidden()], [LIMIT])
