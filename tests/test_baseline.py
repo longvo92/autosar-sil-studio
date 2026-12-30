@@ -467,6 +467,16 @@ class TestVerdicts(unittest.TestCase):
         self.assertEqual(verdict(0, 'PASS\n', judged=True), 'PASS')
         self.assertEqual(verdict(3, 'NOT CHECKED\n', judged=True), 'FAIL')
 
+    def test_last_call_alone_cannot_prove_equivalence(self):
+        from sil_baseline import compare
+        column = {'kind': 'call', 'name': 'count.Remote', 'group': 'Remote', 'role': 'output',
+                  'type': 'uint16', 'width': 2, 'scaling': None, 'count': None, 'status': None}
+        meta = {'tick_ms': 10, 'ticks': 1, 'warmup_ms': 0, 'schedule': [], 'columns': [column], 'hashes': {}}
+        for old, new, expected in ((2, 2, 'NOT CHECKED'), (1, 1, 'UNCHANGED'), (2, 1, 'CHANGED')):
+            verdict, _, _ = compare('x', (meta, bytes([old, 0])), meta, bytes([new, 0]),
+                                    {('call', 'count.Remote'): 0})
+            self.assertEqual(verdict, expected)
+
     def test_refused_inputs_and_types(self):
         from sil_baseline import compare
 
