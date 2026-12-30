@@ -61,6 +61,7 @@ class Card(QFrame):
     def __init__(self, caption, tone):
         super().__init__()
         self.setProperty('card', True)
+        self.empty = True
         self.caption, self.value = QLabel(caption), QLabel()
         theme.set_tone(self.caption, 'soft')
         self.set_tone(tone)
@@ -72,14 +73,18 @@ class Card(QFrame):
         layout.setSpacing(0)
         layout.addWidget(self.caption)
         layout.addWidget(self.value)
+        # Room that is kept for a longer value stays below, so that neither text moves.
+        layout.addStretch(1)
 
     def set_tone(self, tone):
         theme.set_tone(self.value, tone, bold=True)
 
-    def show_text(self, text):
-        """A break may follow every underscore, so that a long literal of an enumeration is never cut."""
-        self.setVisible(bool(text))
-        self.value.setText(text.replace('_', '_\u200b'))
+    def show_text(self, text, keep=False):
+        """A break may follow every underscore, so that a long literal of an enumeration is never cut. A card that is
+        kept has a dash where there is no value."""
+        self.empty = not text
+        self.setVisible(bool(text) or keep)
+        self.value.setText((text or MISSING).replace('_', '_\u200b'))
 
 
 class Section(QWidget):
@@ -149,6 +154,8 @@ class Inspector(QWidget):
         # Why nothing can be debugged now, or None.
         self.blocked = None
         self._structure, self._rows, self._had_second = None, [], False
+        # What the heights above the lists were taken for, and the largest of each so far.
+        self._steady_for, self._heights = None, {}
         self._build()
         self.set_run(None)
 
@@ -179,7 +186,8 @@ class Inspector(QWidget):
         self.note = QLabel()
         self.note.setWordWrap(True)
         # Room for two lines, so that the lists below do not move with the cursor.
-        self.note.setMinimumHeight(2 * self.note.fontMetrics().lineSpacing() + 2)
+        self._note_room = 2 * self.note.fontMetrics().lineSpacing() + 2
+        self.note.setMinimumHeight(self._note_room)
         theme.set_tone(self.note, 'soft')
 
         self.list = FitTable(('Signal', 'End of tick', 'Tick before', ''), flexible=(0,), least=130, preferred=6,
@@ -445,8 +453,34 @@ class Inspector(QWidget):
         self._show_head()
         self._show_debug()
         self._show_list()
+        self._hold_heights()
         self._refresh_section(self.values_section)
         self._refresh_section(self.tick_section)
+
+    def _shown_as(self):
+        """What decides the room of the texts above the lists."""
+        return id(self.run_data), self.target, self.scope.physical, self.width()
+
+    def _hold_heights(self):
+        """Texts above the lists that need another line at one tick keep its room as long as this signal is shown, so
+        that nothing below them moves with the cursor."""
+        if not self.isVisible():
+            return
+        parts = (*self.cards, self.delta, self.details, self.note, self.order_note)
+        steady_for = self._shown_as()
+        if steady_for != self._steady_for:
+            self._steady_for, self._heights = steady_for, {}
+            for part in parts:
+                part.setMinimumHeight(self._note_room if part is self.note else 0)
+            # The widths that the texts are broken for.
+            self.layout_parts.activate()
+        for part in parts:
+            if part.isHidden():
+                continue
+            height = part.heightForWidth(part.width()) if part.hasHeightForWidth() else part.sizeHint().height()
+            if height > self._heights.get(part, 0):
+                self._heights[part] = height
+                part.setMinimumHeight(max(height, self._note_room if part is self.note else 0))
 
     # -- the head ---------------------------------------------------------------------
 
@@ -486,7 +520,7 @@ class Inspector(QWidget):
         kinds = [kind for kind in (MISMATCH, CHANGE) if tick in run.marked_ticks(column, kind)]
         self.actual.set_tone(MARKS[kinds[0]][1] if kinds else 'text')
         # One card beside the value says the same; two leave open from which of them it differs.
-        beside = [kind for kind, card in ((MISMATCH, self.wanted), (CHANGE, self.before)) if not card.isHidden()]
+        beside = [kind for kind, card in ((MISMATCH, self.wanted), (CHANGE, self.before)) if not card.empty]
         self.mark.setVisible(bool(kinds) and kinds != beside)
         if kinds:
             # The text comes after the style, because the label measures its room when the text changes.
@@ -496,7 +530,8 @@ class Inspector(QWidget):
             self.mark.style().polish(self.mark)
             self.mark.setText('\n'.join(MARKS[kind][0] for kind in kinds))
         self.details.setText(self._details(column, sample).replace('_', '_\u200b'))
-        self.details.setVisible(bool(self.details.text()))
+        self.details.setVisible(bool(self.details.text())
+                                or self.details in self._heights and self._steady_for == self._shown_as())
         self._show_delta(column, sample, value)
         self.info.setText(self._info(column).replace('_', '_\u200b'))
 
@@ -558,9 +593,12 @@ class Inspector(QWidget):
         """What the scenario expects and what the baseline has, as far as there are any."""
         run, tick, physical = self.run_data, self.scope.cursor, self.scope.physical
         self.wanted.show_text(run.wanted_text(
-            column, tick, enum_text(column, converted(column, sample.expected, physical)), physical))
+            column, tick, enum_text(column, converted(column, sample.expected, physical)), physical),
+            # A card that came and went with the ticks that are checked would move everything below it.
+            keep=run.expected(column) is not None or run.limits(column) is not None)
         self.before.show_text('' if sample.baseline is None
-                              else enum_text(column, converted(column, sample.baseline, physical)))
+                              else enum_text(column, converted(column, sample.baseline, physical)),
+                              keep=run.baseline(column) is not None)
 
     def _details(self, column, sample):
         """The raw value where it differs, and the logged one if there is any."""

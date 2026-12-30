@@ -122,6 +122,8 @@ class LinkText(QGraphicsSimpleTextItem):
     def __init__(self, click, bold):
         super().__init__()
         self.click = click
+        # The widest value so far, so that the name is not cut anew with every value.
+        self.room = 0
         font = theme.code_font(strong=bold)
         self.setFont(font)
         self.setZValue(2)
@@ -139,7 +141,8 @@ class LinkText(QGraphicsSimpleTextItem):
         metrics = QFontMetrics(self.font())
         shown = metrics.elidedText(shown, Qt.TextElideMode.ElideRight, int(place.width() * 0.6))
         room = metrics.horizontalAdvance(shown)
-        self.setText(metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, int(place.width()) - room - 14))
+        self.room = max(self.room, room)
+        self.setText(metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, int(place.width()) - self.room - 14))
         self.setPos(place.topLeft())
         self.value.setText(shown)
         self.value.setPos(place.width() - room, 0)

@@ -1,148 +1,14 @@
 """A test case while it is edited: its steps, what a cell of the table reads and writes, and undo.
 
-Nothing here needs Qt. The rules for values are those of the engine (sil_testcase); a cell only has its own notation.
+Nothing here needs Qt. The rules for values are those of the engine (sil_testcase), and so is the notation of a cell
+(sil_casetable).
 """
 from dataclasses import dataclass
 from itertools import count
 import json
-import re
 
-from sil_contract import unique_object
+from sil_casetable import SET, read_case
 from sil_testcase import case_text
-
-
-SET, EXPECT = 'set', 'expect'
-NUMBER = re.compile(r'[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?')
-# What may follow an expected value, each at the end of the text.
-ENDINGS = (('within_ms', re.compile(r'[,;]?\s*\bwithin\s+(\d+)(\s*ms)?$', re.I)),
-           ('until_ms', re.compile(r'[,;]?\s*\buntil\s+(\d+)(\s*ms)?$', re.I)),
-           ('time_tolerance_ms', re.compile(r'[,;]?\s*(?:\u00b1|\+/-|\+-)\s*(\d+)\s*ms$', re.I)))
-BETWEEN = re.compile(r'(?:\u00b1|\+/-|\+-)')
-SYNTAX = ('80  equals\n80 \u00b1 0.5  with a tolerance (+/- works as well)\n<= 80  >= 5  5 .. 80  limits\n'
-          '0, within 20 ms  reached once in that time\n80, until 490 ms  holds up to that time\n'
-          '80, \u00b1 20 ms  may come that early or late, then stays\nraw 7  the value as the code holds it')
-
-
-def number_of(text):
-    """The number that a text stands for, or None."""
-    text = text.strip()
-    if not NUMBER.fullmatch(text):
-        return None
-    return int(text) if re.fullmatch(r'[+-]?\d+', text) else float(text)
-
-
-def scalar(text, texts=()):
-    """The JSON value of a text: a number, a boolean, or the text of an enumeration, quoted if it could be more."""
-    text = text.strip()
-    if text in texts:
-        return text
-    if text.startswith('"'):
-        try:
-            found = json.loads(text)
-        except ValueError:
-            return text
-        return found if isinstance(found, str) else text
-    if text.lower() in ('true', 'false'):
-        return text.lower() == 'true'
-    found = number_of(text)
-    return text if found is None else found
-
-
-def scalar_text(value):
-    if isinstance(value, bool):
-        return 'true' if value else 'false'
-    if isinstance(value, str):
-        plain = value and value == value.strip() and scalar(value) == value and parse_expect(value) == value \
-            and parse_set(value) == value
-        return value if plain else json.dumps(value, ensure_ascii=False)
-    return json.dumps(value)
-
-
-def parse_set(text, texts=()):
-    """The JSON value of a Set cell."""
-    if text.strip() not in texts and re.match(r'raw\b', text.strip(), re.I):
-        found = number_of(text.strip()[3:])
-        if found is not None:
-            return {'raw': found}
-    return scalar(text, texts)
-
-
-def parse_expect(text, texts=()):
-    """The JSON value of an Expect cell. What cannot be read stays a text, which the engine then refuses by name."""
-    whole = text = text.strip()
-    if text in texts or text.startswith('"') and isinstance(scalar(text), str) and scalar(text) != text:
-        return scalar(text, texts)
-    spec = {}
-    for _ in ENDINGS:
-        for key, pattern in ENDINGS:
-            found = pattern.search(text)
-            if found and key not in spec and text[:found.start()].strip():
-                spec[key] = int(found.group(1))
-                text = text[:found.start()].strip()
-                break
-    if re.match(r'raw\b', text, re.I) and text not in texts:
-        spec['raw'] = True
-        text = text[3:].strip()
-    limit = re.fullmatch(r'(<=|>=|\u2264|\u2265)\s*(.+)', text)
-    limits = [number_of(part) for part in text.split('..')] if '..' in text else []
-    parts = BETWEEN.split(text)
-    if limit and number_of(limit.group(2)) is not None:
-        spec['max' if limit.group(1) in ('<=', '\u2264') else 'min'] = number_of(limit.group(2))
-    elif len(limits) == 2 and None not in limits:
-        spec['min'], spec['max'] = limits
-    elif len(parts) == 2 and number_of(parts[0]) is not None and number_of(parts[1]) is not None:
-        spec['equals'], spec['tolerance'] = map(number_of, parts)
-    else:
-        value = scalar(text, texts)
-        if spec.get('raw') and (isinstance(value, bool) or not isinstance(value, (int, float))):
-            return whole
-        spec['equals'] = value
-    return spec['equals'] if set(spec) == {'equals'} else spec
-
-
-def format_set(value):
-    if isinstance(value, dict):
-        return f'raw {json.dumps(value["raw"])}' if set(value) == {'raw'} else json.dumps(value, ensure_ascii=False)
-    return scalar_text(value)
-
-
-def format_expect(value):
-    if not isinstance(value, dict):
-        return scalar_text(value)
-    text, spec = '', dict(value)
-    if spec.get('raw') is True:
-        del spec['raw']
-        text = 'raw '
-    if 'equals' in spec:
-        text += scalar_text(spec.pop('equals'))
-        if 'tolerance' in spec:
-            text += f' \u00b1 {json.dumps(spec.pop("tolerance"))}'
-    elif {'min', 'max'} <= spec.keys():
-        text += f'{json.dumps(spec.pop("min"))} .. {json.dumps(spec.pop("max"))}'
-    elif 'min' in spec:
-        text += f'>= {json.dumps(spec.pop("min"))}'
-    elif 'max' in spec:
-        text += f'<= {json.dumps(spec.pop("max"))}'
-    for key, form in (('time_tolerance_ms', ', \u00b1 {} ms'), ('until_ms', ', until {} ms'),
-                      ('within_ms', ', within {} ms')):
-        if key in spec:
-            text += form.format(json.dumps(spec.pop(key)))
-    # What has no notation is shown as it is in the file.
-    return text if text and not spec else json.dumps(value, ensure_ascii=False)
-
-
-def parse_cell(part, text, texts=()):
-    text = text.strip()
-    if text.startswith('{'):
-        try:
-            return json.loads(text, object_pairs_hook=unique_object)
-        except ValueError:
-            return text
-    return (parse_set if part == SET else parse_expect)(text, texts)
-
-
-def format_cell(part, value):
-    return (format_set if part == SET else format_expect)(value)
 
 
 def with_value(old, new):
@@ -181,20 +47,7 @@ class CaseDocument:
     @classmethod
     def read(cls, data):
         """Read the bytes of a file; ValueError if the table could not show it as it is."""
-        spec = json.loads(data.decode('utf-8-sig'), object_pairs_hook=unique_object)
-        if not isinstance(spec, dict) or not isinstance(spec.get('steps'), list) or not spec['steps']:
-            raise ValueError('it is not a test case with steps')
-        before = -1
-        for number, step in enumerate(spec['steps'], 1):
-            time = step.get('time_ms') if isinstance(step, dict) else None
-            if not isinstance(time, int) or isinstance(time, bool):
-                raise ValueError(f'step {number} has no time_ms in whole milliseconds')
-            if time <= before:
-                raise ValueError(f'step {number} at {time} ms is not after the step before')
-            if any(not isinstance(step.get(part, {}), dict) for part in (SET, EXPECT)):
-                raise ValueError(f'set and expect of step {number} must be objects of signals')
-            before = time
-        return cls(spec)
+        return cls(read_case(data))
 
     @property
     def steps(self):

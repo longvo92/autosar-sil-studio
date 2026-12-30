@@ -255,8 +255,11 @@ def main():
     parser.add_argument('--log-to-test', type=Path, metavar='LOG_SCENARIO',
                         help='Write the inputs of a log scenario as a test case to --output, without a build; values '
                              'that only repeat the one before are left out')
+    parser.add_argument('--test-to-csv', type=Path, metavar='TEST_CASE',
+                        help='Write a test case to --output as a CSV table with a row per step, to look at it in a '
+                             'spreadsheet; needs no project')
     parser.add_argument('--output', type=Path, metavar='FILE',
-                        help='The test case that --log-to-test writes; an existing file is never replaced')
+                        help='The file that --log-to-test or --test-to-csv writes; an existing file is never replaced')
     parser.add_argument('--debug', metavar='NAME',
                         help='Prepare a VS Code session that stops where a runnable last writes signal NAME up to '
                              '--debug-ms; also INSTANCE.IRV, a client operation or INSTANCE.RUNNABLE')
@@ -313,6 +316,17 @@ def main():
             parser.error(f'{words}; it takes --work-dir and --cflag only')
     if args.describe is not None:
         check(not args.describe.exists(), f'The file {args.describe} exists already and is never replaced')
+    if args.test_to_csv is not None:
+        if any(value != parser.get_default(name) for name, value in vars(args).items()
+               if name not in ('test_to_csv', 'output')):
+            parser.error('--test-to-csv takes --output only')
+        if args.output is None:
+            parser.error('--test-to-csv needs --output')
+        check(args.output.suffix.lower() == '.csv', f'The table {args.output} needs the ending .csv')
+        check(not args.output.exists(), f'The table {args.output} exists already and is never replaced')
+        from sil_casetable import write_case_csv
+        console('\n'.join(write_case_csv(args.test_to_csv.resolve(), args.output.resolve())))
+        return
     if (args.log_to_test is None) != (args.output is None):
         parser.error('--log-to-test and --output belong together')
     if args.log_to_test is not None:

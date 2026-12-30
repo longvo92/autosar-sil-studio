@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFile
                                QMessageBox, QLabel, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
                                QToolBar, QToolButton, QVBoxLayout, QWidget)
 
+from sil_casetable import case_csv, read_case
 from studio import APP_NAME, theme
 from studio.app import apply_style, system_theme
 from studio.commands import CommandBox, Commands, Found
@@ -354,6 +355,10 @@ class MainWindow(Workspace, QMainWindow):
                                      lambda: self.new_test_case())
         self.act_edit_test = self._action('Edit test case...', 'new', 'Change the steps of the selected test case',
                                           'Ctrl+Shift+T', lambda: self.edit_test_case())
+        self.act_view_test = self._action('View test case...', 'new', 'Read the steps of the selected test case in words',
+                                          'Ctrl+Shift+V', lambda: self.view_test_case())
+        self.act_test_csv = self._action('Test case to CSV...', 'export', 'Write the selected test case as a table for a '
+                                         'spreadsheet', None, lambda: self.export_test_case())
         self.act_browse = self._action('Browse for a scenario...', 'open', 'Add a scenario file from another folder', None,
                                        lambda: self.browse_scenario())
         self.act_run = self._action('Run', 'run', 'Build if needed and run the scenario', 'F5', self._run_pressed)
@@ -1328,9 +1333,10 @@ class MainWindow(Workspace, QMainWindow):
     def _fill_more_menu(self):
         """Only what the scenario can do is offered at the top."""
         menu = self.more_button.menu()
-        for action in (self.act_edit_log, self.act_convert, self.act_edit_test):
+        offered = (self.act_edit_log, self.act_convert, self.act_view_test, self.act_edit_test, self.act_test_csv)
+        for action in offered:
             menu.removeAction(action)
-        for action in (self.act_edit_log, self.act_convert, self.act_edit_test):
+        for action in offered:
             if action.isEnabled():
                 menu.insertAction(self._more_line, action)
 
@@ -1389,6 +1395,10 @@ class MainWindow(Workspace, QMainWindow):
             None if self.suite.report else 'a report needs a complete run of all tests, and none of them alone after it'))
         self._available(self.act_edit_test, closed or busy or no_scenario
                         or (None if is_test_case(self.scenario()) else 'the scenario is not a test case'))
+        for action in (self.act_view_test, self.act_test_csv):
+            # They read the file and nothing else, so a run does not matter.
+            self._available(action, None if self.editing else closed or no_scenario
+                            or (None if is_test_case(self.scenario()) else 'the scenario is not a test case'))
         self.compare_button.setEnabled(not (closed or busy))
         self._show_comparison()
         where = f'\nBaseline folder: {self.baseline_folder}' if self.comparing and project else ''
@@ -2435,6 +2445,45 @@ class MainWindow(Workspace, QMainWindow):
         if self.scenario() is not None:
             self._open_editor(self.scenario())
 
+    def _read_test_case(self):
+        """(name, content) of the test case in front of the user, with what is not saved yet; None if it cannot be read."""
+        if self.editing:
+            editor = self.case_editor
+            return (editor.path.name if editor.path else 'New test case'), editor.document.spec()
+        path = self.scenario()
+        if path is None:
+            return None
+        try:
+            return path.name, read_case(path.read_bytes())
+        except (OSError, ValueError) as exc:
+            self.message(f'{path.name} cannot be shown as a table: {exc}. Correct it in a text editor.')
+            return None
+
+    def view_test_case(self):
+        """Show the steps in words, in a window that may stay open beside the result."""
+        from studio.case_view import CaseView
+
+        found = self._read_test_case()
+        if found is None:
+            return
+        view = CaseView(*found, self)
+        view.csv_wanted.connect(lambda: self._write_case_csv(*found))
+        view.show()
+
+    def export_test_case(self):
+        found = self._read_test_case()
+        if found is not None:
+            self._write_case_csv(*found)
+
+    def _write_case_csv(self, name, spec):
+        path = self.ask_save('Export the test case', str(self.project.parent / f'{Path(name).stem}-table.csv'),
+                             'CSV files (*.csv)')
+        if path:
+            try:
+                replace_file(path, lambda target: Path(target).write_bytes(case_csv(spec)))
+            except OSError as exc:
+                self.message(f'Cannot write {path}: {exc}')
+
     def convert_log(self):
         """Write the inputs of the log scenario as a test case and open it."""
         scenario = self.scenario()
@@ -2567,7 +2616,10 @@ class MainWindow(Workspace, QMainWindow):
         start, end, time = place
         self.scope.set_band(start, run.duration_ms if end is None else end)
         if look and not self.scope.isAncestorOf(QApplication.focusWidget()):
-            self.scope.set_cursor(run.tick_at(time))
+            tick = run.tick_at(time)
+            # Every view would show the same values again.
+            if tick != self.scope.cursor:
+                self.scope.set_cursor(tick)
 
     def _run_pressed(self):
         """Run what is in front of the user: the test case that is edited, saved before, or else the selected one."""
@@ -2649,7 +2701,8 @@ class MainWindow(Workspace, QMainWindow):
             ('Run and find', [self.act_run, self.act_stop, self.act_next, self.act_debug, self.act_save,
                               self.act_compare, self.act_plot_only, self.act_settings, self.act_config]),
             ('Projects and scenarios', [self.act_open, self.act_new, self.act_log, self.act_edit_log, self.act_convert,
-                                        self.act_test, self.act_edit_test, self.act_browse, self.act_info,
+                                        self.act_test, self.act_edit_test, self.act_view_test,
+                                        self.act_test_csv, self.act_browse, self.act_info,
                                         self.act_save_session, self.act_restore_session]),
             ('Test folder', [self.act_suite_open, self.act_suite_run, self.act_suite_bad, self.act_suite_next,
                              self.act_suite_report, self.act_suite_close]),

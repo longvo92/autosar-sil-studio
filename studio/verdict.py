@@ -52,6 +52,18 @@ class ElidedLabel(QLabel):
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
 
 
+def hold_width(label, widest):
+    """Give a label the room of the widest text that it will show, so that nothing beside it moves with its text."""
+    if label.property('widest') != widest:
+        label.setProperty('widest', widest)
+        shown = label.text()
+        label.setMinimumWidth(0)
+        label.setText(widest)
+        # The digits differ by a pixel.
+        label.setMinimumWidth(label.sizeHint().width() + 4)
+        label.setText(shown)
+
+
 # The width that a long name of a scenario or of a folder takes at most.
 NAME_WIDTH = 420
 

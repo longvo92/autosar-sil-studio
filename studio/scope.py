@@ -27,6 +27,8 @@ LANE_MIME = 'application/x-aswsil-lane'
 # What the middle of the window shows: the curves, the way of a difference, the neighbors of a component, or those
 # above the execution trace.
 SCOPE, TRACE, CONNECTIONS, OVERVIEW, EXECUTION = 'scope', 'trace', 'connections', 'overview', 'execution'
+# The other views show the values of a dragged cursor in this interval.
+FOLLOW_MS = 40
 # A second cursor is set by a click with one of these.
 SECOND_CURSOR = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
 # The part of the height that the system takes above the curves, in percent.
@@ -241,7 +243,7 @@ class LaneViewBox(pg.ViewBox):
         else:
             # Beyond the edge the cursor would leave the view, and with it the reach of the mouse.
             low, high = scope.x_range
-            scope.drag_cursor(self._drag, min(max(self._time(event.scenePos()), low), high))
+            scope.drag_cursor(self._drag, min(max(self._time(event.scenePos()), low), high), moving=not event.isFinish())
 
     def hoverEvent(self, event):
         near = None if event.isExit() or self.lane is None else \
@@ -383,6 +385,12 @@ class Scope(QWidget):
         self.preview = None
         self.x_range = (0.0, 1.0)
         self.cursor, self.second = 0, None
+        # While a cursor is dragged its line follows the mouse, and the other views follow in this interval.
+        self._moving, self._untold = False, False
+        self._telling = QTimer(self)
+        self._telling.setSingleShot(True)
+        self._telling.setInterval(FOLLOW_MS)
+        self._telling.timeout.connect(self._tell_late)
         self.physical = True
         # The key of the selected signal, whose changes the buttons look for, or None.
         self.current = None
@@ -1416,7 +1424,7 @@ class Scope(QWidget):
             width = self.x_range[1] - self.x_range[0]
             self.set_x_range(time - width / 2, time + width / 2)
         self._update_cursors()
-        self.cursor_changed.emit()
+        self._tell()
 
     def set_second(self, tick):
         if self.run_data is None:
@@ -1426,7 +1434,25 @@ class Scope(QWidget):
         self.second_button.setChecked(self.second is not None)
         self.second_button.blockSignals(False)
         self._update_cursors()
+        self._tell()
+
+    def _tell(self):
+        """Let the other views know the cursors: at once, but during a drag not more often than they can follow."""
+        if self._moving and self._telling.isActive():
+            self._untold = True
+            return
+        self._untold = False
         self.cursor_changed.emit()
+        if self._moving:
+            self._telling.start()
+        else:
+            self._telling.stop()
+
+    def _tell_late(self):
+        if self._untold:
+            self._untold = False
+            self.cursor_changed.emit()
+            self._telling.start()
 
     def _toggle_second(self, checked):
         if self.run_data is None:
@@ -1438,9 +1464,17 @@ class Scope(QWidget):
     def step(self, ticks):
         self.set_cursor(self.cursor + ticks, follow=True)
 
-    def drag_cursor(self, name, time):
-        """Put cursor 'a' or 'b' at a time in ms."""
-        (self.set_cursor if name == 'a' else self.set_second)(self.run_data.tick_at(time))
+    def drag_cursor(self, name, time, moving=False):
+        """Put cursor 'a' or 'b' at a time in ms; moving while the mouse button is still held."""
+        tick = self.run_data.tick_at(time)
+        if moving and tick == (self.cursor if name == 'a' else self.second):
+            return
+        self._moving = moving
+        try:
+            (self.set_cursor if name == 'a' else self.set_second)(tick)
+        finally:
+            # The timer that is still running tells the last place of a drag that stands still.
+            self._moving = False
 
     def cursor_near(self, time, distance):
         for name, tick in (('b', self.second), ('a', self.cursor)):

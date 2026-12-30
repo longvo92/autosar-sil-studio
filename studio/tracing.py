@@ -331,7 +331,7 @@ class Board(QWidget):
             self._down = start, (low, high), True
             if self._held:
                 # Beyond the edge the cursor would leave the view, and with it the reach of the mouse.
-                self.scope.drag_cursor(self._held, min(max(self.time_at(position.x()), low), high))
+                self.scope.drag_cursor(self._held, min(max(self.time_at(position.x()), low), high), moving=True)
                 return
             shift = (start.x() - position.x()) / self.plot_width * (high - low)
             self.scope.set_x_range(low + shift, high + shift)
@@ -341,6 +341,9 @@ class Board(QWidget):
             return
         (start, _, moved), self._down = self._down, None
         if moved:
+            if self._held and start.x() >= self.left:
+                low, high = self.scope.x_range
+                self.scope.drag_cursor(self._held, min(max(self.time_at(event.position().x()), low), high))
             return
         if start.x() >= self.left:
             second = event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)

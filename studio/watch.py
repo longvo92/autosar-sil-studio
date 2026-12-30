@@ -6,12 +6,12 @@ checked.
 import json
 
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QTableWidget, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QHeaderView, QLabel, QTableWidget, QToolButton, QVBoxLayout, QWidget
 
 from studio import theme
 from studio.model import CHANGE, MISMATCH
 from studio.scope import KEYS_MIME
-from studio.values import converted, enum_text, fill, table
+from studio.values import PAD, converted, enum_text, fill, table
 
 
 HEADERS = ('Signal', 'Actual', 'Expected', 'Baseline', 'Unit')
@@ -47,6 +47,10 @@ class Watch(QWidget):
         self.collapse_button.clicked.connect(lambda: self.set_collapsed(not self.collapsed))
         self.detach_button.clicked.connect(self.detach_wanted.emit)
         self.table = table(HEADERS, kind=WatchTable)
+        # What the widths are for, and the widest of every column so far: the columns stand still while the cursor moves.
+        self._listed, self._widest = None, {}
+        for column in range(1, len(HEADERS)):
+            self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
         self.table.setAcceptDrops(False)
         self.table.viewport().setAcceptDrops(False)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -147,7 +151,22 @@ class Watch(QWidget):
                 fill(self.table, row, index, text, align_right=index != UNIT,
                      foreground=tone if index == ACTUAL else None)
         self.table.setColumnHidden(BASELINE, not baseline)
+        self._fit_columns()
         self.hint.setVisible(not self.collapsed and not self.pins)
+
+    def _fit_columns(self):
+        """Columns get wider for a longer value, but narrower only for other signals or another result."""
+        listed = id(self.run_data), self.physical, tuple(self.pins)
+        if listed != self._listed:
+            self._listed, self._widest = listed, {}
+        metrics, header = self.table.fontMetrics(), self.table.horizontalHeader()
+        for column in range(1, len(HEADERS)):
+            width = max([header.sectionSizeHint(column), self._widest.get(column, 0),
+                         *(metrics.horizontalAdvance(self.table.item(row, column).text()) + 2 * PAD + 1
+                           for row in range(self.table.rowCount()))])
+            if width != self._widest.get(column):
+                self._widest[column] = width
+                header.resizeSection(column, width)
 
     # -- choosing and dropping --------------------------------------------------------
 

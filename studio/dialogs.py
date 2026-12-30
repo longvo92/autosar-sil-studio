@@ -1322,9 +1322,12 @@ where every input gets its values, before anything is built. <b>Log to test case
 as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b>
 open a table above the result, with one row per step; the scope shades the time of the current step. Under
 Set an input keeps its value until a later step changes it (grey), under Expect stands what an output must be, such as
-80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. <b>Signals...</b> chooses the columns, <b>Save and run</b> (F5)
+80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. The field above the table takes a part of a name and gives the signal a column, <b>Signals...</b> chooses
+all columns, <b>Save and run</b> (F5)
 marks the checks that failed, and <b>Take over outputs</b> writes what the last run gave into the selected cells;
 check those values, because a fault of the code would become an expected value. Then <b>Run</b>.</p>
+<p>Under <b>Settings</b>, <b>View test case...</b> shows a test case in words, one line per value with a search, and
+<b>Test case to CSV...</b> writes it as a table for a spreadsheet, not for a run.</p>
 <h2>3. Read the verdict</h2>
 <table>
 <tr><td>PASS</td><td>All expected values match.</td></tr>
@@ -1418,7 +1421,7 @@ open the assumptions and the <b>Log</b> below the scope.</p>
 <tr><td>Ctrl+K</td><td>Find a command, a test or a signal by its name, as the box in the middle of the toolbar</td></tr>
 <tr><td>Ctrl+O / Ctrl+N / Ctrl+L</td><td>Open / new project / new log scenario</td></tr>
 <tr><td>Ctrl+Shift+L</td><td>Edit the log scenario</td></tr>
-<tr><td>Ctrl+T / Ctrl+Shift+T</td><td>New / edit test case</td></tr>
+<tr><td>Ctrl+T / Ctrl+Shift+T / Ctrl+Shift+V</td><td>New / edit / view test case</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Run, or save and run the test case that is edited / stop</td></tr>
 <tr><td>F4 / F9</td><td>Next difference / Debug here</td></tr>
 <tr><td>Ctrl+Shift+O</td><td>Choose a folder of tests</td></tr>

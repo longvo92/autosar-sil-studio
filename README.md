@@ -67,7 +67,13 @@ A test case sets inputs in steps and says what the outputs must be, in physical 
 
 `"tolerance": 0.5` and `"time_tolerance_ms": 20` beside `equals` let the value be a little off, early or late. `--tolerance SpeedLimit=0.5` and `--time-tolerance-ms 20` do so for checks that say nothing; the report names every tolerance that was used.
 
-The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). It marks wrong cells while you type, runs the file with F5 and shows which checks failed, with the curves below the table.
+The Studio writes the same file in a table with one row per step: **New test case...** (Ctrl+T). Type a part of a name into **Add signal...** to give a signal a column. The table marks wrong cells while you type, runs the file with F5 and shows which checks failed, with the curves below the table.
+
+To read a test case without editing JSON, choose **Settings > View test case...** (Ctrl+Shift+V): one line per value, in words, with a search. **Test case to CSV...** writes a table for a spreadsheet, as does:
+
+```
+python sil.py --test-to-csv plug.json --output plug.csv
+```
 
 To make a test case from a log scenario, choose **Settings > Log to test case...** or run:
 
