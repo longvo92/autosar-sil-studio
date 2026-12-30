@@ -9,6 +9,49 @@ from test_studio_window import HAVE_QT, settle, wait_until, write_project
 
 @unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
 class TestSystemView(base.WindowCase):
+    def test_the_wheel_moves_the_drawing_and_with_ctrl_to_the_sides(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtWidgets import QApplication
+
+        window = self.failed('wheel')
+        window.scope.show_view('connections')
+        settle()
+        connections, view = window.connections, window.connections.view
+
+        def place():
+            return view.mapFromScene(connections.boxes[connections.center_title].sceneBoundingRect().topLeft())
+
+        def turn(angle, modifier=Qt.KeyboardModifier.NoModifier):
+            before, at = place(), QPointF(view.viewport().rect().center())
+            QApplication.sendEvent(view.viewport(), QWheelEvent(
+                at, QPointF(view.viewport().mapToGlobal(at.toPoint())), QPoint(), QPoint(0, angle),
+                Qt.MouseButton.NoButton, modifier, Qt.ScrollPhase.NoScrollPhase, False))
+            settle()
+            return place() - before
+
+        connections.fit()
+        settle()
+        start, scale = place(), view.transform().m11()
+        for angle, modifier, wanted in ((-120, Qt.KeyboardModifier.NoModifier, (0, -60)),
+                                        (120, Qt.KeyboardModifier.NoModifier, (0, 60)),
+                                        (-120, Qt.KeyboardModifier.ControlModifier, (-60, 0)),
+                                        (120, Qt.KeyboardModifier.ControlModifier, (60, 0))):
+            moved = turn(angle, modifier)
+            # The view rounds to whole pixels.
+            self.assertAlmostEqual(moved.x(), wanted[0], delta=2)
+            self.assertAlmostEqual(moved.y(), wanted[1], delta=2)
+        self.assertEqual(view.transform().m11(), scale)
+        # However far it is turned, a part of the drawing stays, and Fit brings it back.
+        for modifier in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier):
+            for _ in range(60):
+                turn(-120, modifier)
+        shown = view.mapToScene(view.viewport().rect()).boundingRect()
+        self.assertTrue(shown.intersects(connections.scene.sceneRect()))
+        connections.fit()
+        settle()
+        self.assertEqual(place(), start)
+
     def failed(self, name):
         window = self.window()
         window.open_project(write_project(self.root / name))

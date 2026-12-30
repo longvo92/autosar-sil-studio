@@ -1356,7 +1356,8 @@ there; <i>First seen here</i> means that something was not compared, which the l
 is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
 <h2>The workbench</h2>
 <p><b>Overview</b> says what was run, what it was compared with, whether its files changed since and which signals
-differ. <b>System</b> draws the component that writes the selected signal with what feeds it and who reads it, above the
+differ. <b>System</b> (the wheel moves it up and down, Ctrl and the wheel to the sides, <b>Fit</b> takes it back) draws the
+component that writes the selected signal with what feeds it and who reads it, above the
 curves; the border of a component and &Delta; show a difference at the cursor. A click follows a signal or a component, a
 double click opens the curve at the same time. <b>Scope</b> gives the curves the whole place. The divider between the
 two can be dragged; <b>Reset layout</b>, under <b>View</b> in <b>Settings</b>, puts every part back. <b>Execution</b>

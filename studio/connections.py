@@ -14,6 +14,8 @@ from studio.values import converted, enum_text
 ROW, HEADER, FOOT = 26, 34, 6
 # The radius of the corners of a line.
 CORNER = 8
+# How far one step of the wheel moves the drawing, and how much of it stays in view, in pixels.
+WHEEL_STEP, KEPT_IN_VIEW = 60, 80
 # How far the zoom goes, and what one step of it does.
 LEAST_SCALE, MOST_SCALE, SCALE_STEP = 0.25, 3.0, 1.25
 # The space that a line takes between a neighbor and the center.
@@ -248,6 +250,9 @@ class Connections(QWidget):
             if key is not None:
                 self.menu_wanted.emit(key, event.globalPos())
                 return True
+        if event.type() == QEvent.Type.Wheel and self.boxes:
+            self._wheel(event)
+            return True
         if event.type() == QEvent.Type.MouseButtonPress:
             self._clicked = None
         elif event.type() == QEvent.Type.MouseButtonDblClick and self._clicked:
@@ -258,6 +263,25 @@ class Connections(QWidget):
                 self._open_component(name, event.globalPosition().toPoint())
             return True
         return super().eventFilter(watched, event)
+
+    def _wheel(self, event):
+        """The wheel moves the drawing up and down, with Ctrl to the sides, also one that fits into the view."""
+        pixels = event.pixelDelta()
+        across, down = (pixels.x(), pixels.y()) if not pixels.isNull() else \
+            (round(turn * WHEEL_STEP / 120) for turn in (event.angleDelta().x(), event.angleDelta().y()))
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            across, down = across or down, 0
+        view = self.view
+        center = view.mapToScene(view.viewport().rect().center())
+        shown = view.mapToScene(view.viewport().rect()).boundingRect()
+        kept = KEPT_IN_VIEW / view.transform().m11()
+        wide, high = max(shown.width() - kept, 0), max(shown.height() - kept, 0)
+        # Only the view gets room around the drawing: Fit and the export still take the drawing itself.
+        view.setSceneRect(self.scene.sceneRect().adjusted(-wide, -high, wide, high))
+        view.centerOn(center)
+        for bar, distance in ((view.horizontalScrollBar(), across), (view.verticalScrollBar(), down)):
+            bar.setValue(bar.value() - distance)
+        event.accept()
 
     def _click_signal(self, key):
         self._clicked = ('signal', key)
@@ -323,6 +347,7 @@ class Connections(QWidget):
     def fit(self):
         """The whole drawing; a small one is not blown up."""
         self.view.resetTransform()
+        self.view.setSceneRect(QRectF())
         area = self.scene.sceneRect()
         if area.width() > self.view.viewport().width() or area.height() > self.view.viewport().height():
             self.view.fitInView(area, Qt.AspectRatioMode.KeepAspectRatio)
@@ -428,6 +453,8 @@ class Connections(QWidget):
                 top += box_height + BOX_SPACE
         self.refresh(self.tick, self.physical)
         self.scene.setSceneRect(self.scene.itemsBoundingRect().adjusted(-4, -4, 4, 4))
+        # Whatever is drawn anew starts at its place, without the room that the wheel made.
+        self.view.setSceneRect(QRectF())
         self.view.verticalScrollBar().setValue(0)
 
     def resizeEvent(self, event):
