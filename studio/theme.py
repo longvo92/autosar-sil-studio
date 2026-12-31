@@ -237,7 +237,7 @@ QFrame#failureStrip {{ background: {c['base']}; border: 1px solid {c['line']}; b
     border-radius: 8px; }}
 QFrame#failureStrip[kind="change"] {{ border-left-color: {c['change']}; }}
 QToolButton[segment="true"] {{ background: transparent; color: {c['soft']}; border: 0; border-radius: 0;
-    border-bottom: 2px solid transparent; padding: 5px 14px; }}
+    border-bottom: 2px solid transparent; padding: 5px 7px; }}
 QToolButton[segment="true"]:hover {{ color: {c['text']}; background: {c['button']}; }}
 QToolButton[segment="true"]:checked {{ background: transparent; color: {c['accent']}; font-weight: 600;
     border-bottom-color: {c['accent']}; }}
