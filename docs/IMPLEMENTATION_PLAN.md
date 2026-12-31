@@ -111,4 +111,19 @@ Test cases beside logs, written by a person or an AI, and a report per release.
 
 Implemented: the JSON format, its checks and its place in the command line, JUnit, baselines, the result file and the Studio, tolerances in value and time, a table in the Studio to write them, the conversion of a log scenario into a test case, a suite over a folder with an HTML report against the last release, its list in the Studio with every result to look at and to debug, and a signal catalog, a check without a build and drafts for test cases that an AI writes; see [Test cases](TECHNICAL_DECISIONS.md#test-cases).
 
-Open, in this order: an Excel reader with a profile per format; a MATLAB script that runs the same Excel file in MIL.
+Excel import supports the explicit [steps-v1 profile](TECHNICAL_DECISIONS.md#excel-import).
+The next step is a MATLAB reader and MIL run of the same workbook. SIL results alone do not establish MIL parity.
+
+Windows checks with synthetic fixtures, MSVC 19.44.35228.0 and Python 3.14:
+
+- The ARXML consumer with OFFSET 0.005 and no sidecar offset made 0, 1, 0 and 1 remote calls at
+  0, 5, 10 and 15 ms. The Excel case imports to equivalent JSON and CSV. Native replay passed 12 checks,
+  including two Report.Send calls per activation. Changing the expected betaResult at 5 ms from 272
+  to 273 failed replay.
+- A Studio synthetic failure selected Out_Value at tick 25 (250 ms). Using Studio's debug arguments
+  and the generated launch configuration, the Windows debugger resolved ctrl.c line 10. A temporary
+  VS Code 1.151.1 extension launched cppvsdbg and read the live stack at the same line above
+  sil_replay_dispatch. In a separate offscreen Qt run, clicking Debug here produced a configuration
+  that stopped at the same line under the Windows debugger. The VS Code launcher was wrapped to use
+  a temporary profile. The repeat VS Code sessions were cancelled before locals could be verified.
+  The M7 unaided colleague trial remains open.

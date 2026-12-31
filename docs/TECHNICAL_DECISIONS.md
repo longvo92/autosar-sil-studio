@@ -296,6 +296,33 @@ A signal that is added to the table of the editor inserts its column; the table 
 
 The native program applies the inputs and records every value. Python judges the checks on that record (`sil_testcase.py`), because a check over a span of time does not fit the comparison of one tick. A run that crashes or has no complete record fails. A test case without `expect` is NOT CHECKED. The console lists up to 20 failed checks by time, and unlike a CSV scenario it does not stop at the first one.
 
+### Excel import
+
+`python sil.py PROJECT --import-excel CASE.xlsx --excel-profile steps-v1 --output CASE.json` uses
+openpyxl 3.1.x. Choose a new .json or .csv destination. The CLI imports one workbook at a time.
+Open the resulting case in Studio or pass it to `--scenario`. A successful import establishes that the
+case can be encoded for that project. Only replay judges its checks.
+
+The [synthetic workbook](../examples/composition/report-calls.xlsx) illustrates the entire profile.
+The importer never guesses a layout or selects the active tab.
+
+- Use exactly one visible worksheet named `Test case`. No merged cells, formulas, Excel error values or
+  dates. The worksheet rectangle may contain at most one million cells. Hidden rows and columns are read.
+- Optional metadata goes in columns A and B above the header. Use the CSV labels listed above and supply
+  a value for every label. Blank rows are ignored.
+- Begin the header with `Step` and `Time (ms)`, then optional `Comment` and one column per `set SIGNAL`
+  or `expect SIGNAL`. Use `--describe` to get project names and required responses. The Step number is
+  for display. Times must be strictly increasing whole milliseconds on the project tick grid.
+- Use the CSV cell notation, for example `80 +/- 0.5` or `<= 80, until 490 ms`. Use text for exact large
+  numbers beyond Excel's 15 significant digits. Numeric magnitudes of 10^15 and above are rejected.
+  Blank Set cells hold the previous value. Blank Expect cells add no check at that step.
+- Every named signal column must contain a value somewhere. Required service responses must be set at
+  time zero. This import requires at least one expected value, even though JSON and CSV support unchecked runs.
+
+Each profile in `sil_excel.PROFILES` returns the existing test-case object. The first profile uses
+`sil_casetable.read_case` and the same `write_test_dataset` validation as `--check-test` before opening
+the destination for exclusive creation. Excel is an input format only. No MIL result is implied.
+
 ## Recording and baselines
 
 `--save-baseline DIR` writes `DIR/NAME.silbase` per scenario, NAME being the file name of the scenario without its suffix; `--baseline DIR` compares with that file. A missing or damaged file is an error before the build. Saving never replaces a file, refuses two scenarios of one name and skips a failed run.

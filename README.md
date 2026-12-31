@@ -77,6 +77,16 @@ python sil.py --convert-test plug.json --output plug.csv
 
 Save it in the spreadsheet as "CSV UTF-8", with a point as the decimal separator.
 
+For an Excel workbook, use the [steps-v1 profile](docs/TECHNICAL_DECISIONS.md#excel-import) and
+[synthetic example](examples/composition/report-calls.xlsx). Import checks the case against the project.
+Run the resulting file to get a verdict.
+
+```
+python -m pip install "openpyxl>=3.1,<4"
+python sil.py examples/composition/project.json --import-excel examples/composition/report-calls.xlsx --excel-profile steps-v1 --output calls.json
+python sil.py examples/composition/project.json --scenario calls.json
+```
+
 To make a test case from a log scenario, choose **Settings > Log to test case...** or run:
 
 ```

@@ -42,6 +42,18 @@ class TestArxml(unittest.TestCase):
         with self.assertRaisesRegex(ArxmlError, 'offset_ms'):
             load_manifest(self.path)
 
+    def test_native_replay_uses_arxml_offset_without_sidecar_offset(self):
+        ref = '/Swc/Consumer/Behavior/StepRun</START-ON-EVENT-REF>'
+        self.mutate('components.arxml', ref, ref + '<OFFSET>0.005</OFFSET>')
+        cfg = json.loads(self.path.read_text())
+        del cfg['schedule'][0]['offset_ms']
+        self.path.write_text(json.dumps(cfg))
+        result = self.run_case()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for time, count in ((0, 0), (5, 1), (10, 0), (15, 1)):
+            self.assertIn(f'{time} ms expect.count.cluster__consumer.Remote.Adjust={count} expected {count}',
+                          result.stdout)
+
     def test_fractional_millisecond_offset_is_rejected(self):
         prefix = '/Swc/Source/Behavior/StepRun</START-ON-EVENT-REF>'
         self.mutate('components.arxml', prefix, prefix + '<OFFSET>0.0001</OFFSET>')

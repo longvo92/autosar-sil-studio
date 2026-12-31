@@ -13,6 +13,7 @@ from sil_build import (WINDOWS, atomic_json, build_workspace, generate_workspace
 from sil_codegen import generate_legacy, load_manifest
 from sil_composition import generate_composition
 from sil_contract import check, number
+from sil_excel import PROFILES, import_case
 from sil_project import create_project, list_compositions
 from sil_replay import console, JunitReport, Outcome, exit_code, replay_workspace
 from sil_scenarios import assumption_lines, dataset_name, prepare_replay, scenario_paths
@@ -84,6 +85,10 @@ def run_in_workspace(args, work, report):
             from sil_describe import write_catalog
             console('\n'.join(write_catalog(args.describe.resolve(), Path(state['project']), replay_fields(state),
                                             state.get('model'), state['tick'])))
+            return 0
+        if args.import_excel:
+            console(import_case(args.import_excel, args.excel_profile, args.output, replay_fields(state),
+                                state.get('model'), state['tick']))
             return 0
         if args.check_test:
             from sil_describe import check_test
@@ -258,8 +263,11 @@ def main():
     parser.add_argument('--convert-test', type=Path, metavar='TEST_CASE',
                         help='Write a test case, JSON or CSV, to --output in the form of its ending .json or .csv; both '
                              'hold the same and run alike. Needs no project')
+    parser.add_argument('--import-excel', type=Path, metavar='CASE.xlsx',
+                        help='Check a workbook against the project and write a CSV or JSON test case without a build')
+    parser.add_argument('--excel-profile', choices=tuple(PROFILES), help='Workbook layout for --import-excel')
     parser.add_argument('--output', type=Path, metavar='FILE',
-                        help='The file that --log-to-test or --convert-test writes; an existing file is never replaced')
+                        help='New file for --import-excel, --log-to-test or --convert-test')
     parser.add_argument('--debug', metavar='NAME',
                         help='Prepare a VS Code session that stops where a runnable last writes signal NAME up to '
                              '--debug-ms; also INSTANCE.IRV, a client operation or INSTANCE.RUNNABLE')
@@ -327,7 +335,15 @@ def main():
         from sil_casetable import convert_case
         console('\n'.join(convert_case(args.convert_test.resolve(), args.output.resolve())))
         return
-    if (args.log_to_test is None) != (args.output is None):
+    if args.import_excel or args.excel_profile:
+        allowed = ('project', 'work_dir', 'cflag', 'import_excel', 'excel_profile', 'output')
+        if not all((args.project, args.import_excel, args.excel_profile, args.output)):
+            parser.error('a project, --import-excel, --excel-profile and --output are required together')
+        if any(value != parser.get_default(name) for name, value in vars(args).items() if name not in allowed):
+            parser.error('--import-excel takes --excel-profile, --output, --work-dir and --cflag only')
+        check(args.output.suffix.lower() in ('.json', '.csv'), 'The output needs the ending .json or .csv')
+        check(not args.output.exists(), f'The test case {args.output} exists already and is never replaced')
+    elif (args.log_to_test is None) != (args.output is None):
         parser.error('--log-to-test and --output belong together')
     if args.log_to_test is not None:
         allowed = ('project', 'work_dir', 'cflag', 'log_to_test', 'output')
