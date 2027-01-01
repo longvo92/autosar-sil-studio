@@ -271,8 +271,9 @@ class Workspace:
         """Where the difference of a signal comes from, in words, or None where several components may be the reason."""
         if run is None or column is None:
             return None
-        key = id(run.entries), column.key
-        if self._origin_of[0] != key:
+        entries, key, text = self._origin_of
+        # The entries themselves are kept: the address of a result that is gone may be that of the next one.
+        if entries is not run.entries or key != column.key:
             # Looked up once per signal, not for every tick of the cursor.
             trace = Trace(run, column)
             text = None
@@ -280,8 +281,8 @@ class Workspace:
                 first = trace.origins[0]
                 # Without a comparison of what it was given, a component is only the first one that is seen.
                 text = f'{"starts" if trace.states[first] == STARTS else "first seen"} in {trace.owner(first)}'
-            self._origin_of = key, text
-        return self._origin_of[1]
+            self._origin_of = run.entries, column.key, text
+        return text
 
     def _trim_verdict(self):
         """The strip says where and by how much a result differs; the bar above does not say it a second time. What
@@ -294,6 +295,7 @@ class Workspace:
 
     def visit_difference(self, key, tick):
         """A differing sample in the curves and in the inspector, without changing the zoom more than needed."""
+        self.show_result_screen()
         self.scope.show_preview(key)
         self.select(key)
         self.scope.set_cursor(tick, follow=True)

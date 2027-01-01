@@ -272,6 +272,50 @@ class TestWorkspace(base.WindowCase):
         self.assertTrue(window.case_editor is editor and editor.document.dirty)
         editor.document.mark_saved()
 
+    def test_run_and_next_difference_mean_the_result_that_is_looked_at(self):
+        window = self.failed('behind')
+        window.screen_buttons['test'].click()
+        wait(window.case_editor.loaded)
+        self.assertTrue(window.editing)
+        # The verdict stays in sight beside the test case, and its buttons lead to the result.
+        window.act_next.trigger()
+        self.assertTrue(window.scope.isVisible() and not window.editing)
+        window.show_editor()
+        window.strip.later.click()
+        self.assertTrue(window.scope.isVisible() and not window.editing)
+        # A test case that is open behind the result of another scenario is not what runs.
+        window.act_run.trigger()
+        self.assertTrue(window.engine.running, self.messages)
+        wait(window.run_finished)
+        settle()
+        self.assert_state(window, 'FAIL')
+        self.assertIsNone(window.case_editor)
+
+        # One with changes is closed only if the user lets it.
+        window.new_test_case()
+        editor = window.case_editor
+        wait(editor.loaded)
+        editor.document.set_comment(0, 'not saved')
+        editor.ask_to_save = lambda: 'cancel'
+        window.show_result_screen()
+        window.act_run.trigger()
+        self.assertFalse(window.engine.running)
+        self.assertIs(window.case_editor, editor)
+        editor.document.mark_saved()
+
+    def test_the_start_of_a_difference_is_looked_up_for_every_result(self):
+        window = self.failed('origin')
+        run = window.scope.run_data
+        column = run.by_key['signal:Out_Value']
+        self.assertEqual(window._origin(run, column), 'starts in ctrl')
+        self.assertIs(window._origin_of[0], run.entries)
+        with patch('studio.workspace.Trace') as looked:
+            looked.return_value.origins = []
+            self.assertEqual(window._origin(run, column), 'starts in ctrl')
+            looked.assert_not_called()
+            other = type('Result', (), {'entries': dict(run.entries)})()
+            self.assertIsNone(window._origin(other, column))
+
     def test_a_session_of_an_earlier_version_opens_in_a_view_that_there_is(self):
         from studio.workspace import check_session
 

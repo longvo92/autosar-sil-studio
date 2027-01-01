@@ -136,8 +136,8 @@ class MainWindow(Workspace, QMainWindow):
         # What the button of the verdict bar does.
         self._step = None
         self.help_dialog, self.case_editor = None, None
-        # (what it was looked up for, the component in which the difference starts); see Workspace._origin.
-        self._origin_of = None, None
+        # The entries of a result, the key of a signal and where its difference starts; see Workspace._origin.
+        self._origin_of = None, None, None
         # The signals that differ in the shown result, and the one of them that was shown last.
         self._differences, self._position = [], 0
         # The errors of the last run that gave no result, as (text, what goes to it), and its scenario.
@@ -1886,6 +1886,7 @@ class MainWindow(Workspace, QMainWindow):
 
     def show_run(self, run, context):
         """Show a result; context tells what it was made with."""
+        self.show_result_screen()
         previous = self.inspector.target[1] if self.inspector.column is not None else None
         self.inspector.set_run(None)
         self._keep_view()
@@ -2191,6 +2192,7 @@ class MainWindow(Workspace, QMainWindow):
 
     def _bring(self, key, tick):
         """The signal in the scope and in the inspector, the cursor on the tick and the tick in the middle."""
+        self.show_result_screen()
         self.scope.show_preview(key)
         self.scope.set_cursor(tick)
         self.scope.center_on(tick)
@@ -2599,11 +2601,21 @@ class MainWindow(Workspace, QMainWindow):
         same = editor is not None and editor.path is not None and editor.path.resolve() == Path(path).resolve()
         return same or self._close_editor()
 
+    def _leave_other_editor(self):
+        """Whoever looks at a result means its scenario, not another test case that is still open behind it: that one is
+        closed, if the user lets it."""
+        editor = self.case_editor
+        return editor is None or self.editing or editor.path == self.scenario() or self._close_editor()
+
     def save_edited(self):
         """Before a run or a baseline: they take the test case as it is shown; whether it could be saved."""
+        if not self._leave_other_editor():
+            return False
         if self.case_editor is None:
             return True
         if not self.case_editor.ready_to_run():
+            # Its marked cell has to be seen.
+            self.show_editor()
             return False
         if self.scenario() != self.case_editor.path:
             self.add_scenario(self.case_editor.path)
@@ -2635,7 +2647,11 @@ class MainWindow(Workspace, QMainWindow):
 
     def _run_pressed(self):
         """Run what is in front of the user: the test case that is edited, saved before, or else the selected one."""
+        if not self._leave_other_editor():
+            return
         if self.case_editor is not None:
+            if not self.editing and not self.save_edited():
+                return
             self.case_editor.run_button.click()
         else:
             self.run()

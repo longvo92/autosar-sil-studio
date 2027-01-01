@@ -77,6 +77,7 @@ class TestSuiteWindow(WindowCase):
         self.assertIn('Code changed (1 file)', hint.text())
         self.assertIn('ctrl.c', hint.toolTip())
         hint.click()
+        self.assertTrue(window.engine.running and hint.isHidden())
         wait(window.run_finished)
         settle()
         self.assertTrue(hint.isHidden())
@@ -100,6 +101,14 @@ class TestSuiteWindow(WindowCase):
         self.assertTrue((base / 'sub' / 'two.silbase').is_file())
         self.run_suite(window)
         self.assertEqual(self.verdicts(window), {'one.json': 'FAIL', 'sub/two.json': 'UNCHANGED'})
+        self.assertEqual(sorted(path.name for path in (folder / 'baselines').iterdir()), ['R1', 'R2'])
+
+        # The offer belongs to this folder of tests.
+        write_project(folder, step=4)
+        window.suite.check()
+        self.assertFalse(hint.isHidden())
+        window.act_suite_close.trigger()
+        self.assertTrue(hint.isHidden())
 
     def test_a_baseline_that_was_not_finished_is_not_used(self):
         window, folder = self.regression('unfinished')
@@ -111,7 +120,8 @@ class TestSuiteWindow(WindowCase):
         settle()
         self.assertIn('is not used', ' '.join(self.messages))
         self.messages.clear()
-        self.assertFalse(window.comparing or (folder / 'baselines' / 'R1').exists())
+        self.assertFalse(window.comparing)
+        self.assertEqual(list((folder / 'baselines').iterdir()), [])
         # Cancel asks for nothing else.
         window.ask_text = lambda *_: ''
         window.act_suite_accept.trigger()

@@ -432,6 +432,8 @@ class SuiteController(QObject):
         self.folder, self.tests = None, {}
         # Whether the user closed the folder of tests of this project.
         self.left = False
+        # The folder that the baseline of an accept run becomes.
+        self.accepted_name = None
         # {name: Test} of the scenarios that are not in the folder.
         self.files = {}
         # What the active run has, and the report of the last run if it covers all tests.
@@ -497,6 +499,7 @@ class SuiteController(QObject):
         if shown is not None and shown.attempt:
             self.window.run_context['failed'] = shown.attempt
         self.folder, self.tests, self.report, self.views = None, {}, None, {}
+        self.panel.changed_hint.hide()
         if self.window.scenario() is not None and self.window.scenario() not in self.window.scenario_paths:
             # A test of the folder; without a result on the screen the window goes back to a scenario of the project.
             self.window.fill_scenarios()
@@ -522,6 +525,7 @@ class SuiteController(QObject):
         self.folder, self.tests, self.files, self.report, self.views, self.left = None, {}, {}, None, {}, False
         self.panel.set_tests({}, {})
         self.panel.folder_hint.hide()
+        self.panel.changed_hint.hide()
         self.remove_results()
 
     def set_files(self, paths):
@@ -686,6 +690,7 @@ class SuiteController(QObject):
                        'ended': False, 'watch': None, 'folder': folder, 'report': report,
                        'settings': window.settings_key(), 'picked': False, 'save': save_baseline}
         self.report = None
+        self.panel.changed_hint.hide()
         self.panel.refresh()
         window.start_engine(arguments, {'suite': self.folder})
         return True
@@ -710,28 +715,37 @@ class SuiteController(QObject):
         if folder.exists():
             window.message(f'{folder} exists already, and a baseline is never replaced; choose another name.')
             return False
-        if not writable_folder(folder):
-            window.message(f'Nothing can be written to {folder}.')
+        # It gets its name when it is complete; what a crash leaves behind says what it is.
+        part = free_name(base / f'{name} (unfinished)')
+        if not writable_folder(part):
+            window.message(f'Nothing can be written to {part}.')
             return False
-        if self.run(save_baseline=folder):
+        self.accepted_name = folder
+        if self.run(save_baseline=part):
             return True
-        folder.rmdir()
+        part.rmdir()
         return False
 
     def _accepted(self, folder, stopped):
         """Compare the next runs with the baselines that were just recorded, and name the tests without one."""
         missing = [name for name, test in self.tests.items()
                    if not baseline_file(Path(folder, name).parent, test.path).is_file()]
+        target = self.accepted_name
         if len(missing) == len(self.tests) or stopped:
-            self.window.message(f'The baseline {folder.name} is not used: '
+            self.window.message(f'The baseline {target.name} is not used: '
                                 + ('the run did not end.' if stopped else 'no test gave outputs to record.'))
             # Made for this run alone; what it holds is not the state of all tests.
             shutil.rmtree(folder, ignore_errors=True)
             return
-        self.window.use_baseline(folder)
+        try:
+            folder.rename(target)
+        except OSError as exc:
+            self.window.message(f'The baseline stays in {folder}, because it cannot be renamed: {exc}')
+            target = folder
+        self.window.use_baseline(target)
         if missing:
-            self.window.message(f'{len(missing)} of {len(self.tests)} tests have no baseline in {folder.name}, because '
-                                'their run failed: it would hold the fault.\n\n' + '\n'.join(missing[:10])
+            self.window.message(f'{len(missing)} of {len(self.tests)} tests have no baseline in {target.name}. A failed '
+                                'run gives none, because it would hold the fault.\n\n' + '\n'.join(missing[:10])
                                 + ('\n...' if len(missing) > 10 else ''))
 
     def stop_text(self):
