@@ -862,6 +862,38 @@ class TestLanesAndTrace(WindowCase):
         self.assertTrue(window.scenario_label.isVisible())
         self.assertEqual(window.scenario_label.full, 'good.csv')
 
+    def test_the_last_of_many_lanes_is_seen_whole(self):
+        window = self.window()
+        window.open_project(write_project(self.root / 'many lanes'))
+        self.run_scenario(window, 'good.csv')
+        scope = window.scope
+        bar = scope.scroll.verticalScrollBar()
+
+        def seen(lane):
+            settle()
+            place = lane.plot.sceneBoundingRect()
+            self.assertGreaterEqual(place.top(), bar.value() - 1)
+            self.assertLessEqual(place.bottom(), bar.value() + scope.scroll.viewport().height() + 1)
+
+        window.resize(1000, 640)
+        scope._rebuild([])
+        for column in window.run_data.columns:
+            window._toggle_signal(column.key, True)
+            # What was just checked is in view, and the end of the scroll bar is the end of the lanes.
+            seen(scope.lanes[scope.lane_of(column.key)])
+            bar.setValue(bar.maximum())
+            seen(scope.lanes[-1])
+            bar.setValue(0)
+        self.assertGreater(bar.maximum(), 0, 'Too few lanes to scroll')
+        # Another signal to look at comes after them, and lanes that are gone leave no room behind.
+        scope.remove_column(window.run_data.columns[0].key)
+        window.follow(window.run_data.columns[0].key)
+        seen(scope.lanes[-1])
+        scope._rebuild([list(lane.columns) for lane in scope.lanes[:2]])
+        settle()
+        self.assertEqual(bar.maximum(), 0)
+        seen(scope.lanes[-1])
+
     def test_parts_of_the_window_can_be_hidden_and_stay_hidden(self):
         """The menu of Qt for the bars and docks had every line grayed."""
         window = self.window()

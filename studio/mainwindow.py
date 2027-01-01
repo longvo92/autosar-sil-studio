@@ -2132,6 +2132,7 @@ class MainWindow(Workspace, QMainWindow):
     def _toggle_signal(self, key, checked):
         if checked:
             self.scope.add_column(key)
+            self._reveal(key)
         else:
             self.scope.remove_column(key)
 
