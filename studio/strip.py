@@ -1,4 +1,4 @@
-"""The strip below the verdict: one signal that differs, its values at the cursor and a walk through its differing
+"""The second line of the verdict: one signal that differs, its values at the cursor and a walk through its differing
 ticks. It says where the difference is apart from where the cursor is.
 """
 import numpy as np
@@ -77,7 +77,9 @@ class FailureStrip(QFrame):
         self.setProperty('kind', 'bad')
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.run_data, self.column, self.tick = None, None, 0
-        self.word = QLabel()
+        # Said by the verdict and by the names of the values, so it has no place of its own.
+        self.word = QLabel(self)
+        self.word.hide()
         self.signal = ElidedLabel(mode=Qt.TextElideMode.ElideMiddle)
         self.signal.setFont(theme.code_font(strong=True))
         self.values = ElidedLabel()
@@ -90,9 +92,8 @@ class FailureStrip(QFrame):
             ('left', -1, 'Previous differing sample'), ('right', 1, 'Next differing sample')))
         self.count = QLabel()
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(theme.SPACE, theme.TIGHT, theme.SPACE, theme.TIGHT)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(theme.SPACE)
-        layout.addWidget(self.word)
         layout.addWidget(self.signal, 1)
         layout.addWidget(self.values, 3)
         layout.addWidget(self.location, 2)
@@ -108,8 +109,9 @@ class FailureStrip(QFrame):
         button.clicked.connect(lambda: self.walk(way))
         return button
 
-    def show_column(self, run, column, tick=0, physical=True):
-        """Show a column that differs at a cursor tick; None hides the strip."""
+    def show_column(self, run, column, tick=0, physical=True, origin=None):
+        """Show a column that differs at a cursor tick; None hides the strip. origin says in which
+        component the difference starts, if that is known."""
         self.run_data, self.column, self.tick = run, column, tick
         ticks = marked(run, column) if run is not None and column is not None else ()
         if not len(ticks):
@@ -133,10 +135,11 @@ class FailureStrip(QFrame):
         self._room = [max(room, len(text)) for room, text in zip(self._room, (actual, name, wanted))]
         actual, name, wanted = (text.ljust(room) for room, text in zip(self._room, (actual, name, wanted)))
         self.values.set_text(f'Actual {actual}    {name} {wanted}    \u0394 {delta}')
+        starts = f'{origin}, ' if origin else ''
         if len(here):
-            self.location.set_text(f'{run.time_ms(tick)} ms')
+            self.location.set_text(f'{starts}{run.time_ms(tick)} ms')
         else:
-            self.location.set_text(f'Differs {interval_text(run, ticks)}; cursor at {run.time_ms(tick)} ms')
+            self.location.set_text(f'{starts}differs {interval_text(run, ticks)}; cursor at {run.time_ms(tick)} ms')
         hold_width(self.count, f'{len(ticks)} / {len(ticks)}' if len(ticks) > 9 else f'{MISSING} / {len(ticks)}')
         self.count.setText(f'{int(here[0]) + 1 if len(here) else MISSING} / {len(ticks)}')
         self.show()

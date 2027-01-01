@@ -264,7 +264,7 @@ class TestJobs(WindowCase):
         steps, opened = Steps(), []
         with (patch('studio.mainwindow.find_vscode', return_value=Path('Code.exe')),
               patch('studio.mainwindow.open_vscode', lambda *args: opened.append(args))):
-            steps.click('Debug here', window.inspector.debug_button)
+            steps.click('Debug here', window.scope.changes.debug_button)
             wait(window.run_finished)
             settle()
         session, = json.loads(opened.pop()[1].read_text(encoding='utf-8'))['launch']['configurations']

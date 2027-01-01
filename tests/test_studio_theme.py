@@ -136,7 +136,7 @@ class TestTheme(WindowCase):
 
     def test_no_view_has_the_background_of_the_window_inside_its_panel(self):
         from studio import theme
-        from studio.scope import CONNECTIONS, EXECUTION, OVERVIEW, SCOPE, TRACE
+        from studio.scope import CONNECTIONS, SCOPE, TRACE
 
         window = self.window()
         self.addCleanup(window.set_theme, 'light')
@@ -145,7 +145,7 @@ class TestTheme(WindowCase):
         self.run_scenario(window, 'wrong.csv')
         for name in ('light', 'dark'):
             window.set_theme(name)
-            for view in (OVERVIEW, CONNECTIONS, SCOPE, EXECUTION, TRACE):
+            for view in (CONNECTIONS, SCOPE, TRACE):
                 with self.subTest(theme=name, view=view):
                     window.scope.show_view(view)
                     settle()

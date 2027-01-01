@@ -99,6 +99,11 @@ class Call:
     arguments: tuple
 
 
+def same(first, second):
+    # A NaN that stays a NaN has not changed.
+    return first == second or (first != first and second != second)
+
+
 def column_key(kind, name):
     return f'{kind}:{name}'
 
@@ -392,6 +397,28 @@ class Run:
             before, after = data[:-1], data[1:]
             self._cache[key] = np.flatnonzero((after != before) & ~(np.isnan(after) & np.isnan(before))) + 1
         return self._cache[key]
+
+    def raw_at(self, column, tick):
+        """The raw value of one tick, or None. It reads only this tick, so that looking at every column of a tick does
+        not load every column of the run."""
+        if column.kind == 'logged':
+            return None
+        for name, exists in ((column.count, lambda value: value > 0), (column.status, lambda value: value == 0)):
+            if name and name != column.name and not exists(self._cell(self.by_key[column_key('call', name)], tick)):
+                return None
+        return self._cell(column, tick)
+
+    def _cell(self, column, tick):
+        offset = self._offsets[column.index]
+        width = self.metadata['columns'][column.index]['width']
+        return self._rows[tick, offset:offset + width].copy().view(DTYPES[column.type])[0].item()
+
+    def changed(self, tick):
+        """The recorded columns whose value differs from that of the tick before; to have none is a value of its own."""
+        if tick < 1:
+            return []
+        return [column for column in self.columns
+                if column.kind != 'logged' and not same(self.raw_at(column, tick - 1), self.raw_at(column, tick))]
 
     def extremes(self, column, low, high, physical=True):
         """(smallest, largest) finite value between two times in ms, both included, or None without any."""

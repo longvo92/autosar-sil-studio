@@ -267,8 +267,13 @@ class TestEditor(WindowCase):
         wait(window.run_finished)
         settle()
         self.assert_state(window, 'FAIL')
-        self.assertTrue(editor.isVisible() and window.scope.isVisible())
-        self.assertFalse(window.signal_dock.isVisible() or window.inspector_dock.isVisible())
+        # The result comes to the front, and the test case waits behind it.
+        self.assertTrue(window.scope.isVisible() and window.signal_dock.isVisible())
+        self.assertFalse(editor.isVisible())
+        window.screen_buttons['test'].click()
+        settle()
+        self.assertTrue(editor.isVisible())
+        self.assertFalse(window.scope.isVisible() or window.signal_dock.isVisible())
         # A step shows its time in the drawing, a failed cell where it failed and what was there.
         editor.next_problem()
         self.assertEqual((window.scope.band, window.scope.cursor), ((100, 200), 10))
@@ -302,9 +307,9 @@ class TestEditor(WindowCase):
         window.suite.show(str(other))
         settle()
         self.assertEqual((window.scenario(), window.case_editor, window.scope.band), (other, None, None))
-        self.assertTrue(window.signal_dock.isVisible() and window.inspector_dock.isVisible())
+        self.assertTrue(window.signal_dock.isVisible())
         # The docks slide to their size.
-        wait_until(lambda: window.inspector_dock.width() > 300, 10)
+        wait_until(lambda: window.signal_dock.width() > 250, 10)
 
     def test_closing_the_window_while_editing_keeps_the_layout(self):
         window, editor = self.editor('layout')
@@ -320,7 +325,7 @@ class TestEditor(WindowCase):
         again.open_project(window.project)
         again.run()
         wait(again.run_finished)
-        wait_until(lambda: again.inspector_dock.width() > 300, 10)
+        wait_until(lambda: again.signal_dock.width() > 250, 10)
         # A result that comes while a test case is edited does not squeeze the layout that is stored by now.
         self.assertTrue(again.close())
         third = self.window()
@@ -333,7 +338,7 @@ class TestEditor(WindowCase):
         wait(third.run_finished)
         settle()
         third._close_editor()
-        wait_until(lambda: third.inspector_dock.width() > 300, 10)
+        wait_until(lambda: third.signal_dock.width() > 250, 10)
 
     def test_every_way_to_run_takes_the_test_case_as_it_is_shown(self):
         window, editor = self.editor('ways')

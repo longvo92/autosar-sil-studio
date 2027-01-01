@@ -104,7 +104,8 @@ class VerdictBar(QFrame):
         head.addWidget(self.word)
         head.addWidget(self.scenario)
         head.addStretch(1)
-        texts = QVBoxLayout()
+        # The window adds the line of the signal that differs.
+        texts = self.texts = QVBoxLayout()
         texts.setSpacing(0)
         texts.addLayout(head)
         texts.addWidget(self.sentence)

@@ -1,4 +1,4 @@
-"""The parts that help to repeat an analysis: recorded results, sessions, the signal watch, the difference strip,
+"""The parts that help to repeat an analysis: recorded results, sessions, the two screens, the difference strip,
 layout presets, problems and vector pictures."""
 import json
 from pathlib import Path
@@ -154,7 +154,7 @@ class TestWorkspace(base.WindowCase):
         # Away from them, the place of the difference and that of the cursor are told apart.
         window.scope.set_cursor(5)
         self.assertEqual(strip.count.text(), '\u2014 / 3')
-        self.assertEqual(strip.location.full, 'Differs 250\u2013290 ms, 3 spans; cursor at 50 ms')
+        self.assertEqual(strip.location.full, 'starts in ctrl, differs 250\u2013290 ms, 3 spans; cursor at 50 ms')
         self.assertIn('\u0394 \u2014', strip.values.full)
         strip.later.click()
         self.assertEqual(window.scope.cursor, 25)
@@ -169,43 +169,6 @@ class TestWorkspace(base.WindowCase):
         window.select('signal:Out_Value')
         self.assertIn('Not compared', window.inspector.delta.text())
 
-    def test_watched_signals_show_values_and_stay_with_the_project(self):
-        from PySide6.QtCore import QMimeData, Qt
-        from PySide6.QtTest import QTest
-        from studio.scope import KEYS_MIME
-        from studio.watch import ACTUAL, BASELINE, EXPECTED
-
-        window = self.failed('watch')
-        watch = window.watch_list
-        window.inspector.watch_button.click()
-        self.assertEqual(watch.pins, ['signal:Out_Value'])
-        data = QMimeData()
-        data.setData(KEYS_MIME, json.dumps(['signal:In_Value', 'signal:Gone', 'signal:Out_Value']).encode())
-        watch.drop(data)
-        self.assertEqual(watch.pins, ['signal:Out_Value', 'signal:In_Value', 'signal:Gone'])
-
-        def row(index):
-            return [watch.table.item(index, column).text() for column in (0, ACTUAL, EXPECTED)]
-
-        self.assertEqual(row(0), ['Out_Value', '2.6', '99.9'])
-        self.assertEqual(row(1)[2], '\u2014')
-        self.assertEqual(row(2), ['Gone', '\u2014', '\u2014'])
-        self.assertTrue(watch.table.isColumnHidden(BASELINE))
-        watch.table.selectRow(2)
-        QTest.keyClick(watch.table, Qt.Key.Key_Delete)
-        self.assertEqual(watch.pins, ['signal:Out_Value', 'signal:In_Value'])
-        watch.collapse_button.click()
-        self.assertFalse(watch.table.isVisible())
-        project = window.project
-        window.close()
-
-        other = self.window()
-        other.open_project(project)
-        self.assertEqual((other.watch_list.pins, other.watch_list.collapsed),
-                         (['signal:Out_Value', 'signal:In_Value'], True))
-        other.open_project(write_project(self.root / 'watch too'))
-        self.assertEqual((other.watch_list.pins, other.watch_list.collapsed), ([], False))
-
     def test_the_menu_of_a_signal_reaches_the_views(self):
         from PySide6.QtWidgets import QApplication, QMenu
 
@@ -219,7 +182,7 @@ class TestWorkspace(base.WindowCase):
         menu = window.signal_menu('signal:Out_Value')
         self.addCleanup(menu.deleteLater)
         self.assertEqual([item.text() for item in menu.actions() if not item.isSeparator()],
-                         ['Remove from Scope', 'Add to Watch', 'Show in System', 'Trace source', 'Show consumers',
+                         ['Remove from Scope', 'Show in System', 'Trace source', 'Show consumers',
                           'Copy name', 'Copy value', 'Copy path'])
         action('signal:Out_Value', 'Copy value').trigger()
         self.assertEqual(QApplication.clipboard().text(), '2.6')
@@ -228,32 +191,165 @@ class TestWorkspace(base.WindowCase):
         action('signal:Out_Value', 'Trace source').trigger()
         self.assertEqual(window.scope.shown_view, 'trace')
         action('signal:In_Value', 'Trace source').trigger()
-        self.assertEqual(window.scope.shown_view, 'execution')
+        self.assertEqual((window.scope.shown_view, window.inspector.column.key), ('connections', 'signal:In_Value'))
         consumers = next(item for item in menu.findChildren(QMenu) if item.title() == 'Show consumers')
         consumers.actions()[0].trigger()
         self.assertEqual(window.inspector.target, ('component', 'sink'))
         action('signal:Out_Value', 'Remove from Scope').trigger()
         self.assertIsNone(window.scope.lane_of('signal:Out_Value'))
 
-    def test_presets_choose_the_view_and_the_execution_follows_the_cursor(self):
-        window = self.failed('presets')
-        box = window.preset_box
-        for name, view in (('Analysis', 'scope'), ('Debug', 'execution'), ('Default', 'connections')):
-            window.apply_preset(name)
-            self.assertEqual((window.scope.shown_view, box.currentText()), (view, name))
-        window.apply_preset('Debug')
-        execution = window.scope.execution
-        self.assertEqual(execution.model.rowCount(), window.run_data.ticks)
-        self.assertEqual(execution.model.index(25, 2).data(), 'ctrl.Step, sink.Run')
-        self.assertEqual(execution.table.currentIndex().row(), window.scope.cursor)
-        execution.table.selectRow(7)
-        self.assertEqual(window.scope.cursor, 7)
-        self.assertEqual(window.inspector_dock.isVisible(), True)
-        called = []
-        with patch.object(window, 'new_test_case', lambda: called.append(True)):
-            window.apply_preset('Test')
-        self.assertEqual(called, [True])
+    def lines(self, window):
+        model = window.scope.changes.model
+        return [tuple(model.index(row, section).data() for section in range(model.columnCount()))
+                for row in range(model.rowCount())]
+
+    def test_a_line_of_the_changes_is_followed_and_filtered(self):
+        window = self.failed('lines')
+        changes = window.scope.changes
+        window.scope.set_cursor(25)
+        row = [line[0] for line in self.lines(window)].index('Out_Twice')
+        changes.table.selectRow(row)
+        self.assertEqual(window.inspector.column.key, 'signal:Out_Twice')
+        self.assertIs(changes.debug_button.defaultAction(), window.act_debug)
+        changes.search.setText('twice')
+        self.assertEqual([line[0] for line in self.lines(window)], ['Out_Twice'])
+
+    def test_values_inside_a_component_are_left_to_the_debugger(self):
+        window = self.failed('inside')
+        changes, run = window.scope.changes, window.scope.run_data
+        window.scope.set_cursor(7)
+        whole, inside = len(changes.changed), sum(column.kind == 'irv' for column in changes.changed)
+        self.assertGreater(inside, 0)
+        twice = next(column for column in changes.changed if column.name == 'Out_Twice')
+        with patch.object(twice, 'kind', 'irv'):
+            changes.show_tick(run, 7, True, None)
+            self.assertNotIn(twice, changes.model.columns)
+            self.assertIn(f'{whole - inside - 1} changed (+{inside + 1} internal)', changes.title.text())
+            # A wrong one is never hidden.
+            with patch.object(changes.model, 'tone', lambda *_: 'bad'):
+                changes._fill()
+                self.assertIn(twice, changes.model.columns)
+            changes.internal.setChecked(True)
+            self.assertEqual(len(self.lines(window)), whole)
+
+    def test_the_result_and_the_test_case_are_two_screens(self):
+        window = self.failed('screens')
+        buttons = window.screen_buttons
+        self.assertEqual((buttons['result'].isChecked(), 'Write a test case' in buttons['test'].toolTip()), (True, True))
+        folder = window.project.parent / 'tests'
+        folder.mkdir()
+        case = folder / 'case.json'
+        case.write_text(json.dumps({'steps': [
+            {'time_ms': 0, 'set': {'In_Value': 0}}, {'time_ms': 100, 'set': {'In_Value': 1}},
+            {'time_ms': 200, 'expect': {'Out_Value': 999}}, {'time_ms': 400}]}), encoding='utf-8')
+        self.assertTrue(window.suite.open(folder))
+        window.suite.show('case.json')
+        self.assertIn('Edit the steps', buttons['test'].toolTip())
+        buttons['test'].click()
+        editor = window.case_editor
+        wait(editor.loaded)
+        self.assertTrue(editor.isVisible() and buttons['test'].isChecked())
+        self.assertFalse(window.center.isVisible() or window.signal_dock.isVisible())
+        # A run is looked at on the other screen; the test case waits as it is, and opens at the step of the cursor.
+        window.act_run.trigger()
+        wait(window.run_finished)
+        settle()
         self.assert_state(window, 'FAIL')
+        self.assertTrue(window.scope.isVisible() and window.signal_dock.isVisible() and buttons['result'].isChecked())
+        self.assertFalse(editor.isVisible())
+        self.assertEqual(window.scope.cursor, 20)
+        buttons['test'].click()
+        settle()
+        self.assertIs(window.case_editor, editor)
+        self.assertTrue(editor.isVisible())
+        self.assertEqual(editor.view.currentIndex().row(), 2)
+        # Looking at the result loses nothing that is not saved yet.
+        editor.document.set_comment(1, 'not saved')
+        self.assertTrue(editor.document.dirty)
+        buttons['result'].click()
+        settle()
+        self.assertTrue(window.scope.isVisible())
+        self.assertTrue(window.case_editor is editor and editor.document.dirty)
+        editor.document.mark_saved()
+
+    def test_run_and_next_difference_mean_the_result_that_is_looked_at(self):
+        window = self.failed('behind')
+        window.screen_buttons['test'].click()
+        wait(window.case_editor.loaded)
+        self.assertTrue(window.editing)
+        # The verdict stays in sight beside the test case, and its buttons lead to the result.
+        window.act_next.trigger()
+        self.assertTrue(window.scope.isVisible() and not window.editing)
+        window.show_editor()
+        window.strip.later.click()
+        self.assertTrue(window.scope.isVisible() and not window.editing)
+        # A test case that is open behind the result of another scenario is not what runs.
+        window.act_run.trigger()
+        self.assertTrue(window.engine.running, self.messages)
+        wait(window.run_finished)
+        settle()
+        self.assert_state(window, 'FAIL')
+        self.assertIsNone(window.case_editor)
+
+        # One with changes is closed only if the user lets it.
+        window.new_test_case()
+        editor = window.case_editor
+        wait(editor.loaded)
+        editor.document.set_comment(0, 'not saved')
+        editor.ask_to_save = lambda: 'cancel'
+        window.show_result_screen()
+        window.act_run.trigger()
+        self.assertFalse(window.engine.running)
+        self.assertIs(window.case_editor, editor)
+        editor.document.mark_saved()
+
+    def test_the_start_of_a_difference_is_looked_up_for_every_result(self):
+        window = self.failed('origin')
+        run = window.scope.run_data
+        column = run.by_key['signal:Out_Value']
+        self.assertEqual(window._origin(run, column), 'starts in ctrl')
+        self.assertIs(window._origin_of[0], run.entries)
+        with patch('studio.workspace.Trace') as looked:
+            looked.return_value.origins = []
+            self.assertEqual(window._origin(run, column), 'starts in ctrl')
+            looked.assert_not_called()
+            other = type('Result', (), {'entries': dict(run.entries)})()
+            self.assertIsNone(window._origin(other, column))
+
+    def test_a_session_of_an_earlier_version_opens_in_a_view_that_there_is(self):
+        from studio.workspace import check_session
+
+        window = self.failed('earlier')
+        for view in ('overview', 'execution'):
+            state = {**window._session_state(), 'view': view, 'watch': ['signal:Out_Value'], 'watch_collapsed': True}
+            check_session(state)
+            window._apply_session(state, None, None, None, window.saveState())
+        self.assertIn(window.scope.shown_view, ('scope', 'connections'))
+
+    def test_changes_list_only_what_differs_from_the_tick_before(self):
+        window = self.failed('changes')
+        changes = window.scope.changes
+        window.scope.set_cursor(7)
+        lines = self.lines(window)
+        # The cause stands above what follows from it; Out_High stays the same and is not listed.
+        self.assertEqual([line[0] for line in lines if not line[0].startswith('Count')],
+                         ['In_Value', 'Out_Value', 'Out_Twice'])
+        self.assertEqual(lines[0], ('In_Value', 'external input', '0.6', '0.7'))
+        self.assertEqual(next(line for line in lines if line[0] == 'Out_Value'), ('Out_Value', 'ctrl', '0.7', '0.8'))
+        self.assertIn('60 \u2192 70 ms', changes.title.text())
+        self.assertEqual(changes.ran.full, 'Ran: ctrl.Step, sink.Run')
+        for tick in range(window.run_data.ticks):
+            self.assertEqual({column.key for column in window.run_data.changed(tick)},
+                             {column.key for column in window.run_data.columns
+                              if tick in window.run_data.change_ticks(column)})
+
+        window.scope.set_physical(False)
+        self.assertEqual(self.lines(window)[0][2:], ('6', '7'))
+        changes.step.emit(-1)
+        self.assertEqual((window.scope.cursor, self.lines(window)[0][2:]), (6, ('5', '6')))
+        window.scope.set_cursor(0)
+        self.assertEqual(self.lines(window), [])
+        self.assertIn('no tick before', changes.empty.text())
 
     def test_problems_keep_errors_apart_from_failures(self):
         window = self.failed('problems')
@@ -305,23 +401,21 @@ class TestWorkspace(base.WindowCase):
         self.addCleanup(window.set_theme, 'light')
         self.assertFalse(window.act_restore_session.isEnabled())
         window.set_theme('dark')
-        window.apply_preset('Analysis')
-        window.add_to_watch('signal:In_Value')
+        window.scope.show_view('scope')
         window.scope.set_cursor(27)
         window.scope.set_second(10)
         self.assertTrue(window.save_session())
         self.assertTrue(window.act_restore_session.isEnabled())
 
         window.set_theme('light')
-        window.apply_preset('Default')
-        window.watch_list.set_pins([])
+        window.scope.show_view('connections')
         self.run_scenario(window, 'good.csv')
         self.assertTrue(window.restore_session(), self.messages)
         settle()
         self.assert_state(window, 'FAIL')
         self.assertEqual((window.theme_choice(), window.scope.shown_view, window.scope.cursor, window.scope.second),
                          ('dark', 'scope', 27, 10))
-        self.assertEqual((window.scenario().name, window.watch_list.pins), ('wrong.csv', ['signal:In_Value']))
+        self.assertEqual(window.scenario().name, 'wrong.csv')
         self.assertIn('Recorded ', window.verdict.sentence.full)
 
         saved, = window._session_folder().glob('session-*.silrun')
@@ -336,7 +430,7 @@ class TestWorkspace(base.WindowCase):
         for view, name in (('connections', 'system'), ('scope', 'scope')):
             path = window.project.parent / f'{name}.svg'
             window.ask_save = lambda *_: str(path)
-            window.scope.show_view('connections')
+            window.scope.show_view(view)
             self.assertTrue(window.export_svg(view), self.messages)
             self.assertIn('<svg', path.read_text(encoding='utf-8'))
         window.scope.show_view('scope')
@@ -374,7 +468,8 @@ class TestWorkspace(base.WindowCase):
             self.assertIs(window.focusWidget(), inside, name)
             window.close_details()
             self.assertTrue(window.bottom_dock.isHidden(), name)
-            self.assertIs(window.focusWidget(), window.status.buttons[name], name)
+            # The button that opened it, or the result where the menu did.
+            self.assertIs(window.focusWidget(), window.status.buttons.get(name, window.scope), name)
 
     def test_the_inspector_names_no_check_that_the_result_does_not_name(self):
         window = self.failed('limits')
@@ -502,13 +597,6 @@ class TestWorkspace(base.WindowCase):
         self.assertEqual(window.problems.lines(window.problems.TITLES[1]), [])
         self.assertIn('plot-only', window.problems.hint.text())
         self.assertEqual(window.history.list.topLevelItem(0).text(2), 'PLOT ONLY')
-        window.scope.show_view('overview')
-        settle()
-        overview = window.scope.overview
-        self.assertEqual((overview.verdict.text(), overview.heading.text()),
-                         ('PLOT ONLY', 'Comparison hidden: plot-only display mode'))
-        self.assertFalse(overview.differences.isVisible())
-
         window.act_plot_only.trigger()
         settle()
         self.assert_state(window, 'FAIL')
@@ -596,7 +684,7 @@ class TestWorkspace(base.WindowCase):
         self.assertEqual((playback.playing, playback.play_button.text()), (True, 'Pause'))
         playback._advance()
         self.assertEqual(window.scope.cursor, 6)
-        window.scope.show_view('execution')
+        window.scope.show_view('connections')
         self.assertEqual((playback.playing, playback.play_button.text()), (False, 'Play'))
 
         # At the end it starts again, and stops there.
@@ -609,8 +697,6 @@ class TestWorkspace(base.WindowCase):
             playback._advance()
         self.assertEqual((playback.playing, window.scope.cursor), (False, last))
 
-        window.scope.show_view('overview')
-        self.assertFalse(playback.isVisible())
         window.scope.show_view('scope')
         playback.slider.setValue(0)
         playback.toggle()

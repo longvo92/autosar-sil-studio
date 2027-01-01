@@ -18,7 +18,7 @@ from sil_suite import GOOD, ORDER, RESULTS_FILE, find_tests
 from studio import theme
 from studio.icons import icon, set_icon
 from studio.model import CHANGE, Run, column_key
-from studio.session import (InputWatch, baseline_file, legacy, project_folder, replace_file, suite_arguments)
+from studio.session import (InputWatch, baseline_file, default_baseline_folder, default_test_folder, free_name, legacy, project_folder, replace_file, suite_arguments, writable_folder)
 from studio.verdict import COMPARED, PLOT_ONLY, STYLES, ElidedLabel
 
 
@@ -188,16 +188,24 @@ class SuitePanel(QWidget):
         self.folder_hint.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.folder_hint.setIconSize(QSize(16, 16))
         self.folder_hint.hide()
+        # After the code or the project changed: the regression run is one click away.
+        self.changed_hint = set_icon(QToolButton(), 'outdated')
+        self.changed_hint.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.changed_hint.setIconSize(QSize(16, 16))
+        self.changed_hint.hide()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, theme.GAP)
         layout.addLayout(buttons)
         layout.addWidget(self.folder_hint)
+        layout.addWidget(self.changed_hint)
         layout.addWidget(self.title)
         layout.addLayout(find)
         layout.addWidget(self.tree, 1)
         layout.addWidget(self.notice)
         layout.addWidget(self.summary)
         self.items, self.folders, self.tests, self.files = {}, {}, {}, {}
+        # Whether the tests lie in the folder beside the project, whose path tells nothing new.
+        self.usual_folder = False
         # Plot only, a display mode: no line says how a comparison ended.
         self.plot_only = False
         # The line above the scenarios that are not in the folder of tests.
@@ -292,7 +300,7 @@ class SuitePanel(QWidget):
         self.tree.blockSignals(False)
         for button in self.buttons.values():
             button.setVisible(bool(tests))
-        self.title.setVisible(bool(tests))
+        self.title.setVisible(bool(tests) and not self.usual_folder)
         for widget in (self.search, self.only_bad):
             widget.setVisible(bool(tests) or len(files) > FEW_TESTS)
         if name in self.items:
@@ -422,6 +430,10 @@ class SuiteController(QObject):
         super().__init__(window)
         self.window = window
         self.folder, self.tests = None, {}
+        # Whether the user closed the folder of tests of this project.
+        self.left = False
+        # The folder that the baseline of an accept run becomes.
+        self.accepted_name = None
         # {name: Test} of the scenarios that are not in the folder.
         self.files = {}
         # What the active run has, and the report of the last run if it covers all tests.
@@ -431,10 +443,12 @@ class SuiteController(QObject):
         self.panel = SuitePanel({'all': window.act_suite_run, 'bad': window.act_suite_bad}, (
             ('new', 'Add', 'New test cases and scenarios, or those of a folder',
              (window.act_test, window.act_log, window.act_browse, None, window.act_suite_open)),
-            ('more', '', 'The folder of tests', (window.act_suite_open, window.act_suite_next, window.act_suite_report,
+            ('more', '', 'The folder of tests', (window.act_suite_open, window.act_suite_next, window.act_suite_accept,
+                                                 window.act_suite_report,
                                                  None, window.act_suite_close))))
         self.panel.picked.connect(self.show)
         self.panel.folder_hint.clicked.connect(lambda: window.act_suite_open.trigger())
+        self.panel.changed_hint.clicked.connect(lambda: window.act_suite_run.trigger())
         self.panel.menu_wanted.connect(self._menu)
         self.timer = QTimer(self)
         self.timer.setInterval(5000)
@@ -459,8 +473,9 @@ class SuiteController(QObject):
             return False
         if not self.close():
             return False
-        self.folder, self.tests = folder, tests
+        self.folder, self.tests, self.left = folder, tests, False
         self.panel.title.set_text(str(folder))
+        self.panel.usual_folder = folder == default_test_folder(self.window.project).resolve()
         self.set_files(self.window.scenario_paths)
         self.window.clear_unrun_result()
         self.window.show_lists()
@@ -484,6 +499,7 @@ class SuiteController(QObject):
         if shown is not None and shown.attempt:
             self.window.run_context['failed'] = shown.attempt
         self.folder, self.tests, self.report, self.views = None, {}, None, {}
+        self.panel.changed_hint.hide()
         if self.window.scenario() is not None and self.window.scenario() not in self.window.scenario_paths:
             # A test of the folder; without a result on the screen the window goes back to a scenario of the project.
             self.window.fill_scenarios()
@@ -498,11 +514,18 @@ class SuiteController(QObject):
         self.remove_results()
         return True
 
+    def leave(self):
+        """Close the folder because the user wants it; it is then not opened with the project again."""
+        if self.close():
+            self.left = True
+            self.window.save_state()
+
     def forget(self):
         """Drop everything that belongs to the open project."""
-        self.folder, self.tests, self.files, self.report, self.views = None, {}, {}, None, {}
+        self.folder, self.tests, self.files, self.report, self.views, self.left = None, {}, {}, None, {}, False
         self.panel.set_tests({}, {})
         self.panel.folder_hint.hide()
+        self.panel.changed_hint.hide()
         self.remove_results()
 
     def set_files(self, paths):
@@ -570,6 +593,18 @@ class SuiteController(QObject):
         if changed:
             self.panel.refresh()
             self.window.enable()
+        self._show_changed_code()
+
+    def _show_changed_code(self):
+        """Offer the run of all tests when files that all of them share have changed, as a new code generation does."""
+        shared = {id(test.watches[0]): test.watches[0] for test in self.tests.values() if len(test.watches) == 2}
+        names = list(dict.fromkeys(path.name for watch in shared.values() for path in watch.changed()))
+        button = self.panel.changed_hint
+        button.setVisible(bool(names) and self.active is None)
+        if names:
+            button.setText(f'Code changed ({len(names)} file{"s" * (len(names) != 1)}): run all tests')
+            button.setToolTip('Changed since the last run:\n' + '\n'.join(names[:20])
+                              + ('\n...' if len(names) > 20 else '') + '\n\nRun all tests again (Ctrl+F5)')
 
     def test_of(self, path):
         return next((test for test in self.tests.values() if test.path == path), None) if path else None
@@ -617,8 +652,9 @@ class SuiteController(QObject):
             if folder not in used:
                 shutil.rmtree(folder, ignore_errors=True)
 
-    def run(self, names=None):
-        """Run these tests, or all of them for None; return whether the run started."""
+    def run(self, names=None, save_baseline=None):
+        """Run these tests, or all of them for None; return whether the run started. save_baseline is a new folder that
+        takes the outputs of all of them as their baselines."""
         window = self.window
         if window.engine.running or self.folder is None or legacy(window.data) or not window._close_editor():
             return False
@@ -629,7 +665,7 @@ class SuiteController(QObject):
         if not chosen:
             window.message(f'{self.folder} has no test case and no scenario.')
             return False
-        baseline = window.baseline_folder if window.comparing else None
+        baseline = window.baseline_folder if window.comparing and not save_baseline else None
         if baseline and not any(baseline_file(Path(baseline, test.name).parent, test.path).is_file()
                                 for test in self.tests.values()):
             if not window.confirm(f'{baseline} holds no baseline of any test of this folder.',
@@ -645,17 +681,72 @@ class SuiteController(QObject):
             return False
         report = folder / 'report.html' if names is None else None
         arguments = suite_arguments(window.project, self.folder, folder / 'r', window.run_settings,
-                                    {test.kind for test in chosen}, baseline=baseline, only=names, report=report)
+                                    {test.kind for test in chosen}, baseline=baseline,
+                                    save_baseline=save_baseline, only=names, report=report)
         for test in chosen:
             test.clear()
             self.panel.update_test(test)
         self.active = {'reader': ResultReader(folder / 'r'), 'chosen': [test.name for test in chosen], 'done': 0,
                        'ended': False, 'watch': None, 'folder': folder, 'report': report,
-                       'settings': window.settings_key(), 'picked': False}
+                       'settings': window.settings_key(), 'picked': False, 'save': save_baseline}
         self.report = None
+        self.panel.changed_hint.hide()
         self.panel.refresh()
         window.start_engine(arguments, {'suite': self.folder})
         return True
+
+    def accept(self):
+        """Record the outputs of every test as the baseline that the next code is compared with."""
+        window = self.window
+        if window.engine.running or self.folder is None or not window.save_edited():
+            return False
+        base = default_baseline_folder(window.project)
+        start = free_name(base / time.strftime('%Y-%m-%d')).name
+        changed = sum(test.verdict == 'CHANGED' for test in self.tests.values())
+        what = f'{changed} test{"s" * (changed != 1)} changed since the last baseline. ' if changed else ''
+        name = window.ask_text('Accept as baseline', f'{what}The outputs of all tests become the reference for the next '
+                               'code.\nName of this state, such as that of the release:', start)
+        if not name:
+            return False
+        folder = base / name
+        if Path(name).name != name or name in ('.', '..'):
+            window.message(f'{name} cannot be the name of a folder.')
+            return False
+        if folder.exists():
+            window.message(f'{folder} exists already, and a baseline is never replaced; choose another name.')
+            return False
+        # It gets its name when it is complete; what a crash leaves behind says what it is.
+        part = free_name(base / f'{name} (unfinished)')
+        if not writable_folder(part):
+            window.message(f'Nothing can be written to {part}.')
+            return False
+        self.accepted_name = folder
+        if self.run(save_baseline=part):
+            return True
+        part.rmdir()
+        return False
+
+    def _accepted(self, folder, stopped):
+        """Compare the next runs with the baselines that were just recorded, and name the tests without one."""
+        missing = [name for name, test in self.tests.items()
+                   if not baseline_file(Path(folder, name).parent, test.path).is_file()]
+        target = self.accepted_name
+        if len(missing) == len(self.tests) or stopped:
+            self.window.message(f'The baseline {target.name} is not used: '
+                                + ('the run did not end.' if stopped else 'no test gave outputs to record.'))
+            # Made for this run alone; what it holds is not the state of all tests.
+            shutil.rmtree(folder, ignore_errors=True)
+            return
+        try:
+            folder.rename(target)
+        except OSError as exc:
+            self.window.message(f'The baseline stays in {folder}, because it cannot be renamed: {exc}')
+            target = folder
+        self.window.use_baseline(target)
+        if missing:
+            self.window.message(f'{len(missing)} of {len(self.tests)} tests have no baseline in {target.name}. A failed '
+                                'run gives none, because it would hold the fault.\n\n' + '\n'.join(missing[:10])
+                                + ('\n...' if len(missing) > 10 else ''))
 
     def stop_text(self):
         """How far the active run is."""
@@ -688,6 +779,8 @@ class SuiteController(QObject):
         if active['ended'] and active['report'] and active['report'].is_file():
             self.report = active['report']
         self.remove_results()
+        if active['save']:
+            self._accepted(active['save'], stopped or not active['ended'])
         self.check()
         chosen = [self.tests[name] for name in active['chosen'] if name in self.tests]
         ran = [test for test in chosen if test.result]

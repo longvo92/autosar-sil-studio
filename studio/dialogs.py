@@ -1320,7 +1320,7 @@ the lines marked as a proposal, then <b>Use this order</b>.</p>
 <b>Edit log scenario...</b> replaces a wrong DBC or definitions file in it. <b>Check inputs</b> in either shows
 where every input gets its values, before anything is built. <b>Log to test case...</b> writes the inputs of a log
 as a test case, where you change them and add what is expected. <b>New test case...</b> and <b>Edit test case...</b>
-open a table above the result, with one row per step; the scope shades the time of the current step. Under
+open a table with one row per step. Under
 Set an input keeps its value until a later step changes it (grey), under Expect stands what an output must be, such as
 80 \u00b1 0.5, &lt;= 80, until 490 ms, or 0, within 20 ms. The field above the table takes a part of a name and gives the signal a column, <b>Signals...</b> chooses
 all columns, <b>Save and run</b> (F5)
@@ -1342,44 +1342,41 @@ form can be run, edited, checked and be part of a test folder.</p>
 <p>An <i>assumption</i> is something the run filled in because the scenario did not set it, such as an input held at
 its initial value or a default answer of a service. The verdict holds only with these. A result on the PC says nothing
 about timing, the target compiler or the hardware.</p>
-<h2>4. Find a fault</h2>
-<p>After FAIL or CHANGED the first difference is selected; <b>Next difference</b> walks through the others. The
-inspector on the right shows who writes the signal, and what that component reads, at the end of the tick and of the
-tick before. Elements that are connected but that its code never reads are left out and only counted.
-A dot marks a value that changed in this tick. Where the component ran before its inputs were written, a note below the
-list says which value it used; it also says so where the order does not tell.
-Click a wrong input to follow it; <b>Back</b> returns. If the values the component used are right and its output is
-wrong, look for the fault in that component.</p>
-<p><b>Fault trace</b> shows this way at once: the components from the start of the difference to those that took it
-over, on one time axis. <i>Starts here</i> means that everything other components gave it was compared and matches up to
-there; <i>First seen here</i> means that something was not compared, which the line above names.</p>
-<p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the value
-is written. A <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.</p>
-<h2>The workbench</h2>
-<p><b>Overview</b> says what was run, what it was compared with, whether its files changed since and which signals
-differ. <b>System</b> (the wheel moves it up and down, with Shift to the sides, with Ctrl it zooms, and <b>Fit</b> takes it back) draws the
-component that writes the selected signal with what feeds it and who reads it, above the
-curves; the border of a component and &Delta; show a difference at the cursor. A click follows a signal or a component, a
-double click opens the curve at the same time. <b>Scope</b> gives the curves the whole place. The divider between the
-two can be dragged; <b>Reset layout</b>, under <b>View</b> in <b>Settings</b>, puts every part back. <b>Execution</b>
-puts the runnables and recorded samples of every tick below the system; a click on a row moves the cursor there.</p>
-<p>The box beside Run chooses a layout: Default (<b>System</b>), Analysis (<b>Scope</b>), Debug (<b>Execution</b>) and
-Test, which opens the test case of the scenario above the recorded result. A draft never changes that verdict.</p>
-<p>Below the verdict a strip names one signal that differs, with its value, what was wanted and &Delta; at the cursor.
-Its arrows step through the differing samples; a dash means that the cursor is not on one.</p>
-<p><b>Signal watch</b> below the inspector lists chosen signals: drag them there, use <b>+ Watch</b> or the menu of a
-signal. <b>Detach</b> moves it into a window of its own, <b>Collapse</b> keeps its title, Delete removes a row. A right
-click on a signal in the list, the diagram or the watch adds it to the scope or the watch, shows it in the system,
-traces its source, shows its consumers or copies its name, value or path. <b>Trace source</b> in the inspector does the
-same as that entry.</p>
+<h2>4. Find the component with the fault</h2>
+<p>After FAIL or CHANGED the first difference is selected, and the verdict says what the value is, what was wanted and in
+which component the difference starts. <i>Starts in</i> means that everything other components gave it was compared and
+matches up to there; <i>first seen in</i> means that something was not compared. The arrows beside it step through the
+differing samples; <b>Next difference</b> goes to the next signal.</p>
+<p>Above stand the <b>Curves</b> or the <b>System</b>, which draws the component that writes the selected signal with what
+feeds it and who reads it. A click there follows a signal or a component, a double click opens the curve; the wheel moves
+it up and down, with Shift to the sides, with Ctrl it zooms. After a difference <b>Fault path</b> shows the components from
+its start to those that took it over, on one time axis.</p>
+<p>Below always stands what changed from the tick before to this one, in the order in which the components ran, so a cause
+stands above what follows from it. Values that stay inside a component are only counted, unless they are wrong;
+<b>Internal</b> lists them. Left and Right step through the ticks, a click follows a signal.</p>
+<p><b>Debug here</b> opens VS Code (with the C/C++ extension); press F5 there, and the program stops where the selected
+value is written. What happens inside the component is found there.</p>
+<p>A right click on a signal adds it to the curves, shows it in the system, traces its source, shows its consumers or
+copies its name, value or path. The inspector, under <b>View</b> in <b>Settings</b>, lists what a component was given and
+its calls in the tick; there, a <b>Debug</b> button under <b>Runnables and calls of this tick</b> stops in that runnable.
+<b>Reset layout</b> puts every part back.</p>
+<h2>5. Check every new code generation</h2>
+<p>The test cases of a project lie in the folder <i>tests</i> beside it, which opens with the project and takes new ones;
+<b>Choose test folder...</b> takes another one. <b>Run all</b> runs every test, and <b>Accept as baseline...</b> records
+all outputs as the reference.</p>
+<p>After the next code generation the list offers to run all tests again. Every test then says whether its expected values
+still hold and whether an output changed since the accepted state: look at FAIL and CHANGED, and accept again when the
+changes are wanted. An accepted state is never written over. <b>Save report...</b> writes the result for others.</p>
+<p><b>Result</b> and <b>Test case</b> beside the search are the two screens. A run brings the result to the front; going
+back opens the test case at the step of the cursor, and nothing that is not saved is lost.</p>
 <h2>Sessions, history and problems</h2>
-<p><b>Run history</b> at the lower edge lists the recorded results of single runs; a run of a whole test folder keeps its
+<p><b>Run history</b> under <b>Settings</b> lists the recorded results of single runs; a run of a whole test folder keeps its
 results in the list of tests and its report. Opening a recorded one runs nothing and says when it was recorded.
-<b>Save session</b> keeps the layout, theme, cursors, scenario, selection, watch, comparison, lanes and the shown result;
+<b>Save session</b> keeps the layout, theme, cursors, scenario, selection, comparison, lanes and the shown result;
 <b>Restore session</b> brings them back if the recorded result is unchanged. A result whose files changed since is marked
 OUTDATED. <b>Problems</b> lists errors of the build and the simulation apart from test failures, and <b>Build log</b> what was printed before the replay. <b>Run configuration...</b> shows what the next run
 uses. <b>Export Scope as SVG...</b> and <b>Export System as SVG...</b> write vector pictures.</p>
-<h2>5. Compare a new release</h2>
+<h2>Compare a single scenario</h2>
 <p><b>Save as baseline</b> records the outputs. After a change of the code, choose it under <b>Compare with</b>.</p>
 <p><b>Plot only (display mode)</b> in that menu shows the curves without any comparison: PASS, FAIL, expected values and
 differences are hidden and the verdict reads PLOT ONLY. It changes only what is shown; runs compare and record as before.
@@ -1389,7 +1386,7 @@ Errors and NOT CHECKED still show, and the log and exported data stay complete.<
 value at the cursor. A click plots a signal in a preview lane that the next click replaces; its check box keeps it. A
 double click on one that differs goes to its first tick. <b>In scope</b> lists only the plotted ones, and Ctrl+1 only those
 that differ.</p>
-<p>In the <b>Scope</b> and the <b>Fault trace</b> a click moves the cursor, a drag of a cursor moves it too, another drag
+<p>In the <b>Curves</b> and the <b>Fault path</b> a click moves the cursor, a drag of a cursor moves it too, another drag
 pans, the wheel zooms, and <b>Cursor B</b> (or Shift+click or Ctrl+click) measures A minus B in time and in the value
 of the selected signal.
 Rest the mouse on a curve to read its value. <b>Go to difference</b> zooms to where the selected signal differs, in time
@@ -1415,9 +1412,9 @@ the view, the result or the project changes.</p>
 <tr><td>Dark yellow line below</td><td>No input samples in the log</td></tr>
 <tr><td>Purple bar below</td><td>Not a number, or infinite</td></tr>
 </table>
-<p>A test case that is edited shades the time of its current step. A right click on a bar or a title, or <b>View</b> under
+<p>A right click on a bar or a title, or <b>View</b> under
 <b>Settings</b>, hides parts of the window. The buttons at the right of the verdict
-open the assumptions and the <b>Log</b> below the scope.</p>
+open the assumptions and the <b>Log</b> below the result.</p>
 <h2>Shortcuts</h2>
 <table>
 <tr><td>Ctrl+K</td><td>Find a command, a test or a signal by its name, as the box in the middle of the toolbar</td></tr>
@@ -1432,8 +1429,8 @@ open the assumptions and the <b>Log</b> below the scope.</p>
 <tr><td>Ctrl+B / Ctrl+M</td><td>Save as baseline / Compare with</td></tr>
 <tr><td>Ctrl+F</td><td>Search the signals; in a test case, choose its signals</td></tr>
 <tr><td>Ctrl+1 / Ctrl+2 / Ctrl+3 / Ctrl+4</td><td>Signals that differ / System / Assumptions / Log</td></tr>
-<tr><td>Escape</td><td>Close the area below the scope</td></tr>
-<tr><td>G</td><td>Fault trace</td></tr>
+<tr><td>Escape</td><td>Close the area below the result</td></tr>
+<tr><td>G</td><td>Fault path</td></tr>
 <tr><td>Left / Right / Shift+Left / Shift+Right</td><td>Move the cursor one tick / ten ticks</td></tr>
 <tr><td>Ctrl+Left / Ctrl+Right</td><td>Previous / next change of the selected signal</td></tr>
 <tr><td>F / C / Z / B</td><td>Fit the run / fit the cursors / zoom box / cursor B</td></tr>

@@ -27,6 +27,7 @@ A feature that serves none of these four needs a strong reason to be added.
 4. Look at the signals in the scope and find the first wrong or changed tick.
 5. Select **Debug here**. VS Code opens the C source, stopped at that tick.
 6. Fix the model or the code outside this tool, regenerate, and rebuild and run again.
+7. After every code generation, run all test cases against the accepted baseline, and accept the changes that are wanted.
 
 The tool finds and explains problems. It never edits application code.
 
@@ -36,6 +37,7 @@ The tool finds and explains problems. It never edits application code.
 |---|---|---|
 | Code under test | Embedded Coder AUTOSAR target only | All target code is generated; none is handwritten |
 | Debugger | Hand over to VS Code; do not build one | VS Code already debugs C well, and an own debugger is the most expensive and riskiest part |
+| Focus of the Studio | The values between the SWCs; what happens inside one is for the debugger (decided on 2027-01-01) | Two screens without layouts are easier to use than many views of the same values |
 | Editing values or parameters | Not offered | Users change the source and rebuild |
 | Calibration | `const volatile` and `#define` need no manifest support | Both take effect on rebuild |
 | Regression | Compare with a baseline run of the previous release | Expected values rarely exist, and it avoids CAN timing and resolution noise |

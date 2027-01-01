@@ -11,9 +11,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QHBoxLayou
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from studio import theme
+from studio.changes import Changes
 from studio.connections import Connections
-from studio.execution import Execution
-from studio.overview import Overview
 from studio.playback import Playback
 from studio.model import CHANGE, MISMATCH, decimate, merge_spans, number_text, spans
 from studio.trace import Trace
@@ -24,15 +23,15 @@ from studio.verdict import ElidedLabel
 
 KEYS_MIME = 'application/x-aswsil-keys'
 LANE_MIME = 'application/x-aswsil-lane'
-# What the middle of the window shows: the curves, the way of a difference, the neighbors of a component, or those
-# above the execution trace.
-SCOPE, TRACE, CONNECTIONS, OVERVIEW, EXECUTION = 'scope', 'trace', 'connections', 'overview', 'execution'
+# What the middle of the window shows: the curves, the way of a difference, the neighbors of a component, or what
+# changed in the tick of the cursor. The last one has the name that stored sessions have for its place.
+SCOPE, TRACE, CONNECTIONS = 'scope', 'trace', 'connections'
 # The other views show the values of a dragged cursor in this interval.
 FOLLOW_MS = 40
 # A second cursor is set by a click with one of these.
 SECOND_CURSOR = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
-# The part of the height that the system takes above the curves, in percent.
-SYSTEM_SHARE = 54
+# The part of the height that the curves or the system take above the changes of the tick, in percent.
+VIEW_SHARE = 62
 AXIS_WIDTH = 96
 RIGHT_MARGIN = 22
 MIN_LANE_HEIGHT = 62
@@ -477,13 +476,11 @@ class Scope(QWidget):
         switch = QHBoxLayout()
         switch.setContentsMargins(theme.GAP, theme.GAP, theme.GAP, 0)
         switch.setSpacing(2)
-        for name, text, tip in ((OVERVIEW, 'Overview', 'What was run, whether it still fits its files and what differs'),
-                                (CONNECTIONS, 'System', 'Who writes the selected signal and who reads it, above the '
-                                 'curves (Ctrl+2)'),
-                                (SCOPE, 'Scope', 'The curves of the signals alone'),
-                                (TRACE, 'Fault trace', 'Show the components from the start of the difference to the '
-                                 'selected signal (G)'),
-                                (EXECUTION, 'Execution', 'The system above the runnables and samples of every tick')):
+        for name, text, tip in ((SCOPE, 'Curves', 'The curves of the signals'),
+                                (CONNECTIONS, 'System', 'The component that writes the selected signal, what feeds it '
+                                 'and who reads it (Ctrl+2)'),
+                                (TRACE, 'Fault path', 'Show the components from the start of the difference to the '
+                                 'selected signal (G)')):
             button = self.view_buttons[name] = self._button(text, tip, lambda name=name: self.show_view(name), True)
             button.setAutoRaise(False)
             button.setProperty('segment', True)
@@ -512,7 +509,7 @@ class Scope(QWidget):
         layout.setContentsMargins(0, 0, 0, theme.TIGHT)
         layout.setSpacing(0)
         layout.addLayout(switch)
-        # The system above the curves. The tools belong to the curves and move with them.
+        # The curves, the system or the way of a difference, and below them always what changed in the tick.
         self.splitter = QSplitter(Qt.Orientation.Vertical)
         self.splitter.setChildrenCollapsible(False)
         self.connections = Connections()
@@ -524,23 +521,6 @@ class Scope(QWidget):
         inside.addWidget(self.tools)
         inside.addWidget(self.scroll, 1)
         inside.addWidget(self.ruler)
-        # Below the system stand the curves or the execution trace.
-        lower = QWidget()
-        below = QVBoxLayout(lower)
-        below.setContentsMargins(0, 0, 0, 0)
-        below.setSpacing(0)
-        below.addWidget(self.plots)
-        self.execution = Execution()
-        self.execution.picked.connect(lambda tick: self.set_cursor(tick, follow=True))
-        self.execution.hide()
-        below.addWidget(self.execution)
-        # The signals of the watch, which the execution trace lists; those of the scope while it is empty.
-        self.watched = []
-        self.splitter.addWidget(self.connections)
-        self.splitter.addWidget(lower)
-        self.splitter.setStretchFactor(0, SYSTEM_SHARE)
-        self.splitter.setStretchFactor(1, 100 - SYSTEM_SHARE)
-        self.splitter.setSizes([SYSTEM_SHARE * 10, (100 - SYSTEM_SHARE) * 10])
         layout.addWidget(self.splitter, 1)
         # The span of time that is shaded in every lane, or None.
         self.band = None
@@ -549,14 +529,28 @@ class Scope(QWidget):
         self._offer_tools()
         self.trace_view = TraceView(self)
         self.trace_view.hide()
-        layout.addWidget(self.trace_view, 1)
-        self.overview = Overview()
-        self.overview.hide()
-        layout.addWidget(self.overview, 1)
+        upper = QWidget()
+        above = QVBoxLayout(upper)
+        above.setContentsMargins(0, 0, 0, 0)
+        above.setSpacing(0)
+        for view in (self.plots, self.connections, self.trace_view):
+            above.addWidget(view, 1)
         self.playback = Playback()
         self.playback.seek.connect(lambda tick: self.set_cursor(tick, follow=True))
         self.playback.hide()
-        layout.addWidget(self.playback)
+        self.changes = Changes()
+        self.changes.step.connect(self.playback.step)
+        lower = QWidget()
+        below = QVBoxLayout(lower)
+        below.setContentsMargins(0, 0, 0, 0)
+        below.setSpacing(0)
+        below.addWidget(self.playback)
+        below.addWidget(self.changes, 1)
+        self.splitter.addWidget(upper)
+        self.splitter.addWidget(lower)
+        self.splitter.setStretchFactor(0, VIEW_SHARE)
+        self.splitter.setStretchFactor(1, 100 - VIEW_SHARE)
+        self.splitter.setSizes([VIEW_SHARE * 10, (100 - VIEW_SHARE) * 10])
         # The view that was shown last, because a clicked button is checked before show_view is called.
         self._view_before = SCOPE
         self.setProperty('panel', True)
@@ -596,7 +590,9 @@ class Scope(QWidget):
         """
         self.run_data = run
         differs = bool(run and run.differences())
+        # There is a way to show only where something differs.
         self.trace_button.setEnabled(differs)
+        self.trace_button.setVisible(differs)
         if not differs and self.tracing:
             self.show_view(SCOPE)
         self.trace_view.set_trace(None)
@@ -605,7 +601,7 @@ class Scope(QWidget):
         self.cursor = int(min(max(cursor, 0), run.ticks - 1)) if run else 0
         self.playback.set_run(run)
         self.playback.show_tick(self.cursor)
-        self.playback.setVisible(run is not None and self.shown_view != OVERVIEW)
+        self.playback.setVisible(run is not None)
         self.second = None
         self.second_button.blockSignals(True)
         self.second_button.setChecked(False)
@@ -654,32 +650,20 @@ class Scope(QWidget):
             self.playback.pause()
             self._view_before = name
         self.view_buttons[name].setChecked(True)
-        self.playback.setVisible(self.run_data is not None and name != OVERVIEW)
-        # The trace has an axis of its own and takes the whole place.
-        self.splitter.setVisible(name in (SCOPE, CONNECTIONS, EXECUTION))
-        self.connections.setVisible(name in (CONNECTIONS, EXECUTION))
-        self.plots.setVisible(name != EXECUTION)
-        self.execution.setVisible(name == EXECUTION)
-        self.trace_view.setVisible(name == TRACE)
-        self.overview.setVisible(name == OVERVIEW)
+        for view, widget in ((SCOPE, self.plots), (CONNECTIONS, self.connections), (TRACE, self.trace_view)):
+            widget.setVisible(view == name)
         self.ruler.setVisible(self.run_data is not None and bool(self.lanes))
         self._offer_tools()
         self._show_trace()
-        self.show_execution()
+        self.show_changes()
         self.view_shown.emit(name)
 
-    def show_execution(self):
-        """List the runnables and samples; a hidden trace is filled when it comes into view."""
-        run = self.run_data
-        if self.shown_view != EXECUTION or run is None:
-            if run is None:
-                self.execution.show_run(None, [], None, True, 0)
-            return
-        columns = [run.by_key[key] for key in self.watched if key in run.by_key] or self.shown_columns()
-        self.execution.show_run(run, columns, run.by_key.get(self.current), self.physical, self.cursor)
+    def show_changes(self):
+        """List what changed in the tick of the cursor."""
+        self.changes.show_tick(self.run_data, self.cursor, self.physical, self.current)
 
     def _offer_tools(self):
-        self.zoom_box.setVisible(self.zoom_box.isChecked() and self.shown_view in (SCOPE, CONNECTIONS))
+        self.zoom_box.setVisible(self.zoom_box.isChecked())
         self.fit_cursors_button.setVisible(self.second is not None)
 
     def show_trace(self, shown):
@@ -708,7 +692,7 @@ class Scope(QWidget):
         self._offer_changes()
         self._show_measure()
         if changed:
-            self.show_execution()
+            self.show_changes()
 
     def _show_measure(self):
         """A minus B: the time, and the value of the selected signal."""
@@ -1410,7 +1394,7 @@ class Scope(QWidget):
         if self.run_data is not None:
             self._rebuild([list(lane.columns) for lane in self.lanes])
         self._show_measure()
-        self.show_execution()
+        self.show_changes()
         self.cursor_changed.emit()
 
     # -- cursors ----------------------------------------------------------------------
@@ -1508,8 +1492,7 @@ class Scope(QWidget):
         self._offer_tools()
         self._show_measure()
         self.playback.show_tick(self.cursor)
-        if self.shown_view == EXECUTION:
-            self.execution.sync(self.cursor)
+        self.show_changes()
         for lane in self.lanes:
             self._show_values(lane)
             lane.cursors[0].setPos(run.time_ms(self.cursor))
@@ -1567,7 +1550,7 @@ class Scope(QWidget):
         self.ruler_label.setColor(theme.color('soft'))
         if self.run_data is not None:
             self._rebuild([list(lane.columns) for lane in self.lanes], [lane.y_range for lane in self.lanes])
-        self.show_execution()
+        self.show_changes()
 
     def paper_image(self):
         """The picture of grab_image in the light look, which also reads well in a document."""

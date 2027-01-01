@@ -1,30 +1,29 @@
-"""The parts of the main window that help to repeat and share an analysis: layout presets, the signal watch and the
-actions of a signal, the strip of a difference, problems and recorded results, sessions and vector pictures.
+"""The parts of the main window that help to repeat and share an analysis: the switch between its two
+screens, the actions of a signal, the strip of a difference, problems and recorded results, sessions and vector pictures.
 
 A mixin of MainWindow. Nothing here runs or judges: it shows what results hold.
 """
 import base64
 import binascii
-import json
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QApplication, QComboBox, QMenu
+from PySide6.QtWidgets import QApplication, QButtonGroup, QHBoxLayout, QMenu, QToolButton, QWidget
 
 from studio import APP_NAME, theme
 from studio.model import MISMATCH, Run
 from studio.recorded import History, load_session, save_session, settings_value
-from studio.scope import CONNECTIONS, EXECUTION, OVERVIEW, SCOPE, TRACE, light_foreground
+from studio.scope import CONNECTIONS, SCOPE, TRACE, light_foreground
+from studio.trace import STARTS, Trace
 from studio.session import (is_test_case, lane_ranges, lanes, legacy, project_folder, project_title, readiness,
                             replace_file, settings_summary, takes_warmup, texts, tick_number, time_range)
 from studio.values import converted, enum_text
 from studio.verdict import COMPARED
 
 
-PRESETS = ('Default', 'Analysis', 'Debug', 'Test')
-PRESET_VIEWS = {'Default': CONNECTIONS, 'Analysis': SCOPE, 'Debug': EXECUTION}
-RESET = 'Reset layout'
+# Views of earlier versions that a saved session may name; what they showed stands below every view now.
+EARLIER_VIEWS = ('overview', 'execution')
 # The panels of the bottom area that also belong to a project without a shown result.
 PROJECT_DETAILS = ('problems', 'build', 'history')
 PASSED, FAILED = ('PASS', 'UNCHANGED'), ('FAIL', 'CHANGED', 'ERROR')
@@ -45,8 +44,8 @@ def flag(value):
 # What a saved session holds, and what each part has to be.
 SESSION_PARTS = {
     'theme': lambda value: value in theme.CHOICES,
-    'view': lambda value: value in (SCOPE, TRACE, CONNECTIONS, OVERVIEW, EXECUTION),
-    'hidden': texts, 'docks': text, 'scenario': text, 'suite': text, 'watch': texts, 'watch_collapsed': flag,
+    'view': lambda value: value in (SCOPE, TRACE, CONNECTIONS, *EARLIER_VIEWS),
+    'hidden': texts, 'docks': text, 'scenario': text, 'suite': text,
     'comparing': flag, 'plot_only': flag, 'baseline': text, 'physical': flag, 'lanes': lanes, 'ranges': lane_ranges,
     'range': time_range, 'cursor': tick_number, 'preview': optional(text), 'second': optional(tick_number),
     'selection': optional(lambda value: isinstance(value, list) and len(value) == 2
@@ -110,52 +109,46 @@ class Workspace:
         self.act_history = self._action('Run history', 'outdated', 'The recorded results of this project', None,
                                         lambda: self.toggle_details('history'))
 
-    def _build_preset_box(self):
-        box = self.preset_box = QComboBox()
-        box.addItems(PRESETS)
-        box.insertSeparator(len(PRESETS))
-        box.addItem(RESET)
-        box.setPlaceholderText('Layout')
-        box.setCurrentIndex(-1)
-        box.setAccessibleName('Workspace layout')
-        box.setToolTip('Layout: Default (system and curves), Analysis (curves), Debug (system and execution trace), '
-                       'Test (test case and recorded result)')
-        box.activated.connect(lambda index: self.apply_preset(box.itemText(index)))
-        return box
+    def _build_screen_switch(self):
+        """The two screens of a project: the result, and the table of the test case."""
+        switch = QWidget()
+        place = QHBoxLayout(switch)
+        place.setContentsMargins(0, 0, 0, 0)
+        place.setSpacing(2)
+        self.screen_buttons, group = {}, QButtonGroup(switch)
+        for name, text, slot in (('result', 'Result', self.show_result_screen), ('test', 'Test case', self._open_test)):
+            button = self.screen_buttons[name] = QToolButton()
+            button.setText(text)
+            button.setCheckable(True)
+            button.setProperty('segment', True)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.clicked.connect(lambda _=False, slot=slot: (slot(), self._show_screen_switch()))
+            group.addButton(button)
+            place.addWidget(button)
+        return switch
 
-    # -- layout presets ---------------------------------------------------------------
-
-    def apply_preset(self, name):
-        if name == RESET:
-            self.reset_layout()
-            name = 'Default'
-        if name == 'Test':
-            self._open_test_layout()
-        elif not self.editing or self._close_editor():
-            if self._result_shown:
-                view = PRESET_VIEWS[name]
-                self.scope.show_view(view)
-                self._keep_view_choice(view)
-        self._show_preset()
-
-    def _open_test_layout(self):
-        if self.editing or self.project is None or self.engine.running or legacy(self.data):
-            return
+    def _open_test(self):
+        """The test case that is open, or that of the selected scenario, or a new one."""
         scenario = self.scenario()
-        if scenario is not None and is_test_case(scenario):
+        if self.case_editor is not None:
+            self.show_editor()
+        elif scenario is not None and is_test_case(scenario):
             self.edit_test_case()
         else:
             self.new_test_case()
 
-    def _show_preset(self):
-        """The box names the layout that is on the screen."""
-        if self.editing:
-            name = 'Test'
-        elif self._result_shown:
-            name = next((name for name, view in PRESET_VIEWS.items() if view == self.scope.shown_view), None)
-        else:
-            name = None
-        self.preset_box.setCurrentIndex(PRESETS.index(name) if name else -1)
+    def _show_screen_switch(self):
+        """Mark the screen in front, and say what the other one would show."""
+        self.screen_action.setVisible(self.project is not None)
+        self.screen_buttons['test' if self.editing else 'result'].setChecked(True)
+        scenario, button = self.scenario(), self.screen_buttons['test']
+        reason = 'a legacy manifest runs on the command line only' if self.project and legacy(self.data) else \
+            'a run is active; stop it with Shift+F5' if self.engine.running else None
+        known = self.case_editor is not None or scenario is not None and is_test_case(scenario)
+        button.setEnabled(reason is None)
+        button.setToolTip(f'Not available: {reason}.' if reason else
+                          'Edit the steps, at the step that holds at the cursor' if known else
+                          'Write a test case as a table of steps')
 
     def _offer_workspace(self):
         """What of the workspace can be used now."""
@@ -163,14 +156,7 @@ class Workspace:
         busy = 'a run is active; stop it with Shift+F5' if running else None
         closed = None if project else 'open a project first'
         no_result = None if self.run_data is not None else 'run a scenario first'
-        self.preset_action.setVisible(project)
-        unsupported = 'a legacy manifest runs on the command line only' if project and legacy(self.data) else None
-        for index, name in enumerate(PRESETS):
-            reason = closed or busy or unsupported if name == 'Test' else \
-                None if self._result_shown else 'run a scenario first'
-            item = self.preset_box.model().item(index)
-            item.setEnabled(reason is None)
-            item.setToolTip('' if reason is None else f'Not available: {reason}.')
+        self._show_screen_switch()
         self._available(self.act_config, closed or busy)
         self._available(self.act_info, closed)
         self._available(self.act_save_session, closed or busy)
@@ -183,13 +169,12 @@ class Workspace:
     def _offer_exports(self, no_result=None):
         no_result = no_result or (None if self.run_data is not None else 'run a scenario first')
         view = self.scope.shown_view
-        curves = view in (SCOPE, CONNECTIONS) and self.scope.shown_columns()
+        curves = view == SCOPE and self.scope.shown_columns()
         self._available(self.act_svg_scope, no_result or (None if curves else 'no curve is on the screen'))
         self._available(self.act_svg_system, no_result or (
-            None if view in (CONNECTIONS, EXECUTION) else 'the system is not on the screen'))
+            None if view == CONNECTIONS else 'the system is not on the screen'))
 
     def _view_shown(self, _name):
-        self._show_preset()
         self._offer_exports()
 
     # -- a signal ---------------------------------------------------------------------
@@ -203,10 +188,6 @@ class Workspace:
             pinned = self.scope.lane_of(key) is not None and key != self.scope.preview
             menu.addAction('Remove from Scope' if pinned else 'Add to Scope',
                            lambda: self._toggle_signal(key, not pinned))
-        if key in self.watch_list.pins:
-            menu.addAction('Remove from Watch', lambda: self.watch_list.remove(key))
-        else:
-            menu.addAction('Add to Watch', lambda: self.add_to_watch(key))
         if column is None:
             return menu
         menu.addAction('Show in System', lambda: self.show_in_system(key))
@@ -235,48 +216,31 @@ class Workspace:
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.popup(position)
 
-    def add_to_watch(self, key):
-        self.show_panel('watch')
-        self.watch_list.add(key)
-
     def show_in_system(self, key):
         self.select(key)
         self.scope.show_view(CONNECTIONS)
         self.connections.show_column(key)
 
     def trace_source(self, key):
-        """The way of the difference to a signal; without one, the execution trace beside the system."""
+        """The way of the difference to a signal; without one, the component that writes it."""
         run = self.scope.run_data if self.run_data is not None else None
         column = run.by_key.get(key) if run is not None else None
         if column is None:
             return
-        self.select(key)
-        self.scope.show_view(TRACE if run.marks(column) else EXECUTION)
+        if run.marks(column):
+            self.select(key)
+            self.scope.show_view(TRACE)
+        else:
+            self.show_in_system(key)
 
     def show_consumer(self, instance):
         self.scope.show_view(CONNECTIONS)
         self.inspector.show_component(instance)
         self.connections.show_component(instance)
 
-    def _watch_changed(self):
-        self.scope.watched = list(self.watch_list.pins)
-        self.scope.show_execution()
-        if self.project is not None:
-            self.settings.setValue(self._key('watch'), json.dumps(self.watch_list.pins))
-            self.settings.setValue(self._key('watch_collapsed'), 'yes' if self.watch_list.collapsed else 'no')
-            self.settings.sync()
-
-    def _toggle_watch_window(self):
-        floating = not self.watch_dock.isFloating()
-        self.watch_dock.setFloating(floating)
-        if floating:
-            self.watch_dock.resize(max(self.watch_dock.width(), 420), max(self.watch_dock.height(), 260))
-            self.watch_dock.show()
-            self._keep_docks_on_screen()
-
     def _keep_docks_on_screen(self):
         """A panel that was left on a screen that is not there any more comes back to the first one."""
-        for dock in (self.suite_dock, self.signal_dock, self.inspector_dock, self.watch_dock):
+        for dock in (self.suite_dock, self.signal_dock, self.inspector_dock):
             if not dock.isFloating():
                 continue
             frame = dock.frameGeometry()
@@ -300,8 +264,25 @@ class Workspace:
             column = self.inspector.column
             if column is None or not run.marks(column):
                 column = self._differences[self._position][1]
-        self.strip.show_column(run, column, self.scope.cursor, self.scope.physical)
+        self.strip.show_column(run, column, self.scope.cursor, self.scope.physical, self._origin(run, column))
         self._trim_verdict()
+
+    def _origin(self, run, column):
+        """Where the difference of a signal comes from, in words, or None where several components may be the reason."""
+        if run is None or column is None:
+            return None
+        entries, key, text = self._origin_of
+        # The entries themselves are kept: the address of a result that is gone may be that of the next one.
+        if entries is not run.entries or key != column.key:
+            # Looked up once per signal, not for every tick of the cursor.
+            trace = Trace(run, column)
+            text = None
+            if len(trace.origins) == 1:
+                first = trace.origins[0]
+                # Without a comparison of what it was given, a component is only the first one that is seen.
+                text = f'{"starts" if trace.states[first] == STARTS else "first seen"} in {trace.owner(first)}'
+            self._origin_of = run.entries, column.key, text
+        return text
 
     def _trim_verdict(self):
         """The strip says where and by how much a result differs; the bar above does not say it a second time. What
@@ -314,8 +295,7 @@ class Workspace:
 
     def visit_difference(self, key, tick):
         """A differing sample in the curves and in the inspector, without changing the zoom more than needed."""
-        if self.scope.shown_view == OVERVIEW:
-            self.scope.show_view(self.view_choice())
+        self.show_result_screen()
         self.scope.show_preview(key)
         self.select(key)
         self.scope.set_cursor(tick, follow=True)
@@ -351,6 +331,7 @@ class Workspace:
         self.problems.set_problems(errors, failures, files, note)
         label = f'Problems ({self.problems.count})'
         self.status.buttons['problems'].setText(label)
+        self.status.buttons['problems'].setVisible(self.project is not None and self.problems.count > 0)
 
     def _show_workspace_status(self):
         entries = list((self.suite.tests or self.suite.files).values())
@@ -361,8 +342,6 @@ class Workspace:
                                  sum(verdict in FAILED for verdict in verdicts),
                                  verdicts.count('NOT CHECKED'), len(ran) - len(current)),
                                 'error' if self.plot_only else 'failed')
-        for button in self.status.buttons.values():
-            button.setVisible(self.project is not None)
         if self.project is None:
             self.status.show_next('')
         elif legacy(self.data):
@@ -496,7 +475,6 @@ class Workspace:
             'theme': self.theme_choice(), 'view': self.scope.shown_view, 'hidden': sorted(self.hidden),
             'docks': base64.b64encode(bytes(self.saveState())).decode(), 'split': self.scope.splitter.sizes(),
             'scenario': str(self.scenario() or ''), 'suite': str(self.suite.folder or ''),
-            'watch': self.watch_list.pins, 'watch_collapsed': self.watch_list.collapsed,
             'comparing': self.comparing, 'plot_only': self.plot_only, 'baseline': self.baseline_folder,
             'physical': self.scope.physical,
             'lanes': view['lanes'], 'ranges': view.get('ranges') or [], 'range': view['range'],
@@ -591,15 +569,14 @@ class Workspace:
             self.show_run(run, context)
         if scenario is not None:
             self._select_scenario(scenario)
-        self.watch_list.set_pins(state['watch'])
-        self.watch_list.set_collapsed(state['watch_collapsed'])
         if run is not None:
             self.restoreState(docks)
             self._apply_details()
             self._show_panels()
             self._keep_docks_on_screen()
             self.scope.set_physical(state['physical'])
-            self.scope.show_view(state['view'])
+            if state['view'] not in EARLIER_VIEWS:
+                self.scope.show_view(state['view'])
             self.scope.splitter.setSizes(state['split'])
             self.scope.restore_preview(state['preview'])
             if state['range']:

@@ -54,7 +54,7 @@ class TestSteadyCursor(FollowUpCase):
         from PySide6.QtWidgets import QLabel, QTableView, QWidget
 
         found = {}
-        for part in (window.inspector, window.watch_list, window.strip, window.status):
+        for part in (window.inspector, window.scope.changes, window.strip, window.status):
             for widget in part.findChildren(QWidget):
                 if widget.isVisible():
                     corner = widget.mapTo(window, QPoint(0, 0))
@@ -72,7 +72,7 @@ class TestSteadyCursor(FollowUpCase):
         window.add_scenario(self.folder / 'plug.json')
         self.run_scenario(window)
         run = window.scope.run_data
-        window.watch_list.set_pins(list(run.by_key)[:5])
+        window.show_panel('inspector')
         # It is expected in some ticks only, so its card and the lists below it came and went.
         window.inspector.show_column('signal:PP_Control_SpeedLimit')
         settle()
@@ -120,11 +120,12 @@ class TestSteadyCursor(FollowUpCase):
                     window.add_scenario(self.folder / scenario)
                 self.run_scenario(window)
                 window.inspector.show_column(signal)
-                window.watch_list.set_pins([signal])
+                window.show_panel('inspector')
+                settle()
                 listener = Listener()
                 for sweep in range(2):
                     if sweep:
-                        for part in (window.inspector, window.watch_list, window.strip, window.status):
+                        for part in (window.inspector, window.scope.changes, window.strip, window.status):
                             for widget in (part, *part.findChildren(QWidget)):
                                 widget.installEventFilter(listener)
                     for tick in range(window.scope.run_data.ticks):

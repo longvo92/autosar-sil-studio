@@ -1,4 +1,4 @@
-"""The engineering workbench: the system above the curves, the header, the status line, the overview and the layout."""
+"""The engineering workbench: the views of a result, the header, the status line and the layout."""
 import json
 import unittest
 
@@ -77,34 +77,40 @@ class TestSystemView(base.WindowCase):
         self.run_scenario(window, 'wrong.csv')
         return window
 
-    def test_a_result_shows_the_system_above_the_curves(self):
+    def test_the_changes_of_the_tick_stand_below_the_curves_and_below_the_system(self):
         window = self.failed('system')
         scope = window.scope
-        self.assertEqual(scope.shown_view, 'connections')
-        self.assertTrue(window.connections.isVisible() and scope.scroll.isVisible() and scope.ruler.isVisible())
+        self.assertEqual(scope.shown_view, 'scope')
+        self.assertTrue(scope.scroll.isVisible() and scope.ruler.isVisible() and scope.changes.isVisible())
+        self.assertFalse(window.connections.isVisible())
+        scope.view_buttons['connections'].click()
+        settle()
+        self.assertTrue(window.connections.isVisible() and scope.changes.isVisible())
+        self.assertFalse(scope.scroll.isVisible())
         # Both show the tick of the cursor.
         scope.set_cursor(7)
         texts = {column.label: text.value.text() for column, text, _, _ in window.connections.texts}
         self.assertEqual(texts['Out_Value'], '0.8')
 
-    def test_the_curves_alone_are_kept_as_the_choice(self):
+    def test_the_view_is_kept_as_the_choice(self):
         window = self.failed('choice')
-        window.scope.view_buttons['scope'].click()
+        window.scope.view_buttons['connections'].click()
         settle()
-        self.assertFalse(window.connections.isVisible())
         other = self.window()
         other.open_project(window.project)
         self.run_scenario(other, 'wrong.csv')
-        self.assertEqual(other.scope.shown_view, 'scope')
+        self.assertEqual(other.scope.shown_view, 'connections')
         # A look at the trace is not a choice.
         other.scope.view_buttons['trace'].click()
-        self.assertEqual(other.view_choice(), 'scope')
+        self.assertEqual(other.view_choice(), 'connections')
 
     def test_a_double_click_opens_the_signal_in_the_curves_at_the_same_tick(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest
 
         window = self.failed('double')
+        window.scope.show_view('connections')
+        settle()
         window.scope.set_cursor(25)
         connections = window.connections
         column, text, _, _ = next(item for item in connections.texts if item[0].label == 'In_Value')
@@ -156,12 +162,12 @@ class TestShell(base.WindowCase):
         window.suite.open(project.parent)
         window.enable()
         self.assertEqual([action.text() for action in window.run_button.menu().actions()],
-                         ['Run', 'Run all', 'Run not good (3)'])
+                         ['Run', 'Run all', 'Run not good (3)', 'Accept as baseline...'])
         self.assertIs(window.run_button.defaultAction(), window.act_run)
         window.act_suite_close.trigger()
         self.assertIsNone(window.run_button.menu())
 
-    def test_the_split_of_the_system_view_is_kept_and_reset(self):
+    def test_the_split_of_the_result_is_kept_and_reset(self):
         window = self.window()
         window.open_project(write_project(self.root / 'layout'))
         self.run_scenario(window, 'wrong.csv')
@@ -173,10 +179,11 @@ class TestShell(base.WindowCase):
         other.open_project(window.project)
         self.run_scenario(other, 'wrong.csv')
         self.assertAlmostEqual(other.scope.splitter.sizes()[0], kept[0], delta=20)
-        other.show_panel('inspector', False)
+        other.show_panel('signals', False)
+        other.show_panel('inspector')
         other.act_reset_layout.trigger()
         settle()
-        self.assertTrue(other.inspector_dock.isVisible())
+        self.assertEqual((other.signal_dock.isVisible(), other.inspector_dock.isVisible()), (True, False))
         first, second = other.scope.splitter.sizes()
         self.assertGreater(first, second * 0.8)
 
@@ -185,7 +192,7 @@ class TestShell(base.WindowCase):
 
         window = self.window()
         for wrong in ('[1]', '[0, 5]', '["a", "b"]', '{', '[1.5, 2]'):
-            window.settings.setValue('studio/system_split', wrong)
+            window.settings.setValue('studio/changes_split', wrong)
             window._restore_split()
         window.settings.setValue('studio/layout_4', QByteArray(b'junk'))
         window.settings.setValue('window/geometry', QByteArray(b'junk'))
@@ -193,7 +200,7 @@ class TestShell(base.WindowCase):
         other = self.window()
         other.open_project(write_project(self.root / 'damaged'))
         self.run_scenario(other, 'wrong.csv')
-        self.assertTrue(other.inspector_dock.isVisible() and other.connections.isVisible())
+        self.assertTrue(other.signal_dock.isVisible() and other.scope.changes.isVisible())
         other.move(100000, 100000)
         other._keep_on_screen()
         self.assertTrue(other.screen().availableGeometry().intersects(other.frameGeometry()))
@@ -203,30 +210,6 @@ class TestShell(base.WindowCase):
 
 @unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
 class TestOverviewAndExplorer(base.WindowCase):
-    def test_the_overview_names_the_run_and_leads_to_a_difference(self):
-        window = self.window()
-        window.open_project(write_project(self.root / 'overview'))
-        self.run_scenario(window, 'wrong.csv')
-        window.scope.view_buttons['overview'].click()
-        settle()
-        overview = window.scope.overview
-        self.assertTrue(overview.isVisible())
-        self.assertEqual(overview.verdict.text(), 'FAIL')
-        facts = {name: label.text() for name, label in overview.facts.items()}
-        self.assertEqual((facts['Scenario'], facts['Components'], facts['Files']),
-                         ('wrong.csv', '2', 'Unchanged since the run'))
-        self.assertEqual(overview.differences.item(0, 0).text(), 'Out_Value')
-        window.scope.set_cursor(0)
-        overview.differences.cellClicked.emit(0, 0)
-        settle()
-        self.assertEqual((window.scope.shown_view, window.scope.cursor), ('connections', 25))
-        # An edited input is told there as well.
-        (window.project.parent / 'wrong.csv').write_text('time_ms,set.In_Value\n0,1\n', encoding='utf-8')
-        window.scope.view_buttons['overview'].click()
-        window.check_outdated()
-        settle()
-        self.assertIn('Changed since the run', overview.facts['Files'].text())
-
     def test_tests_stand_above_the_signals(self):
         window = self.window()
         window.open_project(write_project(self.root / 'explorer'))
@@ -261,6 +244,7 @@ class TestCards(base.WindowCase):
         from studio import theme
 
         window = self.result('marked')
+        window.scope.show_view('connections')
         window.follow('signal:Out_Value')
         view = window.connections
         window.scope.set_cursor(25)
@@ -290,6 +274,7 @@ class TestCards(base.WindowCase):
         self.assertTrue(window.compare_with(folder))
         wait_until(lambda: not window.engine.running)
         self.assert_state(window, 'CHANGED')
+        window.scope.show_view('connections')
         window.follow('signal:Out_Value')
         window.scope.set_cursor(25)
         self.assertEqual(window.connections.delta.text(), '\u0394 +2.8')
@@ -346,14 +331,6 @@ class TestCurves(base.WindowCase):
                     with self.subTest(theme=name, lane=index, state=state):
                         self.assertGreater(distance, 80)
 
-    def test_a_jump_from_the_overview_shows_the_curve(self):
-        window = self.window()
-        window.open_project(write_project(self.root / 'jump'))
-        self.run_scenario(window, 'wrong.csv')
-        window.scope.view_buttons['overview'].click()
-        window.act_next.trigger()
-        settle()
-        self.assertEqual((window.scope.shown_view, window.scope.cursor), ('connections', 25))
 
 
 @unittest.skipUnless(HAVE_QT, 'PySide6, pyqtgraph and numpy are needed')
@@ -364,35 +341,12 @@ class TestWhatIsClaimed(base.WindowCase):
         window = self.window()
         window.open_project(write_project(self.root / name))
         self.run_scenario(window, scenario)
-        window.scope.view_buttons['overview'].click()
-        settle()
-        return window, window.scope.overview
+        return window
 
     def test_a_run_without_comparison_does_not_claim_that_nothing_differs(self):
-        window, overview = self.opened('unchecked', 'open.csv')
+        window = self.opened('unchecked', 'open.csv')
         self.assert_state(window, 'NOT CHECKED')
-        self.assertEqual(overview.heading.text(), 'Nothing was compared')
-        self.assertEqual(overview.facts['Compared with'].text(), 'nothing')
-
-    def test_the_overview_names_what_the_shown_result_was_judged_by(self):
-        window, overview = self.opened('judged', 'wrong.csv')
-        self.assertEqual(overview.facts['Compared with'].text(), 'expected values')
-        # Another selected scenario is not a changed file.
-        window.choose_scenario(window.project.parent / 'good.csv')
-        window.scenario_chosen()
-        settle()
-        self.assertEqual(overview.facts['Files'].text(), 'Unchanged since the run')
-
-    def test_expected_values_are_not_claimed_when_warmup_covers_the_run(self):
-        window = self.window()
-        window.open_project(write_project(self.root / 'full warmup'))
-        window.run_settings.warmup_ms = '10000'
-        self.run_scenario(window, 'good.csv')
-        self.assert_state(window, 'NOT CHECKED')
-        self.assertTrue(window.run_data.judged_columns())
-        window.scope.view_buttons['overview'].click()
-        settle()
-        self.assertEqual(window.scope.overview.facts['Compared with'].text(), 'nothing')
+        self.assertIn('Nothing was compared', window.verdict.sentence.full)
 
     def test_a_refused_baseline_is_not_claimed_as_a_comparison(self):
         window = self.window()
@@ -408,9 +362,7 @@ class TestWhatIsClaimed(base.WindowCase):
         wait_until(lambda: not window.engine.running)
         self.assert_state(window, 'ERROR')
         self.assertEqual(window.run_data.baseline_info['verdict'], 'ERROR')
-        window.scope.view_buttons['overview'].click()
-        settle()
-        self.assertEqual(window.scope.overview.facts['Compared with'].text(), 'nothing')
+        self.assertIn('Cannot compare with the baseline', window.verdict.sentence.full)
 
     def test_a_baseline_stays_named_after_comparing_is_switched_off(self):
         window = self.window()
@@ -422,11 +374,9 @@ class TestWhatIsClaimed(base.WindowCase):
         self.assert_state(window, 'UNCHANGED')
         window.compare_with(None)
         wait_until(lambda: not window.engine.running)
-        window.scope.view_buttons['overview'].click()
-        settle()
         # Comparing with nothing is the choice for the next run; the shown result still comes from the baseline.
         self.assert_state(window, 'UNCHANGED')
-        self.assertIn('baseline open', window.scope.overview.facts['Compared with'].text())
+        self.assertIn('baseline open', window.verdict.sentence.full)
 
     def test_no_run_of_a_folder_starts_for_a_legacy_project(self):
         window = self.window()
@@ -442,7 +392,7 @@ class TestWhatIsClaimed(base.WindowCase):
 
         from studio import theme
 
-        window, _ = self.opened('colors', 'wrong.csv')
+        window = self.opened('colors', 'wrong.csv')
         scope = window.scope
         keys = [column.key for column in window.run_data.columns][:3]
         with patch.object(theme, 'LANES', 2):
@@ -450,7 +400,7 @@ class TestWhatIsClaimed(base.WindowCase):
         self.assertEqual(len(set(scope.lanes[0].colors.values())), 2)
 
     def test_the_zoom_stays_while_the_result_is_looked_at(self):
-        window, _ = self.opened('zoomed', 'wrong.csv')
+        window = self.opened('zoomed', 'wrong.csv')
         window.scope.view_buttons['connections'].click()
         window.follow('signal:Out_Value')
         window.connections.zoom(2)
@@ -458,19 +408,21 @@ class TestWhatIsClaimed(base.WindowCase):
         self.assertAlmostEqual(window.connections.view.transform().m11(), 2.0)
 
     def test_reset_layout_holds_while_a_test_case_is_edited(self):
-        window, _ = self.opened('editing', 'wrong.csv')
+        window = self.opened('editing', 'wrong.csv')
         window._bench_layout = window.saveState()
         window.reset_layout()
         self.assertIsNone(window._bench_layout)
 
     def test_opening_a_test_case_hides_the_result_docks_until_the_editor_closes(self):
-        window, _ = self.opened('open editor', 'good.csv')
-        self.assertTrue(window.signal_dock.isVisible() and window.inspector_dock.isVisible())
+        window = self.opened('open editor', 'good.csv')
+        window.show_panel('inspector')
+        settle()
         case = window.project.parent / 'case.json'
         case.write_text('{"steps": [{"time_ms": 0, "set": {"In_Value": 0}}]}', encoding='utf-8')
         window._open_editor(case)
         settle()
-        self.assertTrue(window.case_editor.isVisible() and window.scope.isVisible())
+        self.assertTrue(window.case_editor.isVisible())
+        self.assertFalse(window.scope.isVisible())
         self.assertFalse(window.signal_dock.isVisible() or window.inspector_dock.isVisible())
         self.assertTrue(window._close_editor())
         settle()
