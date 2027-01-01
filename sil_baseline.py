@@ -43,7 +43,7 @@ def source_hashes(state):
     for group in source_groups(state):
         reached = follow(group.sources, [*group.includes, *(path for path in extra if path.is_dir())],
                          {*STANDARD_HEADERS, 'Rte_Type.h'})
-        files.update(reached.files)
+        files.update(reached.files, reached.candidates)
     result = {}
     for path in sorted(files):
         name = label = f'{path.parent.name}/{path.name}'

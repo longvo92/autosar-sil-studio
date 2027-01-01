@@ -17,7 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from sil_baseline import SUFFIX, Baselines, source_hashes
-from sil_build import build_workspace, hash_file, load_executable, replay_fields
+from sil_build import build_workspace, git_notes, hash_file, load_executable, replay_fields
 from sil_contract import check
 from sil_replay import Outcome, console, exit_code, native_verdict, scenario_properties
 from sil_casetable import is_case_csv, load_case
@@ -139,6 +139,7 @@ class Suite:
         self.state, self.work, self.options = state, work, options
         self.hashed = input_digests(state, work) if options['results'] else {}
         self.fields, self.changes, self.sources = replay_fields(state), [], source_hashes(state)
+        self.origin = git_notes(state)
 
     def run(self, executable, directory, name, path, kind, problem):
         """Return the result of one test, a dictionary that the report keeps."""
@@ -171,7 +172,7 @@ class Suite:
             data.warmup = options['warmup']
         result['duration_ms'] = data.ticks * tick
         result['checks'] = None if data.checks is None else len(data.checks)
-        result['notes'] = [*assumption_lines(self.state.get('assumptions', []), data.columns), *data.notes,
+        result['notes'] = [*assumption_lines(self.state.get('assumptions', []), data.columns), *self.origin, *data.notes,
                            *([f'warm-up: ticks before {data.warmup} ms are not judged'] if data.warmup else [])]
         baselines, missing = self.baselines(result['name'], path)
         if baselines is not None and baselines.loaded is not None:

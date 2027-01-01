@@ -11,7 +11,8 @@ import unittest
 
 from sil_codegen import generate, load_manifest
 from sil_arxml import ArxmlError
-from sil_build import direct_commands, generate_workspace, input_hash, source_directory
+from sil_build import direct_commands, generate_workspace, git_notes, input_hash, source_directory
+from sil_sources import follow
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -731,6 +732,101 @@ class TestCodegenFolder(CodegenTree):
                 with self.assertRaisesRegex(ValueError, error):
                     generate(self.path, self.temp / 'generated')
                 (self.root / name).unlink()
+
+
+SETTINGS = {'backend': 'cmake', 'compiler': None, 'cflags': [], 'ldflags': [], 'policy': None, 'coverage': False}
+
+
+class MacroTree(CodegenTree):
+    """The calibration header is included through a macro."""
+
+    def setUp(self):
+        super().setUp()
+        self.change('Control_autosar_rtw/Control_data.c', '#include "Control.h"',
+                    '#include "Control.h"\n#define CAL_H "Control_cal.h"\n#include CAL_H')
+        self.change('Control_autosar_rtw/Control_data.c', 'GAIN_C = 10U', 'GAIN_C = GAIN_VALUE')
+        write_files(self.root / 'Control_autosar_rtw', {'Control_cal.h': '#include "sub/gain.h"\n',
+                                                        'sub/gain.h': '#define GAIN_VALUE 10U\n'})
+
+
+class TestMacroIncludes(MacroTree):
+    def fingerprint(self):
+        return input_hash(self.path, self.temp / 'work', SETTINGS)
+
+    def test_header_behind_a_macro_is_part_of_the_inputs(self):
+        for name in ('Control_cal.h', 'sub/gain.h'):
+            with self.subTest(name=name):
+                before = self.fingerprint()
+                path = self.root / 'Control_autosar_rtw' / name
+                path.write_text(path.read_text() + '/* changed */\n')
+                self.assertNotEqual(self.fingerprint(), before)
+
+    def test_macro_that_names_a_file_outside_the_folders(self):
+        write_files(self.root, {'common/outer.txt': '#include "inner.h"\n', 'common/inner.h': ''})
+        self.change('Control_autosar_rtw/Control_data.c', '"Control_cal.h"', '"../common/outer.txt"')
+        source = self.root / 'Control_autosar_rtw/Control_data.c'
+        found = follow([source], [source.parent]).candidates
+        for name in ('common/outer.txt', 'common/inner.h'):
+            self.assertIn((self.root / name).resolve(), found)
+
+    def test_candidates_need_not_be_complete(self):
+        # Most of them are not used, so an include that nothing provides must not stop the import.
+        write_files(self.root / 'Control_autosar_rtw', {'never_used.h': '#include "nowhere.h"\n'})
+        generate(self.path, self.temp / 'generated')
+
+
+@unittest.skipUnless(shutil.which('git'), 'git is not installed')
+class TestGitCodegen(MacroTree):
+    def git(self, folder, *args):
+        done = subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                               '-c', 'commit.gpgsign=false', '-C', str(folder), *map(str, args)],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def run_studio_case(self):
+        return run_case(self.path, '--work-dir', self.temp / 'work', '--cache-dir', self.temp / 'cache')
+
+    def test_pull_builds_the_new_code(self):
+        upstream = self.temp / 'upstream'
+        self.root.rename(upstream)
+        self.git(upstream, 'init', '-q', '-b', 'main')
+        self.git(upstream, 'add', '.')
+        self.git(upstream, 'commit', '-qm', 'first')
+        self.git(self.temp, 'clone', '-q', upstream, self.root.name)
+        result = self.run_studio_case()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn('git ignores', result.stdout)
+
+        for name, old, new, wrong in (
+                ('sub/gain.h', '10U', '20U', 'expect.Command_Value=20 expected 10'),
+                ('Control.c', 'speed > 150.0F', 'speed > 1.0F', 'SetEventStatus.EventStatus=1 expected 0')):
+            with self.subTest(name=name):
+                path = upstream / 'Control_autosar_rtw' / name
+                original = path.read_text(encoding='utf-8')
+                self.assertIn(old, original)
+                for text, code in ((original.replace(old, new), 1), (original, 0)):
+                    path.write_text(text, encoding='utf-8')
+                    self.git(upstream, 'commit', '-qam', 'next')
+                    self.git(self.root, 'pull', '-q')
+                    result = self.run_studio_case()
+                    self.assertEqual(result.returncode, code, result.stdout)
+                    # Restored code may come from the cache, changed code never.
+                    self.assertIn('Build cache miss' if code else 'Build cache hit', result.stdout)
+                    if code:
+                        self.assertIn(wrong, result.stdout)
+
+    def test_ignored_code_is_named(self):
+        state = generate_workspace(self.path, self.temp / 'work', SETTINGS)
+        self.assertEqual(git_notes(state), [])
+        self.git(self.temp, 'init', '-q', '-b', 'main')
+        self.assertEqual(git_notes(state), [])
+        (self.temp / '.gitignore').write_text('*_autosar_rtw/\n')
+        note, = git_notes(state)
+        self.assertRegex(note, r'^git ignores 3 of 5 generated source files in .*, so a pull does not update them; '
+                               r'the newest is from \d{4}-\d\d-\d\d \d\d:\d\d$')
+        result = self.run_studio_case()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(note, result.stdout)
 
 
 if __name__ == '__main__':

@@ -142,7 +142,7 @@ The default CLI performs generation, validation, build and replay in a temporary
 
 `--cflag` and `--ldflag` repeat for extra compiler and linker arguments, such as `--cflag=-DTEST_MODE=1`. CMake is taken from PATH; on Windows the fallback is the copy shipped with the latest Visual Studio or Build Tools reported by `vswhere`. CTest comes from the same folder. A missing CMake fails before any native step; `--stage generate` and `--backend gcc` do not need it. CMake uses MSVC on the primary Windows setup. `--backend gcc` selects the direct compiler backend, with GCC as its default compiler; `--compiler` selects another compiler. Generation records these settings and replay validates input fingerprints against the retained build.
 
-`--cache-dir` enables optional cross-invocation binary caching. The key includes the original manifest and selected ARXML files, native source and header contents, explicit comparison policy, generated code, compiler executable identity, effective CMake compiler configuration, relevant toolchain environment and compile/link arguments. Project-local headers, literal quoted includes and headers in explicitly supplied absolute include directories are fingerprinted. Keep other application headers within these inputs. A project with `root`, `codegen` or `includes` instead fingerprints exactly what it uses, also outside the project folder: the ARXML files, the component ARXML of the searched codegen folders, the sources and every header reached from them. Its build and replay stages import the project again to find that set. The CMake backend configures to establish the selected compiler before checking the cache; a cache hit skips the application build. Cached binaries have a content digest and corrupt entries are rebuilt. Scenario data and length do not affect the build key. The base command uses a fresh build when no cache is configured.
+`--cache-dir` enables optional cross-invocation binary caching. The key includes the original manifest and selected ARXML files, native source and header contents, explicit comparison policy, generated code, compiler executable identity, effective CMake compiler configuration, relevant toolchain environment and compile/link arguments. Project-local headers, literal quoted includes and headers in explicitly supplied absolute include directories are fingerprinted. Keep other application headers within these inputs. A project with `root`, `codegen` or `includes` instead fingerprints exactly what it uses, also outside the project folder: the ARXML files, the component ARXML of the searched codegen folders, the sources and every header reached from them. Its build and replay stages import the project again to find that set. An include through a macro (`#include CAL_H`) cannot be followed, so then every header in the folder of the sources and in the include folders counts, with what these include; a header that only `-D` names outside those folders is not noticed. The CMake backend configures to establish the selected compiler before checking the cache; a cache hit skips the application build. Cached binaries have a content digest and corrupt entries are rebuilt. Scenario data and length do not affect the build key. The base command uses a fresh build when no cache is configured.
 
 `--batch FILE` accepts a JSON array of scenario paths. Each path is relative to the batch file directory or absolute. Explicit repeated `--scenario` paths run first, followed by each batch list in CLI order. All scenarios are validated before an application build and each is executed in its own process.
 
@@ -296,6 +296,33 @@ A signal that is added to the table of the editor inserts its column; the table 
 
 The native program applies the inputs and records every value. Python judges the checks on that record (`sil_testcase.py`), because a check over a span of time does not fit the comparison of one tick. A run that crashes or has no complete record fails. A test case without `expect` is NOT CHECKED. The console lists up to 20 failed checks by time, and unlike a CSV scenario it does not stop at the first one.
 
+### Excel import
+
+`python sil.py PROJECT --import-excel CASE.xlsx --excel-profile steps-v1 --output CASE.json` uses
+openpyxl 3.1.x. Choose a new .json or .csv destination. The CLI imports one workbook at a time.
+Open the resulting case in Studio or pass it to `--scenario`. A successful import establishes that the
+case can be encoded for that project. Only replay judges its checks.
+
+The [synthetic workbook](../examples/composition/report-calls.xlsx) illustrates the entire profile.
+The importer never guesses a layout or selects the active tab.
+
+- Use exactly one visible worksheet named `Test case`. No merged cells, formulas, Excel error values or
+  dates. The worksheet rectangle may contain at most one million cells. Hidden rows and columns are read.
+- Optional metadata goes in columns A and B above the header. Use the CSV labels listed above and supply
+  a value for every label. Blank rows are ignored.
+- Begin the header with `Step` and `Time (ms)`, then optional `Comment` and one column per `set SIGNAL`
+  or `expect SIGNAL`. Use `--describe` to get project names and required responses. The Step number is
+  for display. Times must be strictly increasing whole milliseconds on the project tick grid.
+- Use the CSV cell notation, for example `80 +/- 0.5` or `<= 80, until 490 ms`. Use text for exact large
+  numbers beyond Excel's 15 significant digits. Numeric magnitudes of 10^15 and above are rejected.
+  Blank Set cells hold the previous value. Blank Expect cells add no check at that step.
+- Every named signal column must contain a value somewhere. Required service responses must be set at
+  time zero. This import requires at least one expected value, even though JSON and CSV support unchecked runs.
+
+Each profile in `sil_excel.PROFILES` returns the existing test-case object. The first profile uses
+`sil_casetable.read_case` and the same `write_test_dataset` validation as `--check-test` before opening
+the destination for exclusive creation. Excel is an input format only. No MIL result is implied.
+
 ## Recording and baselines
 
 `--save-baseline DIR` writes `DIR/NAME.silbase` per scenario, NAME being the file name of the scenario without its suffix; `--baseline DIR` compares with that file. A missing or damaged file is an error before the build. Saving never replaces a file, refuses two scenarios of one name and skips a failed run.
@@ -379,6 +406,7 @@ Not supported: GCC or Clang builds; components that declare an RTE API themselve
 - **Baselines** go to `baselines` next to the project unless another folder is chosen. Its direct subfolders and the folders used before are offered as well, if they hold a baseline of the scenario.
 - **Open file** starts VS Code at the line of a compiler or ARXML message. Without VS Code only `.c`, `.h`, `.arxml`, `.json` and `.csv` files are handed to Windows, otherwise their folder, so that nothing is run. MSBuild writes paths in the code page of the console; a letter that is lost there matches any one, as long as a single file fits.
 - A result is marked OUTDATED when an input file of it changes (checked every 1.5 s and on activation), another scenario is selected, the run settings change or a later run was stopped. New files added to a codegen or ARXML folder are not noticed until the next run.
+- When git ignores generated sources of a run, the assumptions say so with the date of the newest one: a pull does not update such files, so the code stays old although the repository is new. Nothing is said without git or outside a repository.
 - Lines are drawn as steps; long ranges keep the first, smallest, largest and last value of bins that are never wider than a pixel, so no peak disappears. Lines with many changes in view are drawn one pixel wide.
 - A legacy manifest can be run only on the command line.
 
