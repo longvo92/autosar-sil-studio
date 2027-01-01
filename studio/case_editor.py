@@ -501,6 +501,8 @@ class CaseEditor(Dialog):
         # A part of the main window, although a dialog is a window by nature.
         self.setWindowFlags(Qt.WindowType.Widget)
         self.project, self.path, self._original = Path(project), None, None
+        # Where a new test case is proposed to be saved, or None for the folder of the project.
+        self.folder = None
         if path is None:
             document = CaseDocument()
         else:
@@ -618,7 +620,6 @@ class CaseEditor(Dialog):
         self.adder.setMinimumWidth(110)
         self.adder.chosen.connect(self.add_signal)
         tools.addWidget(self.adder, 1)
-        tools.addWidget(self.filter_box)
 
         self.view.setFont(theme.code_font())
         # The names above the columns decide how many of them fit; in the wider font the last one was out of view.
@@ -647,6 +648,8 @@ class CaseEditor(Dialog):
         state = QHBoxLayout()
         state.addWidget(self.status, 1)
         state.addWidget(self.problem_button)
+        # Below the table, because the row above it has to fit beside the list of tests.
+        state.addWidget(self.filter_box)
 
         self.run_button = button('Save and run', 'Save the file and run it (F5)', self.save_and_run)
         self.save_button = button('Save', 'Write the file', self.save, 'Ctrl+S')
@@ -1243,7 +1246,15 @@ class CaseEditor(Dialog):
 
     def save_as(self):
         self._commit()
-        start = self.path or self.project.parent / 'test.json'
+        start = self.path
+        if start is None:
+            # The folder of tests, so that Run all finds the new one.
+            folder = self.folder or self.project.parent
+            try:
+                folder.mkdir(exist_ok=True)
+            except OSError:
+                folder = self.project.parent
+            start = folder / 'test.json'
         chosen = self.ask_save('Save the test case', str(free_name(start)), 'Test cases (*.json *.csv)')
         if not chosen:
             return False

@@ -39,6 +39,103 @@ class TestSuiteWindow(WindowCase):
         wait_until(lambda: not window.suite.panel.timer.isActive(), 10)
         settle()
 
+    def regression(self, name):
+        """A project with two good tests in the folder beside it, as it is opened."""
+        folder = self.root / name
+        project = write_project(folder)
+        test_case(folder / 'tests' / 'one.json', {'Out_Value': 2.1})
+        test_case(folder / 'tests' / 'sub' / 'two.json', None)
+        window = self.window()
+        self.assertTrue(window.open_project(project))
+        return window, folder
+
+    def test_every_code_generation_is_compared_with_the_accepted_state(self):
+        window, folder = self.regression('regression')
+        # The tests beside the project are there without being looked for.
+        self.assertEqual(set(self.verdicts(window)), {'one.json', 'sub/two.json'})
+        hint = window.suite.panel.changed_hint
+        asked = []
+        window.ask_text = lambda title, text, start: asked.append((text, start)) or 'R1'
+        window.act_suite_accept.trigger()
+        wait(window.run_finished)
+        settle()
+        self.assertEqual(self.messages, [])
+        self.assertRegex(asked[0][1], r'^\d{4}-\d\d-\d\d$')
+        base = folder / 'baselines' / 'R1'
+        self.assertTrue((base / 'one.silbase').is_file() and (base / 'sub' / 'two.silbase').is_file())
+        self.assertEqual((window.comparing, window.baseline_folder), (True, str(base)))
+        self.assertTrue(hint.isHidden())
+
+        # The same code is unchanged.
+        self.run_suite(window)
+        self.assertEqual(self.verdicts(window), {'one.json': 'PASS', 'sub/two.json': 'UNCHANGED'})
+
+        # New code: the list names it, and one click says what it changes, also where nothing was expected.
+        write_project(folder, step=3)
+        window.suite.check()
+        self.assertFalse(hint.isHidden())
+        self.assertIn('Code changed (1 file)', hint.text())
+        self.assertIn('ctrl.c', hint.toolTip())
+        hint.click()
+        wait(window.run_finished)
+        settle()
+        self.assertTrue(hint.isHidden())
+        self.assertEqual(self.verdicts(window), {'one.json': 'FAIL', 'sub/two.json': 'CHANGED'})
+        self.assert_state(window, 'FAIL')
+        self.assertIn('in ctrl', window.strip.location.full)
+
+        # A name that is taken changes nothing; a failed test gets no baseline, and that is said.
+        window.act_suite_accept.trigger()
+        self.assertIn('exists already', self.messages.pop())
+        self.assertFalse(window.engine.running)
+        window.ask_text = lambda title, text, start: asked.append((text, start)) or 'R2'
+        window.act_suite_accept.trigger()
+        self.assertIn('1 test changed', asked[-1][0])
+        wait(window.run_finished)
+        settle()
+        said = self.messages.pop()
+        self.assertIn('1 of 2 tests have no baseline in R2', said)
+        self.assertIn('one.json', said)
+        self.assertTrue((folder / 'baselines' / 'R2' / 'sub' / 'two.silbase').is_file())
+        self.assertTrue((base / 'sub' / 'two.silbase').is_file())
+        self.run_suite(window)
+        self.assertEqual(self.verdicts(window), {'one.json': 'FAIL', 'sub/two.json': 'UNCHANGED'})
+
+    def test_a_baseline_that_was_not_finished_is_not_used(self):
+        window, folder = self.regression('unfinished')
+        window.ask_text = lambda *_: 'R1'
+        source = folder / 'ctrl.c'
+        source.write_text(source.read_text(encoding='utf-8').replace('++runs;', 'missing_name++;'), encoding='utf-8')
+        window.act_suite_accept.trigger()
+        wait(window.run_finished)
+        settle()
+        self.assertIn('is not used', ' '.join(self.messages))
+        self.messages.clear()
+        self.assertFalse(window.comparing or (folder / 'baselines' / 'R1').exists())
+        # Cancel asks for nothing else.
+        window.ask_text = lambda *_: ''
+        window.act_suite_accept.trigger()
+        self.assertFalse(window.engine.running)
+
+    def test_the_first_test_case_makes_the_folder_of_tests(self):
+        window = self.window()
+        project = write_project(self.root / 'first test')
+        window.open_project(project)
+        self.assertIsNone(window.suite.folder)
+        window.new_test_case()
+        editor, proposed = window.case_editor, []
+        wait(editor.loaded)
+        editor.ask_save = lambda title, start, kinds: proposed.append(start) or start
+        self.assertTrue(editor.save())
+        self.assertEqual(proposed, [str(project.parent / 'tests' / 'test.json')])
+        self.assertEqual((window.suite.folder, list(window.suite.tests)),
+                         ((project.parent / 'tests').resolve(), ['test.json']))
+        # Closed by the user it stays closed.
+        self.assertTrue(window._close_editor())
+        window.act_suite_close.trigger()
+        window.open_project(project)
+        self.assertIsNone(window.suite.folder)
+
     def test_run_look_repair_and_run_again(self):
         window = self.open('repair')
         self.assertEqual(window.suite.panel.folders, {})

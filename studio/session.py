@@ -40,6 +40,8 @@ DOCUMENTS_VARIABLE = 'ASW_SIL_STUDIO_DOCUMENTS'
 BASELINE_SUFFIX = '.silbase'
 # Where baselines go next to a project, unless the user chooses another folder.
 BASELINE_FOLDER = 'baselines'
+# Where test cases go next to a project, unless the user chooses another folder.
+TEST_FOLDER = 'tests'
 # Files that the program which Windows assigned to them only shows; anything else might be run by it.
 VIEWABLE = ('.c', '.h', '.arxml', '.json', '.csv')
 # A message of MSVC, and one of GCC, Clang or the ARXML reader, that names a source or ARXML file and a line.
@@ -129,7 +131,8 @@ def fitting_settings(project, settings, warmup, tolerances):
     return settings
 
 
-def suite_arguments(project, folder, results, settings, kinds, *, baseline=None, only=None, report=None):
+def suite_arguments(project, folder, results, settings, kinds, *, baseline=None, save_baseline=None, only=None,
+                    report=None):
     """The arguments of a run of the tests in a folder; kinds are those of the tests that will run."""
     settings = fitting_settings(project, settings, bool(kinds & {'CSV scenario', 'BLF mapping'}), 'test case' in kinds)
     work = project_folder(project)
@@ -140,6 +143,8 @@ def suite_arguments(project, folder, results, settings, kinds, *, baseline=None,
         arguments += ['--html', report]
     if baseline:
         arguments += ['--baseline', baseline]
+    if save_baseline:
+        arguments += ['--save-baseline', save_baseline]
     return arguments
 
 
@@ -532,6 +537,11 @@ def viewable(path):
     """What to hand to the program that Windows assigned: the file if opening it cannot run it, else its folder."""
     path = Path(path)
     return path if path.suffix.lower() in VIEWABLE else path.parent
+
+
+def default_test_folder(project):
+    """Where the test cases of a project are kept unless the user chooses another folder."""
+    return Path(project).parent / TEST_FOLDER
 
 
 def default_baseline_folder(project):

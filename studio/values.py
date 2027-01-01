@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QLa
                                QVBoxLayout, QWidget)
 
 from studio import theme
-from studio.model import CHANGE, MISMATCH, number_text
+from studio.model import CHANGE, MISMATCH, number_text, physical_values
 from studio.names import shorten
 
 
@@ -73,6 +73,18 @@ def enum_text(column, value):
         name = column.enum[int(value)]
         return name if column.type == 'boolean' else f'{name} ({text})'
     return text
+
+
+def tick_text(run, column, tick, physical):
+    """The value of a column at the end of a tick as text."""
+    if column.kind == 'logged':
+        sample = run.sample(column, tick)
+        value, text = converted(column, sample.logged, physical), sample.text
+    else:
+        raw = run.raw_at(column, tick)
+        text = run.text(column, raw)
+        value = raw if raw is None or not physical else float(physical_values(column.scaling, float(raw)))
+    return 'no value' if value is None else text or number_text(value, 9 if column.is_float else 10)
 
 
 class Wrapped(QStyledItemDelegate):

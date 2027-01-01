@@ -40,7 +40,7 @@ class Trace:
         marks = run.marks(column)
         self.run, self.target, self.kind = run, column, kind or (marks[0] if marks else MISMATCH)
         # stages in the order of the way; the rest is by column.
-        self.stages, self.causes, self.states, self.unjudged = [], {}, {}, {}
+        self.stages, self.causes, self.states, self.unjudged, self.origins = [], {}, {}, {}, []
         self._given = {}
         # What a server returns belongs to the server, although a call stands under its client.
         self._servers = {}
@@ -49,11 +49,11 @@ class Trace:
                 self._servers[client['endpoint']] = service['server']
         # The first tick of every column that differs and has a component.
         self._wrong = {other: int(run.marked_ticks(other, self.kind)[0]) for other in run.marked_columns(self.kind)
-                       if self._owner(other) is not None}
+                       if self.owner(other) is not None}
         if column in self._wrong:
             self._build()
 
-    def _owner(self, column):
+    def owner(self, column):
         """The component that gives a column its value."""
         if column.kind == 'call' and column.name.partition('.')[0] in ('out', 'status'):
             return self._servers.get(column.signal, column.writer)
@@ -85,17 +85,17 @@ class Trace:
         if tick is None or tick > first:
             return False
         order = [name for name, _, _ in self.run.runnables(tick)]
-        return tick < first or read_order(order, self.run.served(tick), source, self._owner(column)) != BEFORE
+        return tick < first or read_order(order, self.run.served(tick), source, self.owner(column)) != BEFORE
 
     def _build(self):
         by_owner = {}
         for column in self._wrong:
-            by_owner.setdefault(self._owner(column), []).append(column)
+            by_owner.setdefault(self.owner(column), []).append(column)
         # What a wrong value can come from: wrong inputs, and what the component itself gave wrong before.
-        fed = {column: [given for source, given in self._inputs(self._owner(column))
+        fed = {column: [given for source, given in self._inputs(self.owner(column))
                         if self._reached(source, given, column)] for column in self._wrong}
         for column, tick in self._wrong.items():
-            earlier = [(self._wrong[other], other) for other in by_owner[self._owner(column)] if self._wrong[other] < tick]
+            earlier = [(self._wrong[other], other) for other in by_owner[self.owner(column)] if self._wrong[other] < tick]
             last = max((other_tick for other_tick, _ in earlier), default=None)
             self.causes[column] = list(dict.fromkeys(
                 [*fed[column], *(other for other_tick, other in earlier if other_tick == last)]))
@@ -103,7 +103,7 @@ class Trace:
         for column, sources in fed.items():
             for source in sources:
                 taken.setdefault(source, []).append(column)
-        way, depth = {self.target}, {self._owner(self.target): 0}
+        way, depth = {self.target}, {self.owner(self.target): 0}
         for links, step in ((self.causes, 1), (taken, -1)):
             waiting = [self.target]
             while waiting:
@@ -111,7 +111,7 @@ class Trace:
                 for other in links.get(column, ()):
                     if other not in way:
                         way.add(other)
-                        depth.setdefault(self._owner(other), depth[self._owner(column)] + step)
+                        depth.setdefault(self.owner(other), depth[self.owner(column)] + step)
                         waiting.append(other)
         for column in way:
             if not self.causes[column]:
@@ -124,15 +124,14 @@ class Trace:
                 self.states[column] = PASSED
         found = [column for column in way if self.states[column] != PASSED]
         # The first wrong value of every component in which a difference begins, the earliest first.
-        self.origins = []
-        for column in sorted(found, key=lambda column: (self._wrong[column], -depth[self._owner(column)], column.index)):
-            if self._owner(column) not in map(self._owner, self.origins):
+        for column in sorted(found, key=lambda column: (self._wrong[column], -depth[self.owner(column)], column.index)):
+            if self.owner(column) not in map(self.owner, self.origins):
                 self.origins.append(column)
         self._add_background(found, depth)
         for instance in sorted(depth, key=lambda name: (-depth[name], min(map(self._wrong.get, by_owner[name])), name)):
             columns = sorted(by_owner[instance], key=lambda column: (
                 column is not self.target, column not in way, self._wrong[column], column.index))
-            origin = next((column for column in self.origins if self._owner(column) == instance), None)
+            origin = next((column for column in self.origins if self.owner(column) == instance), None)
             tick = self._wrong[origin] if origin else min(self._wrong[column] for column in columns if column in way)
             self._add(instance, self.states[origin] if origin else PASSED, tick, columns)
 
@@ -140,7 +139,7 @@ class Trace:
         """What the first ones were given, against which they differ."""
         run, given, near = self.run, [], {}
         for origin in found:
-            instance, tick = self._owner(origin), self._wrong[origin]
+            instance, tick = self.owner(origin), self._wrong[origin]
             given += [column for column in run.feeders(instance).get(None, ()) if column not in given]
             for source, column in self._inputs(instance):
                 if source not in depth:
@@ -167,7 +166,7 @@ class Trace:
 
     def _silent(self, column):
         """What the component of a wrong value was given and nobody compared up to there."""
-        self.unjudged[column] = [given for _, given in self._inputs(self._owner(column))
+        self.unjudged[column] = [given for _, given in self._inputs(self.owner(column))
                                  if not self.run.compared_until(given, self.kind, self._wrong[column])]
         return self.unjudged[column]
 
@@ -182,16 +181,16 @@ class Trace:
         if not self.stages:
             return f'{self.target.label} is written by no component of this composition.'
         first = self.origins[0]
-        instance, state, time = self._owner(first), self.states[first], self.run.time_ms(self._wrong[first])
+        instance, state, time = self.owner(first), self.states[first], self.run.time_ms(self._wrong[first])
         if state == LOOP:
             ring = self._before(first)
-            members = sorted({self._owner(column) for column in ring})
+            members = sorted({self.owner(column) for column in ring})
             silent = list(dict.fromkeys(given for column in ring for given in self.unjudged.get(column, ())))
             also = f' They were also given what was not compared: {self._names(silent)}.' if silent else ''
             return f'The first difference is at {time} ms. {", ".join(members)} feed each other, so the values do not ' \
                 f'tell which one is the reason.{also}'
         if len(self.origins) > 1:
-            places = [f'{self._owner(column)} at {self.run.time_ms(self._wrong[column])} ms' + (
+            places = [f'{self.owner(column)} at {self.run.time_ms(self._wrong[column])} ms' + (
                 ' (not all of its inputs were compared)' if self.unjudged.get(column) else '')
                 for column in self.origins[:NAMED]]
             more = len(self.origins) - NAMED

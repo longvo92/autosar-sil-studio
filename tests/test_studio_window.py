@@ -468,6 +468,7 @@ class TestVerdicts(WindowCase):
         self.assertEqual(inspector.target, ('column', 'signal:Out_Value'))
         self.assertTrue(window.act_debug.isEnabled())
         self.assertIn('ctrl writes Out_Value', window.act_debug.toolTip())
+        window.show_panel('inspector')
         self.assertTrue(inspector.debug_button.isVisible() and inspector.debug_button.isEnabled())
         opened = []
         window.activateWindow()
@@ -859,7 +860,7 @@ class TestLanesAndTrace(WindowCase):
         project = write_project(self.root / 'hide')
         window.open_project(project)
         parts = {'tests': window.suite_dock, 'signals': window.signal_dock, 'inspector': window.inspector_dock,
-                 'watch': window.watch_dock, 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
+                 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
 
         def shown():
             settle()
@@ -873,8 +874,10 @@ class TestLanesAndTrace(WindowCase):
         # Only what the screen has is offered, and all of it works.
         self.assertEqual((offered(window), shown()), (['Tests', 'Toolbar'], {'tests', 'toolbar'}))
         self.run_scenario(window, 'wrong.csv')
-        self.assertEqual(offered(window), ['Tests', 'Signals', 'Inspector', 'Signal watch', 'Toolbar', 'Verdict',
-                                           'Assumptions and log'])
+        self.assertEqual(offered(window), ['Tests', 'Signals', 'Inspector', 'Toolbar', 'Verdict', 'Assumptions and log'])
+        # The inspector repeats what the changes of the tick and the system show, so it comes only when asked for.
+        self.assertEqual(shown(), set(parts) - {'inspector'})
+        window.act_panels['inspector'].trigger()
         self.assertEqual(shown(), set(parts))
         for name in parts:
             action = window.act_panels[name]
@@ -890,7 +893,7 @@ class TestLanesAndTrace(WindowCase):
         # Hidden through another run, a test case and a new window.
         for name in ('inspector', 'verdict', 'tests'):
             window.act_panels[name].trigger()
-        left = {'signals', 'watch', 'toolbar'}
+        left = {'signals', 'toolbar'}
         self.assertEqual(shown(), left)
         self.assertIsNone(window.signal_dock.titleBarWidget(), 'Without its neighbor it has no tab with its name')
         self.run_scenario(window, 'wrong.csv')
@@ -898,7 +901,7 @@ class TestLanesAndTrace(WindowCase):
         window.close()
         window = self.window()
         parts = {'tests': window.suite_dock, 'signals': window.signal_dock, 'inspector': window.inspector_dock,
-                 'watch': window.watch_dock, 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
+                 'toolbar': window.toolbar, 'verdict': window.verdict_toolbar}
         window.open_project(project)
         self.run_scenario(window, 'wrong.csv')
         self.assertEqual(shown(), left)
@@ -966,6 +969,8 @@ class TestLanesAndTrace(WindowCase):
         settle()
         code = QFontInfo(theme.code_font()).family()
         self.assertTrue(QFontInfo(theme.code_font()).fixedPitch())
+        window.show_panel('inspector')
+        settle()
         inspector = window.inspector
         cards = [card.value for card in inspector.cards if card.isVisible()]
         self.assertTrue(cards)
@@ -1326,8 +1331,13 @@ class TestViews(WindowCase):
         # The bar shows what fits of the times of both cursors, whatever the font, and never half a number.
         shown = set()
         for width in (1900, 1280, 1000):
+            # The curves have so much room that only a large font makes it scarce.
+            font = scope.readout.font()
+            font.setPointSize({1900: 9, 1280: 9, 1000: 26}[width])
+            scope.readout.setFont(font)
             window.resize(width, 800)
             settle()
+            scope._show_readout()
             text = scope.readout.text()
             shown.add(text)
             self.assertTrue(text.endswith('A - B: 250 ms'), text)
@@ -1506,8 +1516,8 @@ class TestScreens(WindowCase):
     """Start and ready screen, recent projects, drop and the layout of the docks."""
 
     def assert_docks(self, window, visible):
-        for dock in (window.signal_dock, window.inspector_dock):
-            self.assertEqual(dock.isVisible(), visible, dock.objectName())
+        self.assertEqual(window.signal_dock.isVisible(), visible)
+        self.assertFalse(window.inspector_dock.isVisible())
         self.assertEqual(window.verdict.log_button.isVisible(), visible)
         self.assertFalse(window.bottom_dock.isVisible())
 
@@ -1543,7 +1553,10 @@ class TestScreens(WindowCase):
         self.assert_docks(window, True)
         self.assertTrue(window.verdict_toolbar.isVisible())
         self.assertGreaterEqual(window.signal_dock.width(), 250)
+        window.show_panel('inspector')
+        settle()
         self.assertGreaterEqual(window.inspector_dock.width(), 340)
+        window.show_panel('inspector', False)
 
         # Another project without a result takes them away again.
         window.open_project(write_project(self.root / 'screens too'))
@@ -1597,8 +1610,9 @@ class TestScreens(WindowCase):
 
         entries = [action for action in window.more_button.menu().actions() if not action.isSeparator()]
         self.assertEqual(entries, [window.act_csv, window.act_png, window.act_svg_scope, window.act_svg_system,
-                                   window.act_settings, window.act_config, window.act_save_session,
-                                   window.act_restore_session, window.view_menu.menuAction(), window.act_help])
+                                   window.act_settings, window.act_config, window.act_build_log,
+                                   window.act_history, window.act_save_session, window.act_restore_session,
+                                   window.view_menu.menuAction(), window.act_help])
         self.assertEqual([action for action in window.view_menu.actions() if not action.isSeparator()],
                          [*(menu.menuAction() for menu in (window.theme_menu, *window.width_menus)),
                           *window.panel_actions, window.act_reset_layout])
@@ -2075,6 +2089,7 @@ class TestInspector(WindowCase):
         with tempfile.TemporaryDirectory() as folder:
             run = Run.load((make or hand_made)(folder))
         window.show_run(run, {'scenario': window.scenario(), 'settings': window.settings_key()})
+        window.show_panel('inspector')
         settle()
         return window
 
@@ -2326,6 +2341,9 @@ class TestInspector(WindowCase):
         self.run_scenario(window)
         self.assertEqual((window.scope.cursor, window.scope.x_range, window.inspector.target),
                          (12, (100, 200), ('column', 'signal:Out_Twice')))
+
+        window.show_panel('inspector')
+        settle()
 
         def assert_at(tick):
             self.assert_state(window, 'FAIL')
@@ -3508,7 +3526,8 @@ class TestSignalListAndDetails(WindowCase):
             self.assertEqual(window.signals.mode(), 'all')
             QTest.keyClick(window, Qt.Key.Key_2, ctrl)
             settle()
-            self.assertTrue(window.connections.isVisible() and window.scope.scroll.isVisible())
+            self.assertTrue(window.connections.isVisible())
+            self.assertFalse(window.scope.scroll.isVisible())
             window.close()
 
             # Another project, another window: it was left open on the assumptions.

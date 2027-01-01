@@ -8,8 +8,8 @@ import traceback
 
 from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFileDialog, QFrame, QMainWindow, QMenu,
-                               QMessageBox, QLabel, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QDockWidget, QFileDialog, QFrame, QInputDialog, QMainWindow, QMenu,
+                               QMessageBox, QLabel, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
                                QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from sil_casetable import case_bytes, read_case
@@ -19,13 +19,11 @@ from studio.commands import CommandBox, Commands, Found
 from studio.icons import icon, renew_icons, set_icon
 from studio.inspector import Inspector
 from studio.model import CHANGE, MISMATCH, Run, number_text
-from studio.overview import compared_with
 from studio.panels import AssumptionsPanel, HistoryPanel, OutputPanel, ProblemsPanel
 from studio.runner import EngineProcess
-from studio.scope import (CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, OVERVIEW, SCOPE, SYSTEM_SHARE, WIDTHS,
-                          Scope)
+from studio.scope import CONNECTIONS, DEFAULT_WIDTH, MIN_LANE_HEIGHT, SCOPE, VIEW_SHARE, WIDTHS, Scope
 from studio.session import (REPLAY_STARTED, TOOLS_ADVICE, InputWatch, RunSettings, add_recent, baseline_file, convert_arguments,
-                            debug_arguments, debug_workspace, default_baseline_folder, drop_kind, elapsed_text,
+                            debug_arguments, debug_workspace, default_baseline_folder, default_test_folder, drop_kind, elapsed_text,
                             error_locations, error_summary, export_csv, find_baselines, find_file, find_scenarios,
                             find_vscode, free_name, home_folder, is_log_scenario, is_test_case, lane_ranges, lanes, legacy,
                             milliseconds, newest_log_inputs, open_vscode, project_folder, project_id, project_title,
@@ -40,7 +38,6 @@ from studio.strip import FailureStrip
 from studio.suite import SuiteController
 from studio.values import converted
 from studio.verdict import COMPARED, PLOT_ONLY, PLOT_SENTENCE, ElidedLabel, VerdictBar
-from studio.watch import Watch
 from studio.workspace import PROJECT_DETAILS, Workspace
 
 
@@ -62,8 +59,11 @@ PROJECT_WIDTH, SCENARIO_WIDTH = 170, 230
 # The height of the bars at the upper and at the lower edge of the window.
 BAR_HEIGHT = 34
 # The parts of the window that the user can hide, with the words of their menu.
-PANELS = {'tests': 'Tests', 'signals': 'Signals', 'inspector': 'Inspector', 'watch': 'Signal watch',
-          'toolbar': 'Toolbar', 'verdict': 'Verdict'}
+PANELS = {'tests': 'Tests', 'signals': 'Signals', 'inspector': 'Inspector', 'toolbar': 'Toolbar', 'verdict': 'Verdict'}
+# What is hidden until the user asks for it: the list of changes and the system show the same values.
+HIDDEN = ('inspector',)
+# Stored instead of a folder of tests after the user closed it, so that it is not opened again.
+NO_FOLDER = '-'
 # The exit code of the command line that belongs to every verdict of a result.
 EXIT_CODES = {'PASS': 0, 'UNCHANGED': 0, 'FAIL': 1, 'CHANGED': 1, 'ERROR': 1, 'NOT CHECKED': 3}
 
@@ -136,6 +136,8 @@ class MainWindow(Workspace, QMainWindow):
         # What the button of the verdict bar does.
         self._step = None
         self.help_dialog, self.case_editor = None, None
+        # (what it was looked up for, the component in which the difference starts); see Workspace._origin.
+        self._origin_of = None, None
         # The signals that differ in the shown result, and the one of them that was shown last.
         self._differences, self._position = [], 0
         # The errors of the last run that gave no result, as (text, what goes to it), and its scenario.
@@ -154,10 +156,10 @@ class MainWindow(Workspace, QMainWindow):
         self.setContentsMargins(theme.GAP, 0, theme.GAP, theme.GAP)
         # Whether the result and its docks are on the screen, and the dock layout to show them with.
         self._result_shown, self._layout = False, None
-        # The layout with the docks that a test case hides while it is edited.
-        self._bench_layout = None
+        # The layout with the docks that a test case hides while it is in front, and whether one is.
+        self._bench_layout, self._editor_front = None, False
         self._phase, self._started = None, 0.0
-        self.hidden = set(stored(self.settings.value('studio/hidden', ''), [], texts)) & PANELS.keys()
+        self.hidden = set(stored(self.settings.value('studio/hidden_2', ''), list(HIDDEN), texts)) & PANELS.keys()
         self._build_actions()
         self._build_toolbar()
         self.status = StatusLine(self)
@@ -208,25 +210,24 @@ class MainWindow(Workspace, QMainWindow):
     def _keep_hidden(self, names):
         if names != self.hidden:
             self.hidden = names
-            self.settings.setValue('studio/hidden', json.dumps(sorted(names)))
+            self.settings.setValue('studio/hidden_2', json.dumps(sorted(names)))
             self.settings.sync()
         self._show_panels()
 
     def _show_panels(self):
         """Every part of the window that belongs to the screen, except those that the user has hidden."""
         beside = self._result_shown and not self.editing
-        belongs = {'tests': self.project is not None, 'signals': beside, 'inspector': beside, 'watch': beside,
-                   'toolbar': True,
+        belongs = {'tests': self.project is not None, 'signals': beside, 'inspector': beside, 'toolbar': True,
                    # Without a result the verdict is there only when it has something to tell.
                    'verdict': self.project is not None and (self._result_shown or self.verdict.state != 'NOT RUN')}
         for name, widget in (('tests', self.suite_dock), ('signals', self.signal_dock),
-                             ('inspector', self.inspector_dock), ('watch', self.watch_dock), ('toolbar', self.toolbar),
+                             ('inspector', self.inspector_dock), ('toolbar', self.toolbar),
                              ('verdict', self.verdict_toolbar)):
             widget.setVisible(belongs[name] and name not in self.hidden)
             self.act_panels[name].setVisible(belongs[name])
             self.act_panels[name].setChecked(name not in self.hidden)
         self.act_details.setVisible(self._result_shown)
-        self.act_show_all.setVisible(bool(self.hidden))
+        self.act_show_all.setVisible(bool(self.hidden - set(HIDDEN)))
         self.setContentsMargins(theme.GAP, theme.GAP if 'toolbar' in self.hidden else 0, theme.GAP, theme.GAP)
         self._title_docks()
 
@@ -317,7 +318,6 @@ class MainWindow(Workspace, QMainWindow):
             self.connections.renew()
             self.inspector.renew()
             self.signals.highlight(self.inspector.target[1] if self.inspector.column is not None else None)
-            self.watch_list.show_run(self.scope.run_data, self.scope.cursor, self.scope.physical)
             self._show_strip()
         if self.case_editor is not None:
             self.case_editor.renew()
@@ -394,10 +394,13 @@ class MainWindow(Workspace, QMainWindow):
                                           'are outdated', 'Ctrl+Shift+F5', lambda: self.suite.run(self.suite.not_good()))
         self.act_suite_next = self._action('Next test that is not good', 'mismatch', 'Show the result of the next test '
                                            'that is not good', 'F8', lambda: self.suite.next_bad())
+        self.act_suite_accept = self._action('Accept as baseline...', 'save', 'Run every test again and record the outputs '
+                                              'as the baseline that the next code is compared with', None,
+                                              lambda: self.suite.accept())
         self.act_suite_report = self._action('Save report...', 'export', 'Save the report of the last run of all tests '
                                              'as one HTML file', None, lambda: self.save_report())
         self.act_suite_close = self._action('Close test folder', 'stop', 'Hide the list of tests', None,
-                                            lambda: self.suite.close())
+                                            lambda: self.suite.leave())
         self.act_next = self._action('Next difference', 'mismatch', 'Show the next signal that differs', 'F4',
                                      lambda: self.next_difference())
         self._build_workspace_actions()
@@ -448,7 +451,7 @@ class MainWindow(Workspace, QMainWindow):
         # The style gives a toolbar the same margin on all sides; this one needs room above and below alone.
         self.command_box.setFixedHeight(BAR_HEIGHT)
         bar.addWidget(self.command_box)
-        self.preset_action = bar.addWidget(self._build_preset_box())
+        self.screen_action = bar.addWidget(self._build_screen_switch())
         self.compare_button, self.compare_menu = self._menu_button('Compare with: nothing', 'compare', '')
         self.compare_menu.aboutToShow.connect(self._fill_compare_menu)
         self.compare_action = bar.addWidget(self.compare_button)
@@ -459,7 +462,8 @@ class MainWindow(Workspace, QMainWindow):
         for action in (self.act_csv, self.act_png, self.act_svg_scope, self.act_svg_system):
             menu.addAction(action)
         menu.addSeparator()
-        for action in (self.act_settings, self.act_config, self.act_save_session, self.act_restore_session):
+        for action in (self.act_settings, self.act_config, self.act_build_log, self.act_history, self.act_save_session,
+                       self.act_restore_session):
             menu.addAction(action)
         self.view_menu = menu.addMenu('View')
         self.theme_menu = self._theme_menu(self.view_menu)
@@ -502,9 +506,10 @@ class MainWindow(Workspace, QMainWindow):
         inside.setContentsMargins(0, 0, 0, theme.GAP)
         inside.setSpacing(theme.TIGHT)
         inside.addWidget(self.verdict)
+        # The second line of the verdict, in the place of its sentence.
         self.strip = FailureStrip()
         self.strip.visited.connect(self.visit_difference)
-        inside.addWidget(self.strip)
+        self.verdict.texts.addWidget(self.strip)
         verdict_bar.addWidget(frame)
         self.addToolBar(verdict_bar)
         self.verdict_toolbar = verdict_bar
@@ -534,12 +539,13 @@ class MainWindow(Workspace, QMainWindow):
         self.scope.lanes_changed.connect(self._lanes_changed)
         self.scope.column_picked.connect(self._show_connections)
         self.scope.trace_view.board.picked.connect(self.select)
+        self.scope.changes.picked.connect(self.select)
+        self.scope.changes.opened.connect(self.open_in_scope)
+        self.scope.changes.debug_button.setDefaultAction(self.act_debug)
 
         self.assumptions = AssumptionsPanel()
         self.connections = self.scope.connections
         self.connections.opened.connect(self.open_in_scope)
-        self.scope.overview.shown.connect(self._show_overview)
-        self.scope.overview.opened.connect(self._open_from_overview)
         self.scope.view_chosen.connect(self._keep_view_choice)
         self.scope.view_shown.connect(self._view_shown)
         self.signals.menu_wanted.connect(self.show_signal_menu)
@@ -552,12 +558,6 @@ class MainWindow(Workspace, QMainWindow):
         self.inspector.debug.connect(self.debug_here)
         self.inspector.sections_chosen.connect(self._keep_sections)
         self.inspector.trace_wanted.connect(self.trace_source)
-        self.inspector.watch_wanted.connect(self.add_to_watch)
-        self.watch_list = Watch()
-        self.watch_list.selected.connect(self.select)
-        self.watch_list.menu_wanted.connect(self.show_signal_menu)
-        self.watch_list.changed.connect(self._watch_changed)
-        self.watch_list.detach_wanted.connect(self._toggle_watch_window)
         self.problems = ProblemsPanel()
         # Later: going there may rebuild the list whose line is being activated.
         self.problems.activated.connect(lambda go: QTimer.singleShot(0, self, go))
@@ -584,10 +584,11 @@ class MainWindow(Workspace, QMainWindow):
         self.center = QStackedWidget()
         for page in (self.start, self.ready, self.scope):
             self.center.addWidget(page)
-        # The table of a test case stands above the result while it is edited.
-        self.bench = QSplitter(Qt.Orientation.Vertical)
-        self.bench.setChildrenCollapsible(False)
-        self.bench.addWidget(self.center)
+        # Either the result or the table of a test case, which stays as it is while the result is looked at.
+        self.bench = QWidget()
+        place = QVBoxLayout(self.bench)
+        place.setContentsMargins(0, 0, 0, 0)
+        place.addWidget(self.center)
         self.setCentralWidget(self.bench)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -612,17 +613,13 @@ class MainWindow(Workspace, QMainWindow):
                 moved.connect(lambda *_: QTimer.singleShot(0, self, self._title_docks))
         self._title_docks()
         # The name of the dock in stored layouts is that of the panel that it replaced. The inspector scrolls where the
-        # window is too low for it beside the watch.
+        # window is too low for it.
         self.inspector.setProperty('panel', True)
         self.inspector.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.inspector_dock = self._dock('Inspector', 'values', Scrolled(self.inspector),
                                          Qt.DockWidgetArea.RightDockWidgetArea)
-        self.watch_dock = self._dock('Signal watch', 'watch', self.watch_list, Qt.DockWidgetArea.RightDockWidgetArea)
-        self.splitDockWidget(self.inspector_dock, self.watch_dock, Qt.Orientation.Vertical)
-        self.watch_dock.topLevelChanged.connect(self.watch_list.set_floating)
-        for name, _ in STATUS_DETAILS:
-            action = {'problems': self.act_problems, 'build': self.act_build_log, 'history': self.act_history}[name]
-            self.status.add_panel_button(name, action)
+        # The build log and the history are in the menu.
+        self.status.add_panel_button('problems', self.act_problems)
         self.bottom_dock = self._dock('Details', 'details', self.tabs, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.bottom_dock.setTitleBarWidget(QWidget())
         self.bottom_dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
@@ -671,11 +668,9 @@ class MainWindow(Workspace, QMainWindow):
         left = max(LIST_WIDTH if self.suite.folder is None else SUITE_WIDTH, min(int(width * 0.18), 330))
         right = max(340, min(int(width * 0.22), 500))
         self.resizeDocks([self.signal_dock, self.inspector_dock], [left, right], Qt.Orientation.Horizontal)
-        self.resizeDocks([self.suite_dock, self.signal_dock], [height * 2 // 5, height * 3 // 5],
-                         Qt.Orientation.Vertical)
-        # An empty watch needs no more than its title and the hint.
-        watch = height * 3 // 10 if self.watch_list.pins else 110
-        self.resizeDocks([self.inspector_dock, self.watch_dock], [height - watch, watch], Qt.Orientation.Vertical)
+        # A folder of tests is a list to work with, a single scenario is not.
+        tests = height * 2 // 5 if self.suite.folder is None else height // 2
+        self.resizeDocks([self.suite_dock, self.signal_dock], [tests, height - tests], Qt.Orientation.Vertical)
         if not self.bottom_dock.isHidden():
             self.resizeDocks([self.bottom_dock], [max(200, int(height * 0.29))], Qt.Orientation.Vertical)
 
@@ -684,7 +679,7 @@ class MainWindow(Workspace, QMainWindow):
     def _show_screen(self, page):
         """The start and the ready screen stand alone; the docks belong to a result."""
         result = page is self.scope
-        docks = (self.signal_dock, self.inspector_dock, self.watch_dock)
+        docks = (self.signal_dock, self.inspector_dock)
         if self._result_shown and not result:
             self._layout = self._dock_layout()
         show = result and not self._result_shown
@@ -713,7 +708,7 @@ class MainWindow(Workspace, QMainWindow):
             self.strip.hide()
             self._trim_verdict()
         if show:
-            self.scope.show_view(SCOPE if self.editing else self.view_choice())
+            self.scope.show_view(self.view_choice())
         # The page before a result has this choice itself, and the first page has nothing to run or compare.
         self.compare_action.setVisible(result)
         self.run_action.setVisible(page is not self.start)
@@ -744,8 +739,7 @@ class MainWindow(Workspace, QMainWindow):
         if inside and name:
             # The button that opens the tab: of the verdict bar, or of the status line.
             button = self.detail_buttons.get(name) or self.status.buttons.get(name)
-            if button is not None:
-                button.setFocus()
+            (button if button is not None and button.isVisible() else self.center.currentWidget()).setFocus()
 
     def toggle_details(self, name):
         if not self.bottom_dock.isHidden() and self.tabs.currentWidget() is self.details[name]:
@@ -790,31 +784,15 @@ class MainWindow(Workspace, QMainWindow):
             self.signals.search.setFocus()
             self.signals.search.selectAll()
 
-    def _show_overview(self):
-        """Fill the overview; a hidden one is filled when it comes into view."""
-        overview, run = self.scope.overview, self.scope.run_data
-        if not overview.isVisible() or self.run_data is None or run is None:
-            return
-        changed = [path.name for path in self.watch.changed()] if self.watch else []
-        files = f'Changed since the run: {", ".join(changed)}' if changed else 'Unchanged since the run'
-        folder = (self.run_context or {}).get('baseline')
-        facts = {'Compared with': compared_with(run, folder and self._folder_name(folder)), 'Files': files}
-        if self.suite.folder is not None:
-            facts['Test folder'] = self.suite.panel.summary.full or str(self.suite.folder.name)
-        overview.show_result(run, self.verdict.state, facts)
-
-    def _open_from_overview(self, key, kind, tick):
-        self.scope.show_view(self.view_choice())
-        self.open_mark(key, kind, tick)
-
     def view_choice(self):
-        """The view of a result: the system above the curves, or the curves alone."""
-        return SCOPE if self.settings.value('studio/view') == SCOPE else CONNECTIONS
+        """The view above the changes of the tick: the curves, or the system."""
+        # A key of its own: in earlier versions the system had the curves below it.
+        return CONNECTIONS if self.settings.value('studio/view_2') == CONNECTIONS else SCOPE
 
     def _keep_view_choice(self, name):
         # The trace is a look at one fault, not the way every result is to be shown.
         if name in (SCOPE, CONNECTIONS):
-            self.settings.setValue('studio/view', name)
+            self.settings.setValue('studio/view_2', name)
             self.settings.sync()
 
     def open_in_scope(self, key):
@@ -850,7 +828,8 @@ class MainWindow(Workspace, QMainWindow):
 
     @property
     def editing(self):
-        return self.case_editor is not None
+        """Whether a test case is in front. An open one stays behind the result while that is looked at."""
+        return self.case_editor is not None and self._editor_front
 
     def _hide_docks(self, layout):
         """Give the test case and its result the room of the signals and the inspector; layout is the one to go back to,
@@ -968,6 +947,10 @@ class MainWindow(Workspace, QMainWindow):
 
     def ask_folder(self, title, start):
         return QFileDialog.getExistingDirectory(self, title, start)
+
+    def ask_text(self, title, text, start):
+        found, accepted = QInputDialog.getText(self, title, text, text=start)
+        return found.strip() if accepted else ''
 
     def ask_file(self, title, start, filters):
         return QFileDialog.getOpenFileName(self, title, start, filters)[0]
@@ -1101,12 +1084,6 @@ class MainWindow(Workspace, QMainWindow):
                            'range': stored(value('range'), None, time_range),
                            'cursor': stored(value('cursor'), 0, tick_number)}
         self.scope.set_physical(value('units') != 'raw')
-        # Read, not changed: nothing is written back.
-        self.watch_list.blockSignals(True)
-        self.watch_list.set_pins(stored(value('watch'), [], texts))
-        self.watch_list.set_collapsed(value('watch_collapsed') == 'yes')
-        self.watch_list.blockSignals(False)
-        self.scope.watched = list(self.watch_list.pins)
         # Before the list of tests is filled.
         self._mark_plot_only(value('plot_only') == 'yes')
         # Keys of their own: a layout of an earlier window does not fit this one.
@@ -1114,7 +1091,10 @@ class MainWindow(Workspace, QMainWindow):
         if isinstance(layout, QByteArray):
             self._layout = layout
         folder = text('suite')
-        if not folder or not self.suite.open(folder, quiet=True):
+        if not folder and default_test_folder(self.project).is_dir():
+            # The tests that lie beside the project need not be looked for.
+            folder = str(default_test_folder(self.project))
+        if folder in ('', NO_FOLDER) or not self.suite.open(folder, quiet=True):
             self.suite.close()
         self.fill_scenarios(value('scenario'))
 
@@ -1132,7 +1112,7 @@ class MainWindow(Workspace, QMainWindow):
                   'lane_ranges': json.dumps(self.view_state.get('ranges') or []),
                   'range': json.dumps(self.view_state['range']), 'cursor': json.dumps(self.view_state['cursor']),
                   'units': 'physical' if self.scope.physical else 'raw',
-                  'scenario': str(self.scenario() or ''), 'suite': str(self.suite.folder or '')}
+                  'scenario': str(self.scenario() or ''), 'suite': str(self.suite.folder or (NO_FOLDER if self.suite.left else ''))}
         for name, value in values.items():
             self.settings.setValue(self._key(name), value)
         # Where the docks are; before the window was shown there is nothing to keep.
@@ -1141,11 +1121,11 @@ class MainWindow(Workspace, QMainWindow):
         self.settings.sync()
 
     def _restore_split(self):
-        """The heights of the system and of the curves as they were left; anything else than two sizes is ignored."""
-        sizes = stored(self.settings.value('studio/system_split', ''), None,
+        """The heights of the view and of the changes as they were left; anything else than two sizes is ignored."""
+        sizes = stored(self.settings.value('studio/changes_split', ''), None,
                        lambda value: isinstance(value, list) and len(value) == 2
                        and all(type(size) is int and 0 < size < 100000 for size in value))
-        self.scope.splitter.setSizes(sizes or [SYSTEM_SHARE * 10, (100 - SYSTEM_SHARE) * 10])
+        self.scope.splitter.setSizes(sizes or [VIEW_SHARE * 10, (100 - VIEW_SHARE) * 10])
 
     def _keep_on_screen(self):
         """A window that was left on a screen that is not there any more comes back to the first one."""
@@ -1159,25 +1139,22 @@ class MainWindow(Workspace, QMainWindow):
         self.move(area.topLeft())
 
     def reset_layout(self):
-        """Docks, hidden parts and the split of the system view as in a new installation; nothing of a project."""
+        """Docks, hidden parts and the split of the result as in a new installation; nothing of a project."""
         self.settings.remove('studio/layout_4')
-        self.settings.remove('studio/system_split')
+        self.settings.remove('studio/changes_split')
         if self.project is not None:
             self.settings.remove(self._key('result_layout_4'))
         # Also the one that a test case would bring back when it is closed.
         self._layout, self._bench_layout = None, None
-        self._keep_hidden(set())
+        self._keep_hidden(set(HIDDEN))
         self._restore_split()
         if self._result_shown:
             left, right = Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea
-            for dock, area in ((self.suite_dock, left), (self.signal_dock, left), (self.inspector_dock, right),
-                               (self.watch_dock, right)):
+            for dock, area in ((self.suite_dock, left), (self.signal_dock, left), (self.inspector_dock, right)):
                 dock.setFloating(False)
                 self.addDockWidget(area, dock)
                 dock.show()
             self.splitDockWidget(self.suite_dock, self.signal_dock, Qt.Orientation.Vertical)
-            self.splitDockWidget(self.inspector_dock, self.watch_dock, Qt.Orientation.Vertical)
-            self.watch_list.set_collapsed(False)
             self._show_panels()
             if not self.editing:
                 self.layout().activate()
@@ -1206,8 +1183,8 @@ class MainWindow(Workspace, QMainWindow):
             self.settings.setValue('window/geometry', self.saveGeometry())
             if layout is not None:
                 self.settings.setValue('studio/layout_4', layout)
-            if self.scope.connections.isVisible():
-                self.settings.setValue('studio/system_split', json.dumps(self.scope.splitter.sizes()))
+            if self.scope.isVisible():
+                self.settings.setValue('studio/changes_split', json.dumps(self.scope.splitter.sizes()))
             self.save_state()
         self.suite.forget()
         self.settings.sync()
@@ -1344,7 +1321,7 @@ class MainWindow(Workspace, QMainWindow):
         """With a folder of tests Run is split: its arrow names which run of the folder is meant."""
         split = self.suite.folder is not None and not self.engine.running
         if split and not self.run_menu.actions():
-            self.run_menu.addActions([self.act_run, self.act_suite_run, self.act_suite_bad])
+            self.run_menu.addActions([self.act_run, self.act_suite_run, self.act_suite_bad, self.act_suite_accept])
         if (self.run_button.menu() is not None) == split:
             return
         self.run_button.setMenu(self.run_menu if split else None)
@@ -1358,7 +1335,6 @@ class MainWindow(Workspace, QMainWindow):
             'Cannot run here' if self.project is not None and legacy(self.data) else 'Ready' if self.verdict.state in ('NO PROJECT', 'NOT RUN') \
             else self.verdict.state
         self.status.show_status(state, self.run_data, self.scope.cursor)
-        self._show_overview()
 
     def enable(self):
         # The verdict, the list and the page before a run name the scenario; here it is only named when another one than
@@ -1389,6 +1365,8 @@ class MainWindow(Workspace, QMainWindow):
             None if any((test.result or test.attempt) and not self.suite.panel.settled(test)
                         for test in self.suite.tests.values()) else 'nothing to look at'))
         self._available(self.act_suite_close, no_suite)
+        self._available(self.act_suite_accept, no_suite or unsupported or (
+            None if self.suite.tests else 'the test folder is empty'))
         # Run all is not offered without a folder; its key asks for one.
         self.folder_key.setEnabled(project and not (running or unsupported or self.suite.folder))
         self._available(self.act_suite_report, no_suite or (
@@ -1436,7 +1414,6 @@ class MainWindow(Workspace, QMainWindow):
                                       if name else f'Debug here (F9): {text}')
         self._update_ready()
         self._offer_workspace()
-        self._show_preset()
         self._show_status()
         self._show_workspace_status()
 
@@ -1482,6 +1459,9 @@ class MainWindow(Workspace, QMainWindow):
         self.output.append_output('> sil.py ' + ' '.join(f'"{a}"' if ' ' in str(a) else str(a) for a in arguments)
                                   + '\n')
         self.pending, self.error = pending, None
+        if 'result' in pending:
+            # What the run says is on the other screen; the test case waits behind it.
+            self.show_result_screen()
         self._phase, self._started = run_phase(''), time.monotonic()
         self.engine.start(arguments)
         # A shown result stays on the screen; its bar says that a run is active.
@@ -1856,10 +1836,9 @@ class MainWindow(Workspace, QMainWindow):
         self._differences = []
         self.assumptions.set_run(None)
         self.connections.set_run(None)
-        self.watch_list.show_run(None)
         self.strip.show_column(None, None)
         self._trim_verdict()
-        self.scope.show_execution()
+        self.scope.show_changes()
         self._show_detail_buttons()
 
     def _show_idle(self):
@@ -2124,7 +2103,6 @@ class MainWindow(Workspace, QMainWindow):
         self.inspector.refresh()
         self.connections.refresh(self.scope.cursor, self.scope.physical)
         self.signals.show_values(self._value_at_cursor)
-        self.watch_list.show_run(self.scope.run_data, self.scope.cursor, self.scope.physical)
         self._show_strip()
         self._show_status()
 
@@ -2213,9 +2191,6 @@ class MainWindow(Workspace, QMainWindow):
 
     def _bring(self, key, tick):
         """The signal in the scope and in the inspector, the cursor on the tick and the tick in the middle."""
-        # The overview shows no curve; the view of the user's choice does.
-        if self.scope.shown_view == OVERVIEW:
-            self.scope.show_view(self.view_choice())
         self.scope.show_preview(key)
         self.scope.set_cursor(tick)
         self.scope.center_on(tick)
@@ -2326,7 +2301,7 @@ class MainWindow(Workspace, QMainWindow):
                 self.select(name)
             else:
                 self.inspector.show_component(name)
-        if self.editing and self.case_editor.result is not None:
+        if self.case_editor is not None and self.case_editor.result is not None:
             self.case_editor.show_result(self._shown_run(self.run_data))
             self._show_step(look=False)
 
@@ -2346,6 +2321,13 @@ class MainWindow(Workspace, QMainWindow):
             self.refresh_verdict()
             return True
         return self.run()
+
+    def use_baseline(self, folder):
+        """Compare the next runs with the baselines of a folder; nothing runs now."""
+        self.baseline_folder, self.comparing = str(folder), True
+        self._remember_folder(folder)
+        self.save_state()
+        self.enable()
 
     def choose_baseline(self):
         if self.project is None or self.engine.running or not self.save_edited() or self.scenario() is None:
@@ -2447,7 +2429,7 @@ class MainWindow(Workspace, QMainWindow):
 
     def _read_test_case(self):
         """(name, content) of the test case in front of the user, with what is not saved yet; None if it cannot be read."""
-        if self.editing:
+        if self.case_editor is not None:
             editor = self.case_editor
             return (editor.path.name if editor.path else 'New test case'), editor.document.spec()
         path = self.scenario()
@@ -2543,7 +2525,7 @@ class MainWindow(Workspace, QMainWindow):
             return
         editor = self.case_editor
         if editor is not None and editor.path == path:
-            editor.view.setFocus()
+            self.show_editor()
             return
         if not self._close_editor():
             return
@@ -2553,26 +2535,58 @@ class MainWindow(Workspace, QMainWindow):
             self.message(str(exc))
             return
         editor.message = self.message
+        editor.folder = self.suite.folder or default_test_folder(self.project)
         editor.saved.connect(self._case_saved)
         editor.run_requested.connect(self._run_case)
         editor.dirty_changed.connect(self.check_outdated)
         editor.step_chosen.connect(self._show_step)
         editor.closed.connect(self._editor_closed)
-        layout = self._dock_layout() if self._result_shown else None
         self.case_editor = editor
-        if self._result_shown:
-            self._hide_docks(layout)
-        # Under the table there is room for the curves only.
-        self.scope.playback.pause()
-        self.scope.show_view(SCOPE)
-        self.bench.insertWidget(0, editor)
+        editor.hide()
+        self.bench.layout().addWidget(editor)
         context = self.run_context
         if self.run_data is not None and context and context.get('scenario') == path and not self.outdated:
             editor.show_result(self._shown_run(self.run_data))
-        editor.show()
-        height = max(self.bench.height(), 2)
-        self.bench.setSizes([height * 56 // 100, height - height * 56 // 100])
+        self.show_editor()
+
+    def show_editor(self):
+        """Bring the open test case to the front, at the step that holds at the cursor of its result."""
+        editor = self.case_editor
+        if editor is None:
+            return
+        if not self._editor_front:
+            layout = self._dock_layout() if self._result_shown else None
+            self._editor_front = True
+            if self._result_shown:
+                self._hide_docks(layout)
+            self.scope.playback.pause()
+            self.center.hide()
+            editor.show()
+            if self.run_data is not None and self.run_context.get('scenario') == editor.path:
+                editor.show_time(self.run_data.time_ms(self.scope.cursor))
         editor.view.setFocus()
+        self.enable()
+
+    def show_result_screen(self):
+        """Bring the result to the front. An open test case stays as it is, also with changes that are not saved."""
+        if not self._editor_front:
+            return
+        self._editor_front = False
+        # Its width would leave no room for the docks, so the window has to know at once that it is gone.
+        self.case_editor.hide()
+        self.center.show()
+        QApplication.sendPostedEvents(self.bench, QEvent.Type.LayoutRequest)
+        self.layout().activate()
+        if self._result_shown:
+            layout, self._bench_layout = self._bench_layout or self._layout, None
+            if layout is not None:
+                self.restoreState(layout)
+            self.show_lists()
+            self._apply_details()
+            if layout is None:
+                self.layout().activate()
+                self._size_docks()
+            self.scope.setFocus()
         self.enable()
 
     def _close_editor(self):
@@ -2587,7 +2601,7 @@ class MainWindow(Workspace, QMainWindow):
 
     def save_edited(self):
         """Before a run or a baseline: they take the test case as it is shown; whether it could be saved."""
-        if not self.editing:
+        if self.case_editor is None:
             return True
         if not self.case_editor.ready_to_run():
             return False
@@ -2596,23 +2610,12 @@ class MainWindow(Workspace, QMainWindow):
         return True
 
     def _editor_closed(self):
+        self.show_result_screen()
         editor, self.case_editor = self.case_editor, None
-        # Its width would leave no room for the docks, so the window has to know at once that it is gone.
         editor.hide()
-        QApplication.sendPostedEvents(self.bench, QEvent.Type.LayoutRequest)
-        self.layout().activate()
+        self.bench.layout().removeWidget(editor)
         editor.deleteLater()
         self.scope.set_band()
-        if self._result_shown:
-            layout, self._bench_layout = self._bench_layout or self._layout, None
-            if layout is not None:
-                self.restoreState(layout)
-            self.show_lists()
-            self._apply_details()
-            if layout is None:
-                self.layout().activate()
-                self._size_docks()
-            self.scope.show_view(self.view_choice())
         self.check_outdated()
         self.enable()
 
@@ -2632,7 +2635,7 @@ class MainWindow(Workspace, QMainWindow):
 
     def _run_pressed(self):
         """Run what is in front of the user: the test case that is edited, saved before, or else the selected one."""
-        if self.editing:
+        if self.case_editor is not None:
             self.case_editor.run_button.click()
         else:
             self.run()
@@ -2648,6 +2651,9 @@ class MainWindow(Workspace, QMainWindow):
             self._show_idle()
         else:
             self.check_outdated()
+        if self.suite.folder is None and not self.engine.running and path.parent == default_test_folder(self.project):
+            # The first test of a project makes its folder of tests.
+            self.suite.open(path.parent, quiet=True)
         self.suite.rescan()
         self.enable()
 
@@ -2714,7 +2720,7 @@ class MainWindow(Workspace, QMainWindow):
                                         self.act_export_test, self.act_browse, self.act_info,
                                         self.act_save_session, self.act_restore_session]),
             ('Test folder', [self.act_suite_open, self.act_suite_run, self.act_suite_bad, self.act_suite_next,
-                             self.act_suite_report, self.act_suite_close]),
+                             self.act_suite_accept, self.act_suite_report, self.act_suite_close]),
             ('Export, help and look', [self.act_csv, self.act_png, self.act_svg_scope, self.act_svg_system,
                                        self.act_problems, self.act_build_log, self.act_history, self.act_help,
                                        *self.theme_actions.values(), *self.width_actions.values(),
@@ -2754,7 +2760,8 @@ class MainWindow(Workspace, QMainWindow):
         if not self._result_shown or self.run_data is None or run is None or key not in run.by_key:
             return
         if self.scope.shown_view not in (SCOPE, CONNECTIONS):
-            self.scope.show_view(SCOPE if self.editing else self.view_choice())
+            self.scope.show_view(self.view_choice())
+        self.show_result_screen()
         self.follow(key)
 
     def show_commands(self):

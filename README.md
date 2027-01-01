@@ -11,8 +11,9 @@
 | Feature | What you get |
 |---|---|
 | Verdict | PASS, FAIL, UNCHANGED, CHANGED or NOT CHECKED, always with the assumptions behind it |
-| System and scope | The component that wrote the selected signal above the curves of every RTE signal, with expected, baseline and logged values; one click to the first wrong tick or the next change |
-| Inspector | Which component wrote a signal, what it read now and one tick before, and who reads it |
+| Where it starts | The component in which a wrong value starts, beside the verdict; the system with the values between the components, and the path of the fault |
+| Changes of a tick | Below the curves and the system: only the values that differ between the tick before and this one, in the order in which the components ran |
+| Regression | One click runs all tests after a new code generation and names every output that changed since the accepted state |
 | Debug here | VS Code stops in the C code where the selected signal is written, at the tick of the cursor |
 | Projects | Created from Embedded Coder folders, with a proposed schedule |
 | Inputs | Test cases in JSON, CSV scenarios, or a BLF log with DBC and a CAN Toolbox definitions file |
@@ -32,13 +33,26 @@ For a PC without Python, `python scripts/build_studio.py` builds `dist/AswSilStu
 
 1. Drop the codegen root on the window: the folder with the composition ARXML and the `*_autosar_rtw` folders. Check the proposed order of the runnables, because it matters.
 2. Choose a scenario in the list on the left, or drop a BLF log. The DBC and definitions files of the last log are used again; **Edit log scenario** replaces a wrong one. **Check inputs** shows where every input of a log gets its values.
-3. **Run** (F5). After a FAIL the first wrong signal is selected, with the component that wrote it and what that component read.
-4. **Fault trace** (G) shows the components from the start of the difference to the selected signal on one time axis. Or click a wrong input to follow it to its writer.
+3. **Run** (F5). After a FAIL the first wrong signal is selected, and the verdict names the component in which the difference starts.
+4. Below the curves stands what changed from the tick before to this one. **System** shows what feeds the component and who reads it; click a wrong input to follow it to its writer. **Fault path** (G) shows the components from the start of the difference to the selected signal on one time axis.
 5. **Debug here** (F9), then F5 in VS Code: the program stops at the statement that writes the signal. Needs VS Code with the Microsoft C/C++ extension.
 
-The **Overview** of a result says what it was judged by, whether its files changed since and which signals differ. **System** shows the connections above the curves; a double click on a signal opens its curve at the same time. A legacy manifest such as `examples/demo` runs on the command line only.
+The Studio finds the component; what happens inside it is left to the debugger. So values that stay inside a component are only counted in the list of changes until **Internal** is checked. A legacy manifest such as `examples/demo` runs on the command line only.
 
-**Save as baseline** and **Compare with** show what a new release changes. A strip below the verdict steps through the differing samples. **Signal watch** keeps chosen signals beside their expected values, the box beside Run switches the layout (Default, Analysis, Debug, Test), and the bottom bar opens problems, the build log and the results of earlier single runs (a run of a whole test folder is kept in Tests and its report). **Settings > Save session** and **Restore session** bring an analysis back; SVG export writes the visible curves or system.
+### Check every new code generation
+
+1. Keep the test cases in the folder `tests` beside the project file. It opens with the project, and a new test case is saved there. **Result** and **Test case** in the toolbar switch between the two screens.
+2. **Run all** (Ctrl+F5), then **Accept as baseline...** in the menu of the list records the outputs of every test under `baselines/NAME`.
+3. Generate the code again. The list of tests says that the code changed and offers to run all tests. Every test then tells two things apart: FAIL, an expected value does not hold, and CHANGED, an output differs from the accepted state.
+4. Accept again when the changes are wanted. An accepted state is never written over, and a failed test gets no baseline.
+
+The same check without the window, for a script or a build server; the exit code is 0 only if every test is good:
+
+```
+python sil.py project.json --suite tests --baseline baselines/NAME --junit report.xml
+```
+
+**Save as baseline** and **Compare with** show what a new release changes. The arrows in the verdict step through the differing samples. **Settings** opens the build log and the results of earlier single runs (a run of a whole test folder is kept in Tests and its report). **Settings > Save session** and **Restore session** bring an analysis back; SVG export writes the visible curves or system.
 
 The box in the middle of the toolbar (Ctrl+K) finds commands, tests and signals by name. **Play** and the time slider below the curves walk through a loaded result. **Compare with > Plot only (display mode)** shows curves without verdicts, expected values or differences; runs compare and record as before, and errors and NOT CHECKED still show. **Settings > View > Theme** has a light and a dark look. F1 explains the verdicts and shortcuts.
 

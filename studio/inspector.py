@@ -11,8 +11,8 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QSizePo
 
 from studio import theme
 from studio.icons import set_icon
-from studio.model import AFTER, BEFORE, CHANGE, IRVS, MISMATCH, MIXED, UNKNOWN, number_text, read_order
-from studio.values import AllValues, FitTable, TickTables, converted, enum_text, fill, keep_low, line
+from studio.model import AFTER, BEFORE, CHANGE, IRVS, MISMATCH, MIXED, UNKNOWN, number_text, read_order, same
+from studio.values import AllValues, FitTable, TickTables, converted, enum_text, fill, keep_low, line, tick_text
 from studio.verdict import ElidedLabel
 
 
@@ -48,11 +48,6 @@ def left_out(run, instance):
     """The end of the title of a list of inputs: how many are connected to the component but not read by its code."""
     count = len(run.unread(instance))
     return f' ({count} more connected, not read)' if count else ''
-
-
-def same(first, second):
-    # A NaN that stays a NaN has not changed.
-    return first == second or (first != first and second != second)
 
 
 class Card(QFrame):
@@ -143,9 +138,8 @@ class Inspector(QWidget):
     debug = Signal(str)
     # The user opened or closed a section.
     sections_chosen = Signal(list)
-    # Trace source and + Watch: the column key.
+    # Trace source: the column key.
     trace_wanted = Signal(str)
-    watch_wanted = Signal(str)
 
     def __init__(self, scope, parent=None):
         super().__init__(parent)
@@ -247,12 +241,11 @@ class Inspector(QWidget):
         self.delta.setWordWrap(True)
         layout.addWidget(self.delta)
         layout.addWidget(self.details)
-        self.source_button, self.watch_button = QPushButton('Trace source'), QPushButton('+ Watch')
-        self.source_button.setToolTip('The way of the difference to this signal, or the execution trace of the ticks')
-        self.watch_button.setToolTip('Add this signal to the signal watch')
+        self.source_button = QPushButton('Trace source')
+        self.source_button.setToolTip('The way of the difference to this signal, or the component that writes it')
         row = QHBoxLayout()
         row.setSpacing(theme.GAP)
-        for button, signal in ((self.source_button, self.trace_wanted), (self.watch_button, self.watch_wanted)):
+        for button, signal in ((self.source_button, self.trace_wanted),):
             button.setAutoDefault(False)
             button.clicked.connect(lambda _=False, signal=signal: self.column and signal.emit(self.column.key))
             row.addWidget(button)
@@ -488,7 +481,7 @@ class Inspector(QWidget):
     def _show_head(self):
         run, tick = self.run_data, self.scope.cursor
         column = self.column
-        for widget in (self.delta, self.source_button, self.watch_button, self.info_section):
+        for widget in (self.delta, self.source_button, self.info_section):
             widget.setVisible(column is not None)
         if column is None:
             # With a signal each of them is shown or hidden once, below: a card that is shown first and hidden after it
@@ -745,15 +738,8 @@ class Inspector(QWidget):
     def _cell(self, column, tick):
         """(text, value to compare) of a column at a tick."""
         sample = self.run_data.sample(column, tick)
-        if column.kind == 'logged':
-            raw = sample.logged
-            value = converted(column, raw, self.scope.physical)
-        else:
-            raw = sample.raw
-            value = sample.physical if self.scope.physical else raw
-        if value is None:
-            return 'no value', None
-        return sample.text or number_text(value, 9 if column.is_float else 10), raw
+        return (tick_text(self.run_data, column, tick, self.scope.physical),
+                sample.logged if column.kind == 'logged' else sample.raw)
 
     def _build_list(self, rows):
         focused = self.list.hasFocus()

@@ -233,9 +233,7 @@ QPushButton[run="true"]:focus, QToolBar#toolbar QToolButton[run="true"]:focus {{
 QPushButton[run="true"]:disabled, QToolBar#toolbar QToolButton[run="true"]:disabled {{ background: {c['button']};
     color: {c['disabled']}; }}
 QStatusBar QToolButton {{ padding: 1px 8px; }}
-QFrame#failureStrip {{ background: {c['base']}; border: 1px solid {c['line']}; border-left: 5px solid {c['bad']};
-    border-radius: 8px; }}
-QFrame#failureStrip[kind="change"] {{ border-left-color: {c['change']}; }}
+QFrame#failureStrip {{ background: transparent; border: 0; }}
 QToolButton[segment="true"] {{ background: transparent; color: {c['soft']}; border: 0; border-radius: 0;
     border-bottom: 2px solid transparent; padding: 5px 7px; }}
 QToolButton[segment="true"]:hover {{ color: {c['text']}; background: {c['button']}; }}

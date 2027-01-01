@@ -1,4 +1,4 @@
-"""The fault trace on the screen: one row of components per step of the way, all on one time axis with one cursor."""
+"""The fault path on the screen: one row of components per step of the way, all on one time axis with one cursor."""
 import math
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, Signal
