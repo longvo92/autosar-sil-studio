@@ -1,6 +1,7 @@
 """Persist generated projects, build native artifacts and reuse verified build cache entries."""
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import datetime
 from functools import lru_cache
 import hashlib
 import json
@@ -18,11 +19,10 @@ from sil_contract import ReplayField, SourceGroup, check
 from sil_headers import STANDARD_HEADERS
 from sil_model import parse_composition
 from sil_scenarios import hash_file, read_json
-from sil_sources import explicit_paths, follow
+from sil_sources import NATIVE_SUFFIXES, explicit_paths, follow
 from sil_symbols import Unit, check_isolated, plan_isolation, rename_header
 
 
-NATIVE_SUFFIXES = {'.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.def'}
 WINDOWS = os.name == 'nt'
 VS_CMAKE = r'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
 ENV_KEYS = ('PATH', 'CC', 'CFLAGS', 'LDFLAGS', 'INCLUDE', 'LIB', 'LIBPATH', 'CPATH', 'C_INCLUDE_PATH',
@@ -109,7 +109,7 @@ def used_files(project, settings):
     for component in model.components:
         reached = follow([*component.sources, *component.shared], [*component.includes, *extra],
                          {*STANDARD_HEADERS, 'Rte_Type.h', component.header})
-        files.update(reached.files)
+        files.update(reached.files, reached.candidates)
     return files
 
 
@@ -262,6 +262,28 @@ def load_generation(work, project=None):
 
 def replay_fields(state):
     return {name: ReplayField(**spec) for name, spec in state['fields']}
+
+
+def git_notes(state):
+    """Say which generated code git ignores: a pull or checkout never updates it, so it may be old without a sign.
+
+    The code outside a repository, or without git, gives no note.
+    """
+    sources = [source for group in source_groups(state) if group.foreign for source in group.sources]
+    try:
+        folder = Path(os.path.commonpath([source.parent for source in sources]))
+        done = subprocess.run(['git', 'check-ignore', '--stdin', '-z'], cwd=folder,
+                              input='\0'.join(map(str, sources)).encode(), stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        # No git, no generated code or folders on several drives.
+        return []
+    ignored = [Path(name) for name in done.stdout.decode(errors='replace').split('\0') if name]
+    if done.returncode or not ignored:
+        return []
+    newest = max(source.stat().st_mtime for source in sources)
+    return [f'git ignores {len(ignored)} of {len(sources)} generated source files in {folder}, so a pull does not '
+            f'update them; the newest is from {datetime.fromtimestamp(newest):%Y-%m-%d %H:%M}']
 
 
 def source_groups(state):

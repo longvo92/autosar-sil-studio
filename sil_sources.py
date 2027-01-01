@@ -1,10 +1,15 @@
 """What C sources include: for fingerprints, memory map files and missing-header reports."""
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 
 
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\r\n]+)"|<([^>\r\n]+)>)', re.MULTILINE)
+# The name of the header is in a macro, so only the preprocessor knows it.
+MACRO_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+[A-Za-z_]', re.MULTILINE)
+DEFINED_NAME = re.compile(r'^[ \t]*#[ \t]*define[ \t]+\w+[ \t]+(?:"([^"\r\n]+)"|<([^>\r\n]+)>)', re.MULTILINE)
+NATIVE_SUFFIXES = {'.c', '.h', '.hpp', '.hxx', '.inc', '.inl', '.def'}
 # String and character literals are matched so that comment markers inside them are left alone.
 LITERAL_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.DOTALL)
 C_LIBRARY = frozenset(f'{name}.h' for name in (
@@ -21,6 +26,8 @@ class Reached:
     memory_maps: list = field(default_factory=list)
     # (file, line, name) of quoted includes that no folder provides.
     unresolved: list = field(default_factory=list)
+    # Files that an include through a macro may select. They only count for fingerprints: most are not used.
+    candidates: list = field(default_factory=list)
 
 
 def code_text(path):
@@ -47,6 +54,33 @@ def memory_map(name):
     return '/' not in name and '\\' not in name and (name == 'MemMap.h' or name.endswith('_MemMap.h'))
 
 
+def selectable(files, folders):
+    """Return every file that an include through a macro in one of the files may select, with what it includes."""
+    places = list(dict.fromkeys([*(path.parent.resolve() for path in files), *folders]))
+    found = set()
+    for place in places:
+        for parent, children, names in os.walk(place):
+            children[:] = [name for name in children if name != '.git']
+            found.update((Path(parent) / name).resolve() for name in names
+                         if Path(name).suffix.lower() in NATIVE_SUFFIXES - {'.c'})
+    # A macro can also name a file with another suffix or outside the folders.
+    for path in files:
+        for match in DEFINED_NAME.finditer(code_text(path)):
+            name = match.group(1) or match.group(2)
+            found.update((place / name).resolve() for place in places if (place / name).is_file())
+    pending = sorted(found)
+    while pending:
+        source = pending.pop()
+        for match in INCLUDE.finditer(code_text(source)):
+            name = match.group(1) or match.group(2)
+            for place in (source.parent, *folders):
+                path = (place / name).resolve()
+                if path.is_file() and path not in found:
+                    found.add(path)
+                    pending.append(path)
+    return sorted(found - set(files))
+
+
 def follow(sources, folders, generated=(), companions=None):
     """Follow includes from the sources.
 
@@ -57,6 +91,7 @@ def follow(sources, folders, generated=(), companions=None):
     result = Reached()
     pending = list(sources)
     seen = set(pending)
+    through_macro = False
 
     def add(path):
         if path not in seen:
@@ -67,6 +102,7 @@ def follow(sources, folders, generated=(), companions=None):
         source = pending.pop(0)
         result.files.append(source)
         text = code_text(source)
+        through_macro = through_macro or MACRO_INCLUDE.search(text) is not None
         for match in INCLUDE.finditer(text):
             quoted = match.group(1) is not None
             name = match.group(1) or match.group(2)
@@ -84,6 +120,8 @@ def follow(sources, folders, generated=(), companions=None):
                 result.unresolved.append((source, text.count('\n', 0, match.start()) + 1, name))
         for extra in companions(source, text) if companions else ():
             add(extra)
+    if through_macro:
+        result.candidates = selectable(result.files, folders)
     return result
 
 
