@@ -34,10 +34,12 @@ SECOND_CURSOR = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftM
 VIEW_SHARE = 62
 AXIS_WIDTH = 96
 RIGHT_MARGIN = 22
-MIN_LANE_HEIGHT = 62
+MIN_LANE_HEIGHT = 58
 # A signal with two values needs less, and gets a smaller share of the free height.
-MIN_FLAG_HEIGHT = 46
+MIN_FLAG_HEIGHT = 42
 FLAG_SHARE, LANE_SHARE = 2, 5
+# Pixels between two lanes.
+LANE_SPACING = 6
 # Widths of the curves and of the cursors in pixels of the screen. Whole numbers only: a line of 1.7 pixels is drawn with
 # one pixel or with two, depending on where it lies, so that equal lines look different.
 WIDTHS = (1, 2, 3, 4)
@@ -271,7 +273,7 @@ class ScopeView(pg.GraphicsLayoutWidget):
         self.scope = scope
         self.setAcceptDrops(True)
         self.ci.setContentsMargins(0, 0, RIGHT_MARGIN, 0)
-        self.ci.setSpacing(6)
+        self.ci.setSpacing(LANE_SPACING)
 
     def viewportEvent(self, event):
         if event.type() != QEvent.Type.ToolTip:
@@ -969,11 +971,13 @@ class Scope(QWidget):
     def _arrange(self):
         """Size the view for its lanes and draw them."""
         run = self.run_data
-        self.view.setMinimumHeight(sum(lane.least_height for lane in self.lanes))
+        # With the room between the lanes: without it the end of the last one could not be scrolled to.
+        self.view.setMinimumHeight(sum(lane.least_height for lane in self.lanes)
+                                   + LANE_SPACING * max(len(self.lanes) - 1, 0))
         for row in range(self.view.ci.layout.rowCount()):
             lane = self.lanes[row] if row < len(self.lanes) else None
             self.view.ci.layout.setRowStretchFactor(row, 0 if lane is None else FLAG_SHARE if lane.flag else LANE_SHARE)
-            self.view.ci.layout.setRowMinimumHeight(row, 0 if lane is None else lane.least_height - 4)
+            self.view.ci.layout.setRowMinimumHeight(row, 0 if lane is None else lane.least_height)
         # The whole widget is hidden without lanes: a hidden axis would give up its width and lose the alignment.
         self.ruler.setVisible(run is not None and bool(self.lanes))
         self.empty.setGeometry(self.scroll.rect())
