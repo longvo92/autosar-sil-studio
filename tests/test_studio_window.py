@@ -186,6 +186,14 @@ class WindowCase(unittest.TestCase):
         environment.start()
         cls.addClassCleanup(environment.stop)
 
+    def setUp(self):
+        from PySide6.QtCore import QSettings
+
+        # The home of a class is shared for its build cache; what one test hides or chooses is not for the next one.
+        settings = QSettings(str(self.root / 'home' / 'settings.ini'), QSettings.Format.IniFormat)
+        settings.remove('studio')
+        settings.sync()
+
     def window(self):
         from studio.app import dispose
         from studio.mainwindow import MainWindow
